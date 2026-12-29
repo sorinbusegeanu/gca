@@ -3,6 +3,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 from math import dist, hypot, isfinite
 from statistics import median
+import time
 
 import cv2
 import networkx as nx
@@ -762,11 +763,15 @@ class BehaviourController:
         player_descriptor = (_descriptor(player.get("identity") or {})
             if isinstance(player.get("identity"), dict) else None)
         detections = {}
+        detector_duration_ms = 0.0
 
         def detect(descriptor):
+            nonlocal detector_duration_ms
             identity = _descriptor(descriptor)
             if identity not in detections:
+                detection_started_at = time.perf_counter()
                 detections[identity] = self.detector.detect(frame, identity, hsv=hsv, now=now)
+                detector_duration_ms += (time.perf_counter() - detection_started_at) * 1000
             return detections[identity]
 
         if player["mode"] == "visual":
@@ -895,6 +900,12 @@ class BehaviourController:
                 grouped_targets.append((row["behaviour"], _descriptor(row["target"]),
                     targets, row["priority"]))
         self.visible = self._deduplicate_visible_targets(grouped_targets)
+        self.last_detection_metrics = {
+            "unique_descriptors": len(detections),
+            "detector_duration_ms": round(detector_duration_ms, 3),
+            "guidance_count": len(self.strategy.get("guidance", ())),
+            "detected_instances": sum(len(items) for items in detections.values()),
+        }
         for kind, descriptor, objects, _priority in self.visible:
             counts = self.perception_counts.setdefault((kind, descriptor),
                 {"raw_detector_match_count": 0, "actionable_instance_count": 0})

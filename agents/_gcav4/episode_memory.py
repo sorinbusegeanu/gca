@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 import hashlib
 import json
+import math
 import re
 from typing import Any, Mapping
 
@@ -102,6 +103,51 @@ def validate_spatial_identity_updates(updates: Any,
 
 def _word_count(text: str) -> int:
     return len(text.split())
+
+
+def confirmed_lesson_entry_ids(memory: Any, provenance: Any) -> set[str]:
+    """Return entries matching internally recorded completed-action proof."""
+    entries = {entry["id"]: entry for entry in validate_episode_memory(memory)}
+    confirmed: set[str] = set()
+    for proof in provenance if isinstance(provenance, (list, tuple)) else ():
+        if not isinstance(proof, Mapping):
+            continue
+        entry_id = proof.get("entry_id")
+        if not isinstance(entry_id, str):
+            continue
+        entry = entries.get(entry_id)
+        evidence = proof.get("objective_evidence")
+        if (entry is None or entry["category"] != "TECHNIQUES" or
+                proof.get("execution_status") != "completed" or
+                not isinstance(proof.get("action_id"), str) or not proof["action_id"] or
+                not isinstance(proof.get("measurement_request_id"), str) or
+                not proof["measurement_request_id"] or
+                proof.get("verified_content") != entry["content"] or
+                not isinstance(evidence, Mapping)):
+            continue
+        def valid_change(value: Any) -> bool:
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                return False
+            try:
+                return math.isfinite(value)
+            except OverflowError:
+                return False
+
+        has_correlated_value = any(
+            isinstance(evidence.get(kind), Mapping) and any(
+                isinstance(name, str) and bool(name.strip()) and valid_change(value)
+                for name, value in evidence[kind].items())
+            for kind in ("indicators", "resources"))
+        if has_correlated_value:
+            confirmed.add(entry_id)
+    return confirmed
+
+
+def _objective_relevance(content: str, objective: str) -> int:
+    objective_words = {word for word in re.findall(r"[a-z0-9]+", objective.casefold())
+        if len(word) > 2}
+    content_words = set(re.findall(r"[a-z0-9]+", content.casefold()))
+    return len(objective_words & content_words)
 
 
 def _spatial_compaction_priority(entry: Mapping[str, Any], objective: str,
@@ -316,13 +362,13 @@ def apply_memory_updates(memory: Any, updates: Any) -> list[dict[str, str]]:
 
 def apply_memory_updates_compacted(
         memory: Any, updates: Any, *, max_words: int | None = None,
-        strategic_objective: str = ""
+        strategic_objective: str = "", evidence_entry_ids: Any = ()
         ) -> tuple[list[dict[str, str]], dict[str, Any]]:
     """Atomically apply updates, compacting touched entries only on overflow.
 
-    Existing untouched entries retain priority. New or replaced entries are kept
-    newest-first and shortened at whitespace boundaries to fit each category.
-    The returned complete memory snapshot can be committed as one transaction.
+    Allocate category budgets across old and new entries by confirmed evidence,
+    objective relevance, then recency. The returned complete memory snapshot can
+    be committed as one transaction.
     """
     original = validate_episode_memory(memory)
     staged = _apply_memory_updates(original, updates, enforce_budget=False)
@@ -346,6 +392,14 @@ def apply_memory_updates_compacted(
                 mark_touched(entry_id)
             mark_touched(operation["id"])
     touch_rank = {entry_id: index for index, entry_id in enumerate(touch_order)}
+    evidence_ids = set(evidence_entry_ids or ())
+
+    def entry_priority(entry: Mapping[str, str], original_index: int) -> tuple[int, int, int]:
+        entry_id = entry["id"]
+        recency = (touch_rank[entry_id] if entry_id in touch_rank else
+            -len(staged) + original_index)
+        return (int(entry_id in evidence_ids),
+            _objective_relevance(entry["content"], strategic_objective), recency)
 
     def spatial_recency(rows: list[dict[str, str]]) -> dict[str, int]:
         base = len(rows)
@@ -404,32 +458,27 @@ def apply_memory_updates_compacted(
             replacements = {entry["id"]: entry for entry in kept_unstructured}
             result = [replacements.get(entry["id"], entry) for entry in result]
             continue
-        untouched = [entry for entry in category_entries if entry["id"] not in touch_rank]
-        touched_entries = sorted(
-            (entry for entry in category_entries if entry["id"] in touch_rank),
-            key=lambda entry: touch_rank[entry["id"]])
-        available = budget - sum(_word_count(entry["content"]) for entry in untouched)
-        kept_touched: list[dict[str, str]] = []
-        for entry in reversed(touched_entries):
-            if available <= 0:
-                dropped_ids.append(entry["id"])
-                continue
+        indexed = {entry["id"]: index for index, entry in enumerate(result)}
+        prioritized = sorted(category_entries, key=lambda entry:
+            entry_priority(entry, indexed[entry["id"]]), reverse=True)
+        available = budget
+        kept: list[dict[str, str]] = []
+        for entry in prioritized:
             words = _word_count(entry["content"])
             if words <= available:
-                kept_touched.append(entry)
+                kept.append(entry)
                 available -= words
                 continue
             content = _fit_memory_note(entry["content"], available)
             if content:
-                kept_touched.append({**entry, "content": content})
+                kept.append({**entry, "content": content})
                 compacted_ids.append(entry["id"])
                 available -= _word_count(content)
             else:
                 dropped_ids.append(entry["id"])
-        kept_ids = {entry["id"] for entry in (*untouched, *kept_touched)}
-        replacements = {entry["id"]: entry for entry in kept_touched}
-        result = [replacements.get(entry["id"], entry) for entry in result
-                  if entry["category"] != category or entry["id"] in kept_ids]
+        kept_by_id = {entry["id"]: entry for entry in kept}
+        result = [kept_by_id.get(entry["id"], entry) for entry in result
+            if entry["category"] != category or entry["id"] in kept_by_id]
     final = validate_episode_memory(result)
     if max_words is not None:
         limit = max(0, int(max_words))
@@ -444,7 +493,9 @@ def apply_memory_updates_compacted(
             spatial_recency_rank = spatial_recency(spatial)
             spatial.sort(key=lambda entry: _spatial_compaction_priority(
                 entry, strategic_objective, spatial_recency_rank), reverse=True)
-            ordinary.sort(key=lambda entry: rank.get(entry["id"], -1), reverse=True)
+            indexed = {entry["id"]: index for index, entry in enumerate(final)}
+            ordinary.sort(key=lambda entry: entry_priority(entry,
+                indexed[entry["id"]]), reverse=True)
             important_spatial = [entry for entry in spatial
                 if _spatial_compaction_priority(entry, strategic_objective,
                     spatial_recency_rank)[:2] != (0, 0)]

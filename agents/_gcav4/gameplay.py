@@ -66,6 +66,7 @@ class GcaV4GameplayMixin:
         self._processed_measurement_id_set = set()
         self._lifecycle_state = "unknown"
         self._ocr_task = None
+        self._ocr_process = None
         self._ocr_source = None
         self._ocr_results: dict[str, dict[str, Any]] = {}
         self._ocr_image = None
@@ -135,6 +136,90 @@ class GcaV4GameplayMixin:
                 for label, box in recognition.button_regions_normalized],
             "start_key": recognition.start_key, "restart_key": recognition.restart_key}
 
+    async def _tesseract_async(self, image_bytes: bytes, executable: str) -> dict[str, Any]:
+        """Run lifecycle OCR with a cancellable subprocess owned by this episode."""
+        with Image.open(io.BytesIO(image_bytes)) as source:
+            width, height = source.size
+            prepared = ImageOps.autocontrast(source.convert("L")).point(
+                lambda value: 255 if value > 160 else 0)
+            buffer = io.BytesIO()
+            prepared.save(buffer, format="PNG")
+            ocr_bytes = buffer.getvalue()
+        spawn_task = asyncio.create_task(asyncio.create_subprocess_exec(
+            executable, "stdin", "stdout", "--psm", "11", "-c", "tessedit_create_tsv=1",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE))
+        try:
+            process = await asyncio.shield(spawn_task)
+        except asyncio.CancelledError:
+            process = await spawn_task
+            self._ocr_process = process
+            await self._terminate_ocr_process(process)
+            raise
+        self._ocr_process = process
+        try:
+            try:
+                stdout, stderr = await asyncio.wait_for(process.communicate(ocr_bytes), 8.0)
+            except asyncio.TimeoutError:
+                await self._terminate_ocr_process(process)
+                raise
+            if process.returncode:
+                raise RuntimeError(stderr.decode("utf-8", "replace")[:250])
+        except asyncio.CancelledError:
+            await self._terminate_ocr_process(process)
+            raise
+        finally:
+            if self._ocr_process is process:
+                self._ocr_process = None
+        rows = csv.DictReader(io.StringIO(stdout.decode("utf-8", "replace")), delimiter="\t")
+        boxes, words = [], []
+        for row in rows:
+            text = (row.get("text") or "").strip()
+            if not text:
+                continue
+            try:
+                x, y, w, h = (int(row[name]) for name in ("left", "top", "width", "height"))
+            except (ValueError, TypeError, KeyError):
+                continue
+            words.append(text)
+            boxes.append((text, (x, y, x + w, y + h)))
+        grounded = _ground_ocr_button_labels_in_visual_rectangles(boxes, image_bytes)
+        recognition = _classify_lifecycle(" ".join(words), grounded, (width, height))
+        return {"state": recognition.state, "text": recognition.text,
+            "button_coordinates_normalized": list(recognition.button) if recognition.button else None,
+            "button_regions_normalized": [{"label": label, "bbox": list(box)}
+                for label, box in recognition.button_regions_normalized],
+            "start_key": recognition.start_key, "restart_key": recognition.restart_key}
+
+    @staticmethod
+    async def _terminate_ocr_process(process) -> None:
+        if process.returncode is not None:
+            return
+        try:
+            process.terminate()
+        except ProcessLookupError:
+            pass
+        try:
+            await asyncio.wait_for(process.wait(), 1.0)
+        except asyncio.TimeoutError:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            await process.wait()
+
+    async def _cancel_lifecycle_ocr(self) -> None:
+        process, task = self._ocr_process, self._ocr_task
+        if process is not None:
+            await self._terminate_ocr_process(process)
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        self._ocr_task = self._ocr_source = None
+        self._ocr_process = None
+        self._ocr_image = self._ocr_timestamp_s = None
+
     def _submit_lifecycle_ocr(self, observation, image: bytes) -> None:
         if self._ocr_task is not None and not self._ocr_task.done():
             return
@@ -149,9 +234,18 @@ class GcaV4GameplayMixin:
         self._ocr_timestamp_s = float(observation.t)
         self._emit_debug_event("gcav4.lifecycle_ocr", {"state": "started",
             "source_observation_id": source_id, "backend": "tesseract"})
-        self._ocr_task = asyncio.create_task(asyncio.to_thread(
-            self._tesseract, bytes(image), self._tesseract_executable),
+        self._ocr_task = asyncio.create_task(self._tesseract_async(
+            bytes(image), self._tesseract_executable),
             name="gcav4-tesseract-lifecycle")
+
+    def _emit_decision_stage_timing(self, stage: str, started_at: float,
+                                    observation_id: str) -> None:
+        if not self.debug_dump_enabled and self._trace_writer is None:
+            return
+        self._emit_debug_event("gcav4.decision_stage_timing", {
+            "stage": stage,
+            "duration_ms": round((time.perf_counter() - started_at) * 1000, 3),
+            "source_observation_id": observation_id})
 
     def _harvest_lifecycle_ocr(self) -> None:
         task = self._ocr_task
@@ -176,6 +270,7 @@ class GcaV4GameplayMixin:
                 "source_observation_id": source, "error": f"{type(exc).__name__}: {exc}"[:250]})
 
     async def _decide_native(self, observation):
+        decision_started_at = time.perf_counter()
         image = observation.image_bytes
         try:
             if image is None and observation.screenshot_path:
@@ -203,6 +298,7 @@ class GcaV4GameplayMixin:
         physical = _physical_status(observation)
         physical = self._resolve_action_feedback(previous, physical, float(observation.t),
             getattr(observation, "action_outcome", None))
+        stage_started_at = time.perf_counter()
         lifecycle = self._start_restart.observe(image,
             elapsed_s=float(observation.t), observation_id=source_id or None,
             instructions=str(self._game_info.get("controls", "") or "") + " " +
@@ -222,6 +318,7 @@ class GcaV4GameplayMixin:
             lifecycle_ocr_observation_id=ocr.get("source_observation_id") if ocr else None,
             lifecycle_ocr_image_bytes=ocr.get("source_image_bytes") if ocr else None,
             lifecycle_ocr_source_timestamp_s=ocr.get("source_timestamp_s") if ocr else None)
+        self._emit_decision_stage_timing("lifecycle_assessment", stage_started_at, source_id)
         if (previous_record.get("lifecycle") and physical in {"failed", "unavailable"} and
                 physical != prior_execution_status):
             self._emit_debug_event("gca_v4.lifecycle_recovery", {"state": physical,
@@ -271,10 +368,16 @@ class GcaV4GameplayMixin:
             "last_action": getattr(observation, "previous_result", None) or {},
             "observation_id": source_id,
             "episode_id": getattr(observation, "episode_id", None)})()
+        stage_started_at = time.perf_counter()
         outcome = self.behaviour.observe(image, float(observation.t),
             previous_step=previous.get("step") if isinstance(previous, Mapping) else None,
             previous_action_id=previous.get("attempt_id") if isinstance(previous, Mapping) else None,
             physical=physical, observation_id=source_id)
+        self._emit_decision_stage_timing("visual_behaviour_observation", stage_started_at, source_id)
+        if self.debug_dump_enabled or self._trace_writer is not None:
+            self._emit_debug_event("gcav4.perception_stage_detail", {
+                **getattr(self.behaviour, "last_detection_metrics", {}),
+                "source_observation_id": source_id})
         request = getattr(self.strategy, "source", None)
         measurement_started = getattr(self.behaviour,
             "strategic_measurement_started", None)
@@ -301,12 +404,14 @@ class GcaV4GameplayMixin:
                     "movement_status": outcome.get("movement_status"),
                     "action_id": outcome.get("action_id"),
                     "source_observation_id": source_id})
+        stage_started_at = time.perf_counter()
         self.explorer.observe(cpu_observation, reward_eligible=True,
             action_had_input=bool(previous and previous.get("action") and
                 physical == "completed"),
             execution_id=(str(previous.get("attempt_id"))
                 if isinstance(previous, Mapping) and previous.get("attempt_id") else None),
             execution_arm=(previous.get("arm") if isinstance(previous, Mapping) else None))
+        self._emit_decision_stage_timing("cpu_reward_observation", stage_started_at, source_id)
         if isinstance(previous, Mapping) and self._action_records.get(
                 previous.get("attempt_id"), {}).get("status") == "pending":
             return self._decision(None, "execution_pending")
@@ -317,7 +422,9 @@ class GcaV4GameplayMixin:
                 self.explorer.restrict_active_keys(self._gameplay_keys,
                     discrete_movement=self._initial_discrete_movement)
             arm_scores = self._ucb_scores()
+            stage_started_at = time.perf_counter()
             selection = self.behaviour_choice(arm_scores)
+            self._emit_decision_stage_timing("cpu_action_selection", stage_started_at, source_id)
             chosen_arm = selection["arm"]
         native = _arm_action(chosen_arm, self.explorer, self._game_info, self._viewport)
         step = selection["step"]
@@ -391,6 +498,7 @@ class GcaV4GameplayMixin:
             "guided_behaviours": list(kinds),
             "guidance_weight": getattr(self, "_last_guidance_weight", 0.0),
             "source_observation_id": source_id})
+        self._emit_decision_stage_timing("decision_total", decision_started_at, source_id)
         return self._decision(native, "behaviour_guidance" if kinds else "ucb_exploration")
 
     def _register_action(self, action_id, action, arm, step, started_at_s, *,

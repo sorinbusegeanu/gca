@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .behaviour import BehaviourController
-from .cpu import V4UCBExplorer, _parse_brief
+from .cpu import V4UCBExplorer
 from .gameplay import GcaV4GameplayMixin
 from . import prompt_v8, prompt_v9
 from .start_restart import StartRestart
@@ -110,6 +110,8 @@ class GcaV4Policy(GcaV4GameplayMixin):
                 "gcav4_lifecycle_state": getattr(self, "_lifecycle_state", "unknown")}
 
     async def activate(self, context) -> None:
+        if self._context is not None:
+            await self.finish_episode()
         self._reset_episode_state()
         self._context = context
         from .strategic_memory import load_memory
@@ -134,13 +136,6 @@ class GcaV4Policy(GcaV4GameplayMixin):
         lifecycle_only = set(self._lifecycle_keys) | set(self._start_keys) | set(self._restart_keys)
         gameplay_keys = declared_keys - lifecycle_only
         control_notes = str(getattr(player_context, "control_notes", "") or "")
-        described_keys = set(_parse_brief(control_notes)["keys"])
-        described_keys.difference_update(str(value) for value in range(10))
-        described_keys.update(re.findall(
-            r"\b(?:press|hold|use|key|keys)\s+['\"]?([0-9])\b",
-            control_notes, re.I))
-        if described_keys:
-            gameplay_keys &= described_keys
         self._allowed_keys = gameplay_keys | lifecycle_only
         self._gameplay_keys = gameplay_keys
         self._allow_mouse = bool(getattr(controls, "allow_clicks", True))
@@ -175,22 +170,33 @@ class GcaV4Policy(GcaV4GameplayMixin):
                 self.client.debug_writer = self.debug_dump_writer
         if self.client is not None:
             prompt_module = prompt_v8 if self.strategic_prompt_variant == "v8" else prompt_v9
-            await self.client.activate(context,
-                system_prompt=prompt_module.SYSTEM.format(max_words=self._strategic_max_words))
+            try:
+                await self.client.activate(context,
+                    system_prompt=prompt_module.SYSTEM.format(max_words=self._strategic_max_words))
+            except BaseException:
+                try:
+                    await self.finish_episode()
+                except BaseException:
+                    pass
+                try:
+                    await self.client.close()
+                except BaseException:
+                    pass
+                raise
 
     async def finish_episode(self) -> None:
-        await self.strategy.close(self)
         try:
+            await self.strategy.close(self)
             await self._consolidate_episode_memory()
         finally:
-            task = self._ocr_task
-            if task is not None:
-                await asyncio.gather(task, return_exceptions=True)
-            if self.debug_dump_writer is not None:
-                writer, self.debug_dump_writer = self.debug_dump_writer, None
-                await asyncio.to_thread(writer.close)
-                if self.client is not None:
-                    self.client.debug_writer = None
+            try:
+                await self._cancel_lifecycle_ocr()
+            finally:
+                if self.debug_dump_writer is not None:
+                    writer, self.debug_dump_writer = self.debug_dump_writer, None
+                    if self.client is not None:
+                        self.client.debug_writer = None
+                    await asyncio.to_thread(writer.close)
 
     async def _consolidate_episode_memory(self) -> None:
         if (self._config.get("gcastarter_training_memory") is not True or
@@ -199,10 +205,9 @@ class GcaV4Policy(GcaV4GameplayMixin):
         # Persist only mechanics/tactics backed by a confirmed in-episode outcome.
         # LLM hypotheses remain episode-scoped until visual/objective evidence
         # validates them.
-        eligible_ids = {row.get("entry_id") for row in self._confirmed_lesson_provenance
-            if row.get("execution_status") == "completed" and row.get("action_id") and
-            row.get("measurement_request_id") and row.get("objective_evidence") and
-            isinstance(row.get("verified_content"), str)}
+        from .episode_memory import confirmed_lesson_entry_ids
+        eligible_ids = confirmed_lesson_entry_ids(self._episode_memory,
+            self._confirmed_lesson_provenance)
         lessons = [f"{row['category']}: {row['content']}" for row in
             self._episode_memory if row.get("category") == "TECHNIQUES" and
             row.get("id") in eligible_ids and
@@ -231,14 +236,27 @@ class GcaV4Policy(GcaV4GameplayMixin):
              "new_lessons_count": added, "word_count": len(self._persistent_memory.split())})
 
     async def close(self) -> None:
-        await self.finish_episode()
-        if self.client is not None:
-            await self.client.close()
+        try:
+            await self.finish_episode()
+        finally:
+            if self.client is not None:
+                await self.client.close()
 
     async def decide(self, observation, **_kwargs):
         self._last_observation_time = float(observation.t)
         if self.debug_dump_writer is not None:
-            self.debug_dump_writer.capture_observation(observation)
+            writer, self.debug_dump_writer = self.debug_dump_writer, None
+            try:
+                writer.capture_observation(observation)
+            except Exception:
+                if self.client is not None:
+                    self.client.debug_writer = None
+                try:
+                    await asyncio.to_thread(writer.close)
+                except Exception:
+                    pass
+            else:
+                self.debug_dump_writer = writer
         return await self._decide_native(observation)
 
     def strategy_controls(self):

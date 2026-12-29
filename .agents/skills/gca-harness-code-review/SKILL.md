@@ -7,9 +7,9 @@ description: Review and correct GCA harness architecture across instructions and
 
 ## Objective
 
-Review the GCA harness against [Section 2 of the architecture document](../../../docs/gca-architecture.md#2-agent-harness).
+Review the independent GCA V4 harness against the [current V4 architecture](../../../docs/gca_v4_architecture.md).
 
-Treat that section as the authoritative architectural contract, accounting for later documented decisions.
+Treat its runtime component sections (2.1–2.6), strategic response contract, CPU perception and navigation, reward and feedback, design decisions, and package ownership as the authoritative architectural contract. Review findings against the current document and implementation together; do not substitute the historical `gca-architecture.md` document.
 
 Act as the orchestrator of a complete review-and-fix pass. Delegate specialized investigation, validation and implementation work to the existing repository skills.
 
@@ -44,7 +44,7 @@ Execute one complete review-and-fix pass across the following components, in ord
 
 For each component:
 
-1. Determine expected responsibilities from the architecture.
+1. Determine expected responsibilities from the matching component section in `docs/gca_v4_architecture.md` (Instructions and memory: 2.1; Tools: 2.2; Execution environment: 2.3; Control flow: 2.4; Checks: 2.5; Enforcement: 2.6). Use Sections 3–7 for cross-cutting contracts, design decisions and package ownership.
 2. Inspect the current implementation and relevant tests.
 3. Apply `code-review-and-quality` to identify correctness and architectural issues.
 4. Apply `debugging-and-error-recovery` to investigate suspected defects using code, tests and available runtime evidence.
@@ -59,7 +59,7 @@ For each component:
 
 ### 1. Inspect
 
-Read `AGENTS.md`, the architecture contract, current source code and relevant tests.
+Read `AGENTS.md`, `docs/gca_v4_architecture.md`, current source code and relevant tests.
 
 Reassess unresolved prior findings against the current implementation.
 

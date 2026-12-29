@@ -2190,12 +2190,230 @@ def test_initial_cpu_exploration_excludes_lifecycle_keys_and_respects_discrete_c
     asyncio.run(policy.activate(context))
 
     assert "r" in policy._allowed_keys
-    assert "0" not in policy._allowed_keys
-    assert policy.strategy_controls()[0] == arrows
+    assert "0" in policy._allowed_keys
+    assert policy.strategy_controls()[0] == arrows | {"0"}
     assert all("r" not in arm[-1] for arm in policy.explorer.arms if arm[0] == "keys")
     assert {("keys", (key,)) for key in arrows} <= set(policy.explorer.arms)
+    assert ("keys", ("0",)) in policy.explorer.arms
     assert not any(arm[0] == "keys" and len(arm[1]) > 1
         for arm in policy.explorer.arms)
+
+
+def test_v4_runtime_gameplay_controls_are_not_removed_by_partial_text_description():
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    controls = SimpleNamespace(allowed_keys={"ArrowLeft", "ArrowRight", "Space", "x"},
+        lifecycle_keys=set(), start_keys=(), restart_keys=(), allow_clicks=False,
+        input_semantics={})
+    player = SimpleNamespace(controls=controls,
+        context=SimpleNamespace(control_notes="Use the arrow keys to move."))
+    game = SimpleNamespace(player=player, game_rules="Move and interact", width=320,
+        height=240, game_name="test")
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+
+    asyncio.run(policy.activate(SimpleNamespace(game=game, episode_id="controls")))
+
+    assert policy.strategy_controls()[0] == {"ArrowLeft", "ArrowRight", "Space", "x"}
+    assert {("keys", (key,)) for key in policy.strategy_controls()[0]} <= set(policy.explorer.arms)
+    asyncio.run(policy.finish_episode())
+
+
+def test_v4_debug_capture_failure_does_not_abort_decision():
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy._last_observation_time = 0
+    policy.debug_dump_writer = SimpleNamespace(capture_observation=lambda _obs:
+        (_ for _ in ()).throw(RuntimeError("debug storage unavailable")))
+    async def decide_native(_obs):
+        return "decision"
+
+    policy._decide_native = decide_native
+
+    assert asyncio.run(policy.decide(SimpleNamespace(t=1))) == "decision"
+
+
+def test_v4_finish_episode_releases_ocr_and_debug_writer_when_strategy_close_fails():
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        closed = []
+
+        async def fail_close(_policy):
+            raise RuntimeError("strategy shutdown failed")
+
+        async def ocr_work():
+            closed.append("ocr")
+
+        policy.strategy.close = fail_close
+        policy._ocr_task = asyncio.create_task(ocr_work())
+        await asyncio.sleep(0)
+        policy.debug_dump_writer = SimpleNamespace(close=lambda: closed.append("debug"))
+        try:
+            await policy.finish_episode()
+        except RuntimeError as exc:
+            assert str(exc) == "strategy shutdown failed"
+        else:
+            raise AssertionError("strategy shutdown failure was swallowed")
+        assert closed == ["ocr", "debug"]
+        assert policy.debug_dump_writer is None
+        assert policy._ocr_task is None
+
+    asyncio.run(exercise())
+
+
+def test_v4_reactivation_finalizes_previous_episode_before_reset():
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        context = SimpleNamespace(game=SimpleNamespace(player=SimpleNamespace(
+            controls=SimpleNamespace(allowed_keys={"ArrowRight"}, lifecycle_keys=set(),
+                start_keys=(), restart_keys=(), allow_clicks=False),
+            context=SimpleNamespace(control_notes="Move right.")), game_rules="Move right.",
+            width=320, height=240), episode_id="first")
+        await policy.activate(context)
+        events = []
+        original_close = policy.strategy.close
+
+        async def close_then_record(owner):
+            await original_close(owner)
+            events.append(("strategy", owner._last_score))
+
+        policy.strategy.close = close_then_record
+        policy._last_score = 17
+        await policy.activate(SimpleNamespace(episode_id="second"))
+        assert events == [("strategy", 17)]
+        assert policy._last_score is None
+        await policy.finish_episode()
+
+    asyncio.run(exercise())
+
+
+def test_v4_activation_failure_closes_client_and_episode_resources(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+    import agents._gcav4.debug_dump as debug_dump
+
+    closed = []
+
+    class Writer:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def close(self):
+            closed.append("writer")
+
+    class Client:
+        debug_writer = None
+
+        async def activate(self, *_args, **_kwargs):
+            raise RuntimeError("client activation failed")
+
+        async def close(self):
+            closed.append("client")
+
+    monkeypatch.setattr(debug_dump, "AsyncDebugDumpWriter", Writer)
+    policy = GcaV4Policy({"gcav4_backend": "cpu", "gcav4_debug": True})
+    policy.client = Client()
+    controls = SimpleNamespace(allowed_keys={"ArrowRight"}, lifecycle_keys=set(),
+        start_keys=(), restart_keys=(), allow_clicks=False)
+    game = SimpleNamespace(player=SimpleNamespace(controls=controls,
+        context=SimpleNamespace(control_notes="Move right.")), game_rules="Move right.",
+        width=320, height=240, game_id="activation-test")
+
+    try:
+        asyncio.run(policy.activate(SimpleNamespace(game=game, episode_id="activation")))
+    except RuntimeError as exc:
+        assert str(exc) == "client activation failed"
+    else:
+        raise AssertionError("client activation failure was swallowed")
+    assert closed == ["writer", "client"]
+
+
+def test_v4_ocr_shutdown_terminates_owned_tesseract_process(monkeypatch):
+    import asyncio
+    from agents._gcav4.agent import GcaV4Policy
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+
+        class Process:
+            def __init__(self):
+                self.returncode = None
+                self.terminated = False
+                self.done = asyncio.Event()
+
+            async def communicate(self, _data):
+                await self.done.wait()
+                return b"", b""
+
+            def terminate(self):
+                self.terminated = True
+                self.returncode = -15
+                self.done.set()
+
+            def kill(self):
+                self.returncode = -9
+                self.done.set()
+
+            async def wait(self):
+                return self.returncode
+
+        process = Process()
+
+        async def create_process(*_args, **_kwargs):
+            return process
+
+        monkeypatch.setattr("agents._gcav4.gameplay.asyncio.create_subprocess_exec",
+            create_process)
+        policy._ocr_task = asyncio.create_task(policy._tesseract_async(_frame(), "tesseract"))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        policy._ocr_process = process
+        await policy._cancel_lifecycle_ocr()
+        assert process.terminated
+        assert policy._ocr_task is None
+        assert policy._ocr_process is None
+
+    asyncio.run(exercise())
+
+
+def test_v4_client_close_runs_even_when_episode_finalization_fails():
+    import asyncio
+    from agents._gcav4.agent import GcaV4Policy
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        closed = []
+
+        async def fail_finish():
+            raise RuntimeError("episode finalization failed")
+
+        async def close_client():
+            closed.append(True)
+
+        policy.finish_episode = fail_finish
+        policy.client = type("Client", (), {"close": lambda self: close_client()})()
+        try:
+            await policy.close()
+        except RuntimeError as exc:
+            assert str(exc) == "episode finalization failed"
+        else:
+            raise AssertionError("episode finalization failure was swallowed")
+        assert closed == [True]
+
+    asyncio.run(exercise())
 
 
 def test_episode_activation_passes_context_episode_id_to_explorer():
@@ -3001,8 +3219,25 @@ def test_v9_incremental_objects_and_measurements_reject_retired_fields():
     assert filtered["measurements"] == {"score": 1}
 
 
+def test_v9_max_words_limits_only_new_knowledge_not_strategy_definitions():
+    from agents._gcav4.prompt_v9 import validate
+
+    result = validate({
+        "player": {"colour": "yellow", "shape": "round", "size": "small"},
+        "objects": [{"id": "coins", "colour": "orange", "shape": "round",
+            "size": "small", "behaviour": "collect", "priority": .8}],
+        "measurements": {},
+        "memory": ["Collect coins to increase score", "Ignore this extra note"],
+    }, max_words=5)
+
+    assert result["objects"] and result["player"]
+    assert " ".join(result["memory"][0].split()) == "Collect coins to increase score"
+    assert sum(len(note.split()) for note in result["memory"]) <= 5
+
+
 def test_v9_prompt_separates_stable_game_context_from_dynamic_observation():
-    from agents._gcav4.prompt_v9 import EPISODE_BOOTSTRAP, SYSTEM, USER
+    from agents._gcav4.prompt_v9 import (EPISODE_BOOTSTRAP, SYSTEM, USER,
+        response_schema)
 
     assert EPISODE_BOOTSTRAP == "Game: {game_name}\n\nRules:\n{game_rules}\n\nControls:\n{available_controls}"
     assert "Limit new knowledge to {max_words} words." in SYSTEM
@@ -3014,8 +3249,12 @@ def test_v9_prompt_separates_stable_game_context_from_dynamic_observation():
     assert "Report current values for all requested objective indicators" in SYSTEM
     assert "Use null for unreadable values." in SYSTEM
     assert "new, reusable gameplay mechanics and strategic" in SYSTEM
+    assert "STRATEGIC PRINCIPLES" in SYSTEM
+    assert "scoring objective" in SYSTEM
     assert "Current strategy:" in USER and "Visual candidates:" not in USER
     assert "Execution feedback:" in USER and "Screenshots are chronological, newest last." in USER
+    assert set(response_schema()["properties"]) == {
+        "player", "objects", "measurements", "memory", "gameplay_failures"}
 
 
 def test_v9_new_classes_require_complete_supported_definitions_but_updates_are_incremental():
@@ -3231,9 +3470,9 @@ def test_v9_capacity_and_word_budget_reject_only_object_updates_and_keep_measure
     assert normalized["_object_rejections"][-1]["reason"] == "object class capacity 48 exceeded"
     limited = validate({"objects": [{**candidate, "id": "new"}],
         "measurements": {"score": 5}, "memory": ["Reusable lesson"]}, max_words=4)
-    assert "objects" not in limited
+    assert limited["objects"] == [{**candidate, "id": "new"}]
     assert limited["measurements"]["score"] == 5
-    assert limited["_object_rejections"][0]["reason"] == "strategic word limit exceeded"
+    assert limited["memory"] == ["Reusable lesson"]
 
 
 def test_v9_invalid_class_update_preserves_definition_and_reports_reason():
@@ -3876,10 +4115,73 @@ def test_v9_initial_wait_spans_lifecycle_resets_and_uses_fresh_screenshots(monke
         strategy.submit(policy, obs(10.9, "new-context-frame-10"), active=True)
         assert strategy.inflight is None
         strategy.submit(policy, obs(11.1, "new-context-frame-11"), active=True)
+        assert strategy.inflight is None
+        strategy.submit(policy, obs(12.1, "new-context-frame-12"), active=True)
         assert strategy.inflight is not None
         await strategy.inflight
         assert prepared == [["new-context-frame-4", "new-context-frame-10",
-            "new-context-frame-11"]]
+            "new-context-frame-11", "new-context-frame-12"]]
+
+    asyncio.run(exercise())
+
+
+def test_v9_screenshots_sample_during_uncertain_lifecycle_and_refill_before_request(
+        monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from agents._gcav4.strategy import Strategy
+
+    async def exercise():
+        prepared = []
+
+        def prepare(snapshot, entries, max_images):
+            selected = Strategy._select_representative_frames(entries,
+                max_images=max_images)
+            prepared.append([row[1] for row in selected])
+            return "system", "prompt", [(row[1], row[2]) for row in selected], 4, ()
+
+        monkeypatch.setattr(Strategy, "_prepare_request", staticmethod(prepare))
+
+        class Client:
+            debug_writer = None
+            model = "test-model"
+
+            async def run_structured(self, **_kwargs):
+                return {"text": "{}", "parsed": {}, "usage": {},
+                    "finish_reason": "stop"}, .01
+
+        policy = SimpleNamespace(client=Client(), _context=SimpleNamespace(game=
+            SimpleNamespace(name="test-game", description="rules", player=None)),
+            behaviour=SimpleNamespace(strategy={}, visible=[], evidence=[], player=None,
+                localization_source=None, viewport=(300, 200)),
+            _last_measurements=None, _gameplay_plan="", _objective_indicators=[],
+            _strategic_max_words=100, _strategic_screenshot_frequency_s=.4,
+            _strategic_initial_wait_s=1, _strategic_interval_s=3,
+            _score_context_generation=0, strategic_model_id="test-model",
+            strategy_controls=lambda: ({"ArrowRight"}, set()),
+            _emit_debug_event=lambda *_args: None)
+        strategy = Strategy(max_images=2)
+
+        def obs(timestamp, identifier):
+            return SimpleNamespace(t=timestamp, observation_id=identifier,
+                image_bytes=_frame(), screenshot_path=None)
+
+        strategy.submit(policy, obs(1, "uncertain-1"), active=False)
+        strategy.submit(policy, obs(1.5, "uncertain-2"), active=False)
+        assert [row[1] for row in strategy.frames] == ["uncertain-1", "uncertain-2"]
+
+        policy._score_context_generation = 1
+        strategy.invalidate_context(1)
+        strategy.submit(policy, obs(2.1, "new-uncertain-1"), active=False)
+        assert [row[1] for row in strategy.frames] == ["new-uncertain-1"]
+        strategy.submit(policy, obs(5, "active-before-due"), active=True)
+        assert strategy.inflight is None
+        strategy.submit(policy, obs(5.2, "active-after-due"), active=True)
+        assert strategy.inflight is not None
+        await strategy.inflight
+
+        assert prepared == [["new-uncertain-1", "active-before-due"]]
 
     asyncio.run(exercise())
 
@@ -4471,6 +4773,22 @@ def test_v4_strategy_budget_keeps_core_v9_sections_and_counts_text_only():
     assert "old finding" not in fit
 
 
+def test_v4_text_budget_counts_stable_bootstrap_with_system_and_dynamic_text():
+    from agents._gcav4.strategy import Strategy, TEXT_INPUT_TOKEN_BUDGET
+
+    system = "S" * 700
+    bootstrap = "B" * 1400
+    dynamic = "D" * 1800
+    fitted, counted = Strategy._fit_text_budget(system, dynamic,
+        tokenizer=lambda _model, value: len(value), model="test",
+        context_messages=({"role": "user", "content": bootstrap},))
+
+    actual = Strategy._input_token_counter("test", lambda _model, value: len(value))(
+        system, fitted, ({"role": "user", "content": bootstrap},))
+    assert counted == actual
+    assert counted <= TEXT_INPUT_TOKEN_BUDGET
+
+
 def test_strategy_screenshot_preparation_keeps_current_frame_in_chronological_order():
     from agents._gcav4.strategy import Strategy
 
@@ -4529,7 +4847,7 @@ def test_strategy_submit_defers_prompt_and_image_preparation_off_gameplay_callba
     asyncio.run(exercise())
 
 
-def test_strategy_sampling_frequency_caps_history_and_attaches_current_frame(monkeypatch):
+def test_strategy_sampling_frequency_caps_history_and_attaches_sampled_frames(monkeypatch):
     import asyncio
     from types import SimpleNamespace
 
@@ -4538,8 +4856,9 @@ def test_strategy_sampling_frequency_caps_history_and_attaches_current_frame(mon
     async def exercise():
         captured = []
         def prepare(snapshot, entries, max_images):
-            captured.append(([(row[1], row[2]) for row in entries], max_images))
-            return "system", "prompt", [(row[1], row[2]) for row in entries], 12, ()
+            selected = Strategy._select_representative_frames(entries, max_images=max_images)
+            captured.append(([(row[1], row[2]) for row in selected], max_images))
+            return "system", "prompt", [(row[1], row[2]) for row in selected], 12, ()
         monkeypatch.setattr(Strategy, "_prepare_request", staticmethod(prepare))
 
         class Client:
@@ -4573,8 +4892,8 @@ def test_strategy_sampling_frequency_caps_history_and_attaches_current_frame(mon
         strategy.submit(policy, SimpleNamespace(t=1.7, observation_id="current",
             image_bytes=_frame(), screenshot_path=None), active=True)
         await strategy.inflight
-        assert [row[0] for row in captured[-1][0]] == ["first", "sampled", "current"]
-        assert len(captured[-1][0]) == 3
+        assert [row[0] for row in captured[-1][0]] == ["first", "sampled"]
+        assert len(captured[-1][0]) <= captured[-1][1]
         assert captured[-1][1] == 2
 
     asyncio.run(exercise())
@@ -4981,6 +5300,45 @@ def test_response_after_confirmed_restart_keeps_reusable_strategy_only():
     assert not any(row["id"] == "old-location" for row in policy._episode_memory)
 
 
+def test_v9_stale_response_keeps_reusable_memory_and_drops_old_context():
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu", "gcav4_strategic_prompt": "v9",
+        "gcav4_max_words": 100})
+    controls = SimpleNamespace(allowed_keys={"ArrowRight", "ArrowUp", "ArrowLeft"},
+        allow_clicks=False, start_keys=(), restart_keys=(), lifecycle_keys=())
+    player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes=""))
+    asyncio.run(policy.activate(SimpleNamespace(game=SimpleNamespace(player=player,
+        game_rules="Collect coins."))))
+    policy._episode_memory = [{"id": "durable", "category": "MECHANICS",
+        "content": "Coins increase the score."}, {"id": "stale-space",
+        "category": "SPATIAL", "content": "Old player position."}]
+    policy._invalidate_gameplay_context("restart", 2.0)
+
+    class CompletedTask:
+        def done(self): return True
+        def result(self):
+            return (({"parsed": {"objects": [{"id": "coins", "colour": "orange",
+                "shape": "round", "size": "small", "behaviour": "collect",
+                "priority": .9}], "measurements": {},
+                "memory": ["Collecting coins increased the score."],
+                "gameplay_failures": [{"description": "old failure", "observed": True}]},
+                "usage": {}}, .1), 100, ("old-observation",))
+
+    policy.strategy.inflight = CompletedTask()
+    policy.strategy.source = {"request_id": "pre-restart", "score_generation": 0,
+        "source_observation_id": "old-observation", "source_timestamp_s": 1.0}
+    policy.strategy.harvest(policy, SimpleNamespace(t=3.0))
+
+    contents = {row["content"] for row in policy._episode_memory}
+    assert "Coins increase the score." in contents
+    assert "Collecting coins increased the score." in contents
+    assert "Old player position." not in contents
+    assert policy.behaviour.strategy["gameplay_failures"] == []
+
+
 def test_response_with_many_memory_updates_respects_total_operation_limit(monkeypatch):
     import asyncio
     from types import SimpleNamespace
@@ -5198,7 +5556,8 @@ def test_context_invalidation_keeps_pending_request_single_flight(monkeypatch):
         assert strategy.inflight is old_task
         assert strategy.source["request_id"] == "old"
         assert strategy.source["obsolete"] is True
-        assert strategy.next_at == float("-inf")
+        assert strategy.next_at == float("inf")
+        assert strategy.context_refill_pending
         assert len(strategy.frames) == 0
         assert strategy.last_frame_at == float("-inf")
         assert not old_task.cancelling()
@@ -5237,6 +5596,10 @@ def test_context_invalidation_keeps_pending_request_single_flight(monkeypatch):
 
         strategy._prepare_and_request = prepare_current
         strategy.submit(policy, SimpleNamespace(t=2.2, observation_id="newer",
+            image_bytes=_frame(), screenshot_path=None), active=True)
+        assert strategy.inflight is None
+        assert strategy.next_at == 12.1
+        strategy.submit(policy, SimpleNamespace(t=12.1, observation_id="newer",
             image_bytes=_frame(), screenshot_path=None), active=True)
         assert strategy.source["score_generation"] == 1
         assert strategy.source["source_observation_id"] == "newer"
@@ -5482,6 +5845,25 @@ def test_action_record_capacity_evicts_resolved_records_before_pending_dependenc
     assert policy._action_records["needed"] is needed
     assert "new-pending" in policy._action_records
     assert len(policy._action_records) == 512
+
+
+def test_decision_stage_timing_is_emitted_only_with_debug_evidence():
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    events = []
+    policy._emit_debug_event = lambda kind, payload: events.append((kind, payload))
+    policy._trace_writer = None
+    policy.debug_dump_enabled = False
+    policy._emit_decision_stage_timing("cpu_action_selection", 0.0, "obs-1")
+    assert events == []
+
+    policy.debug_dump_enabled = True
+    policy._emit_decision_stage_timing("cpu_action_selection", 0.0, "obs-1")
+    assert events[0][0] == "gcav4.decision_stage_timing"
+    assert events[0][1]["stage"] == "cpu_action_selection"
+    assert events[0][1]["source_observation_id"] == "obs-1"
+    assert events[0][1]["duration_ms"] >= 0
 
 
 def test_action_record_capacity_bounds_unmeasured_terminal_actions():
@@ -6801,7 +7183,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.11-GCA-Starter"
+    assert label == "V4.5.13-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -7277,6 +7659,105 @@ def test_transferable_memory_locks_the_read_merge_write_transaction(
     strategic_memory.add_transferable_lessons(path, [second])
     assert first in load_memory(path)
     assert second in load_memory(path)
+
+
+def test_transferable_memory_compaction_considers_new_verified_lessons_with_existing(
+        tmp_path):
+    from agents._gcav4.strategic_memory import add_transferable_lessons, load_memory
+
+    path = tmp_path / "memory.md"
+    old = "Legacy lesson about an unrelated blue corridor discovery."
+    new = "Verified collecting a coin increased the score after action execution."
+    path.write_text(f"- {old}\n", encoding="utf-8")
+
+    result = add_transferable_lessons(path, [new], max_words=12,
+        system_prompts=("Identify the scoring objective from rules and score changes before optimizing actions.",))
+
+    assert new in load_memory(path, max_words=None)
+    assert old not in load_memory(path, max_words=None)
+    assert new in result["added_lessons"]
+
+
+def test_transferable_memory_compaction_preserves_existing_markdown_headings(tmp_path):
+    from agents._gcav4.strategic_memory import add_transferable_lessons, load_memory
+
+    path = tmp_path / "memory.md"
+    path.write_text("## Mechanics\n- Existing tested mechanic works.\n", encoding="utf-8")
+    add_transferable_lessons(path, ["Verified a new route increased score."], max_words=40)
+
+    assert "## Mechanics" in load_memory(path, max_words=None)
+    assert "Existing tested mechanic works." in load_memory(path, max_words=None)
+    assert len(load_memory(path, max_words=None).split()) <= 40
+
+
+def test_confirmed_lesson_ids_require_completed_correlated_objective_evidence():
+    from agents._gcav4.episode_memory import confirmed_lesson_entry_ids
+
+    memory = [{"id": "verified", "category": "TECHNIQUES",
+        "content": "Verified collecting a coin increased score."},
+        {"id": "unsupported", "category": "TECHNIQUES",
+        "content": "Unverified movement may collect coins."}]
+    base = {"execution_status": "completed", "action_id": "action-1",
+        "measurement_request_id": "request-1",
+        "verified_content": memory[0]["content"],
+        "objective_evidence": {"indicators": {"Score": 1}}}
+
+    assert confirmed_lesson_entry_ids(memory, [
+        {**base, "entry_id": "verified"},
+        {**base, "entry_id": "unsupported", "verified_content": memory[1]["content"],
+            "measurement_request_id": ""},
+        {**base, "entry_id": "unsupported", "verified_content": memory[1]["content"],
+            "objective_evidence": {"indicators": {}}},
+        {**base, "entry_id": "unsupported", "verified_content": memory[1]["content"],
+            "objective_evidence": {"metadata": {"confidence": 1}}},
+    ]) == {"verified"}
+
+
+@pytest.mark.parametrize("left,right,expected", [
+    ("When health is low, move left and collect coins to increase score.",
+     "If health is low, move left and collect coins to increase score.", True),
+    ("When health is low, move left and collect coins to increase score.",
+     "When health is low, move right and collect coins to increase score.", False),
+    ("Collect red items to increase score.",
+     "Do not collect red items to increase score.", False),
+    ("Do not collect red items; collect blue items.",
+     "Collect red items; do not collect blue items.", False),
+    ("When health is low, collect coins to increase score.",
+     "When health is high, collect coins to increase score.", False),
+    ("Collect coins to increase score.", "Collect coins to decrease score.", False),
+    ("Collect coins to increase score and decrease health.",
+     "Collect coins to decrease score and increase health.", False),
+    ("When health is low, move left; when health is high, move right.",
+     "When health is low, move right; when health is high, move left.", False),
+])
+def test_transferable_memory_dedup_preserves_meaningful_lesson_differences(
+        left, right, expected):
+    from agents._gcav4.strategic_memory import _semantically_duplicate
+
+    assert _semantically_duplicate(left, [right]) is expected
+
+
+def test_transferable_memory_dedup_removes_exact_short_repeats():
+    from agents._gcav4.strategic_memory import _semantically_duplicate
+
+    assert _semantically_duplicate("Avoid risk.", ["avoid risk"])
+
+
+def test_episode_memory_compaction_prioritizes_relevant_verified_lessons():
+    from agents._gcav4.episode_memory import apply_memory_updates_compacted
+
+    old = "Old discovery " + "details " * 55
+    verified = "Verified collecting gems increased score after a completed action."
+    memory = [{"id": "old", "category": "MECHANICS", "content": old}]
+    compacted, info = apply_memory_updates_compacted(memory, [{
+        "op": "ADD", "id": "verified", "category": "MECHANICS", "content": verified,
+    }], evidence_entry_ids={"verified"}, strategic_objective="increase score")
+
+    assert any(row["id"] == "verified" for row in compacted)
+    assert sum(len(row["content"].split()) for row in compacted
+        if row["category"] == "MECHANICS") <= 60
+    assert "old" in info["omitted_entry_ids"] or any(row["id"] == "old" and
+        len(row["content"].split()) < len(old.split()) for row in compacted)
 
 
 def test_v9_validation_isolates_malformed_behaviours_and_unrepresentable_numbers():

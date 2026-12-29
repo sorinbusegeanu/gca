@@ -30,6 +30,7 @@ class Strategy:
         self.outcome_cursor = 0
         self.latest_lifecycle_snapshot = None
         self.context_generation = None
+        self.context_refill_pending = False
         self.prompt_variant = str(prompt_variant or "v9").casefold()
         if self.prompt_variant not in {"v8", "v9"}:
             raise ValueError(f"unsupported V4 strategic prompt: {prompt_variant}")
@@ -475,17 +476,23 @@ class Strategy:
             # Oversized retained strategies and feedback must not disable
             # inference. Keep the current plan and validated controls while
             # trimming historical and optional structured detail.
-            fitted = transform_json_section(fitted, "Current strategy:", lambda data: {
-                **{key: data.get(key) for key in ("player", "controls", "gameplay_plan")
-                    if key in data},
-                **({"objects": data.get("objects", ())[:12]}
-                    if isinstance(data.get("objects"), list) else {}),
-                **({"guidance": [{key: row.get(key) for key in
-                    ("behaviour", "target", "priority", "action_name") if key in row}
-                    for row in data.get("guidance", ())[:4] if isinstance(row, Mapping)]}
-                    if isinstance(data.get("guidance"), list) else {}),
-                **({"behaviour_sequence": data.get("behaviour_sequence", ())[:1]}
-                    if isinstance(data.get("behaviour_sequence"), list) else {})})
+            def compact_strategy(data):
+                # V9 object classes are the authoritative strategic guidance;
+                # preserve every definition and its complete descriptor.
+                if "objects" in data and "guidance" not in data:
+                    return data
+                return {
+                    **{key: data.get(key) for key in ("player", "controls", "gameplay_plan")
+                        if key in data},
+                    **({"objects": data.get("objects", ())[:12]}
+                        if isinstance(data.get("objects"), list) else {}),
+                    **({"guidance": [{key: row.get(key) for key in
+                        ("behaviour", "target", "priority", "action_name") if key in row}
+                        for row in data.get("guidance", ())[:4] if isinstance(row, Mapping)]}
+                        if isinstance(data.get("guidance"), list) else {}),
+                    **({"behaviour_sequence": data.get("behaviour_sequence", ())[:1]}
+                        if isinstance(data.get("behaviour_sequence"), list) else {})}
+            fitted = transform_json_section(fitted, "Current strategy:", compact_strategy)
             fitted = transform_json_section(fitted, "Execution and gameplay feedback:",
                 lambda data: {key: data.get(key) for key in ("selected_target",
                     "navigation", "recovery_status", "recent_significant_events")
@@ -496,14 +503,22 @@ class Strategy:
                 "Objective indicators and latest measurements:", lambda data: {
                     key: data.get(key) for key in ("score", "indicators", "values")
                     if key in data})
-            fitted = transform_json_section(fitted, "Recent measurements:", lambda data: {
-                key: data.get(key) for key in ("score", "values") if key in data})
+            fitted = transform_json_section(fitted, "Recent measurements:", lambda data: (
+                data if "values" not in data else {
+                    key: data.get(key) for key in ("score", "values") if key in data}))
+            fitted = transform_json_section(fitted, "Execution feedback:", lambda data: {
+                **{key: data[key] for key in ("player", "object_classes", "selected_target")
+                    if key in data},
+                **({"behaviour_outcomes": data["behaviour_outcomes"][-4:]}
+                    if data.get("behaviour_outcomes") else {}),
+                **{key: data[key] for key in ("navigation_failures",
+                    "localization_failures", "incomplete_object_definitions",
+                    "object_update_rejections") if data.get(key)}})
             total = count(fitted)
         if total > TEXT_INPUT_TOKEN_BUDGET:
             for heading, replacement in (
                     ("Visual candidates:", "[]"), ("Relevant memory:", '{"knowledge":[]}'),
-                    ("Memory:", "[]"), ("Execution and gameplay feedback:", "{}"),
-                    ("Execution feedback:", "{}")):
+                    ("Memory:", "[]"), ("Execution and gameplay feedback:", "{}")):
                 fitted = replace_section(fitted, heading, replacement)
                 total = count(fitted)
                 if total <= TEXT_INPUT_TOKEN_BUDGET:
@@ -624,17 +639,18 @@ class Strategy:
         prompt_module = prompt_v8 if snapshot.get("prompt_variant", "v9") == "v8" else prompt_v9
         if prompt_module is prompt_v9:
             objects = list(snapshot.get("v9_objects", {}).values())
-            existing_player = guidance.get("player") or {}
-            current_player = (existing_player.get("identity")
-                if isinstance(existing_player, dict) else None)
-            if current_player is None and isinstance(existing_player, dict) and \
-                    existing_player.get("mode") == "fixed":
-                current_player = {"fixed_anchor": existing_player.get("anchor")}
-            current_strategy = {"player": current_player, "objects": objects}
+            current_strategy = prompt_v9.serialize_strategy(
+                guidance.get("player"), snapshot.get("v9_objects", {}))
+            measurements = prompt_v9.serialize_measurements(
+                snapshot.get("measurements"), snapshot.get("objective_indicators", ()))
+            gameplay_feedback = prompt_v9.serialize_execution_feedback(snapshot.get("feedback"))
+            memory = prompt_v9.serialize_memory(snapshot.get("memory"), objects)
+        else:
+            gameplay_feedback = snapshot["feedback"]
         dynamic_values = {
             "current_strategy": compact(current_strategy),
             "measurements": compact(measurements),
-            "gameplay_feedback": compact(snapshot["feedback"]),
+            "gameplay_feedback": compact(gameplay_feedback),
             "memory": compact(memory)}
         if prompt_module is prompt_v8:
             dynamic_values.update(game_name=snapshot["game_name"],
@@ -1083,29 +1099,28 @@ class Strategy:
             "lifecycle_state": getattr(policy, "_lifecycle_state",
                 "active" if active else "inactive"),
             "score_generation": generation}
-        if not active:
-            return
-        if policy.client is None:
-            return
         now = float(observation.t)
         frame = observation.image_bytes
         if frame is None and observation.screenshot_path:
             frame = observation.screenshot_path
         if frame is None:
             return
+        if self.context_refill_pending:
+            self.next_at = now + max(0.0, float(policy._strategic_interval_s))
+            self.context_refill_pending = False
         observation_id = str(observation.observation_id or
             f"observation:{now:.9f}")
         sampled_now = now - self.last_frame_at >= policy._strategic_screenshot_frequency_s
         if self.initial_wait_started_at is None:
             self.initial_wait_started_at = now
-        scheduling_eligible = (now >= self.initial_wait_started_at + max(
-            0.0, float(policy._strategic_initial_wait_s)) and
-            self.inflight is None and now >= self.next_at)
-        if not sampled_now and not scheduling_eligible:
-            return
         if sampled_now:
             self.frames.append((now, observation_id, frame, generation))
             self.last_frame_at = now
+        if not active or policy.client is None:
+            return
+        scheduling_eligible = (now >= self.initial_wait_started_at + max(
+            0.0, float(policy._strategic_initial_wait_s)) and
+            self.inflight is None and now >= self.next_at)
         if not scheduling_eligible:
             return
         interval = max(0.0, float(policy._strategic_interval_s))
@@ -1116,11 +1131,9 @@ class Strategy:
             if float(row[0]) >= cutoff and context_id == generation:
                 entries_by_id[row[1]] = (*row[:3], context_id,
                     self._prepared_frame_cache.get(str(row[1])))
-        # Always bind current spatial feedback and the newest visual evidence to
-        # the same observation, even when screenshot sampling skipped this frame.
-        entries_by_id[observation_id] = (now, observation_id, frame, generation,
-            self._prepared_frame_cache.get(observation_id))
         entries = list(entries_by_id.values())
+        if not entries:
+            return
         entries.sort(key=lambda row: float(row[0]))
         source_timestamp_s, source_observation_id, source_frame, source_generation = \
             entries[-1][:4]
@@ -1189,7 +1202,8 @@ class Strategy:
         self.frames.clear()
         self._prepared_frame_cache.clear()
         self.last_frame_at = float("-inf")
-        self.next_at = float("-inf")
+        self.next_at = float("inf")
+        self.context_refill_pending = True
         self.latest_lifecycle_snapshot = None
 
     def harvest(self, policy, observation):
@@ -1342,6 +1356,7 @@ class Strategy:
                 if action and action.get("arm") is not None:
                     staged.explorer._credit_arm(action["arm"], reward_signal)
             from .episode_memory import (apply_memory_updates,
+                confirmed_lesson_entry_ids,
                 apply_memory_updates_compacted)
             external_memory_updates = list(accepted.get("memory_updates", ()))
             memory_index = {row["id"]: row for row in staged._episode_memory}
@@ -1401,7 +1416,9 @@ class Strategy:
                         reconciliation_memory = next_reconciliation_memory
                     staged._episode_memory, _memory_info = apply_memory_updates_compacted(
                         staged._episode_memory, valid_updates,
-                        strategic_objective=next_plan)
+                        strategic_objective=next_plan,
+                        evidence_entry_ids=confirmed_lesson_entry_ids(
+                            validation_memory, staged._confirmed_lesson_provenance))
                     staged._confirmed_lesson_provenance = self._reconcile_lesson_provenance(
                         reconciled_provenance, reconciliation_memory,
                         staged._episode_memory, {"op": "COMPACTION"})
@@ -1413,7 +1430,10 @@ class Strategy:
                         try:
                             before = staged._episode_memory
                             staged._episode_memory, _ = apply_memory_updates_compacted(
-                                before, [memory_update], strategic_objective=next_plan)
+                                before, [memory_update], strategic_objective=next_plan,
+                                evidence_entry_ids=confirmed_lesson_entry_ids(
+                                    validation_memory,
+                                    staged._confirmed_lesson_provenance))
                         except (TypeError, ValueError, KeyError):
                             memory_rejections += 1
             result["memory_update_rejections"] = memory_rejections

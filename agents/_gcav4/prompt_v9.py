@@ -41,6 +41,12 @@ SCHEMA = _object({"player": PLAYER,
 SYSTEM = """You are the strategic planner of a generalist gaming agent.
 Maximize game score.
 
+STRATEGIC PRINCIPLES
+- Establish the scoring objective from the rules and observed score changes before optimizing activity.
+- Treat accepted actions and visual changes as execution evidence, not proof of score improvement; compare outcomes with the objective.
+- Change one behaviour at a time and retain tactics only after repeated outcomes or a clear causal link.
+- After major state changes, reassess threats, opportunities and the objective; discard position-specific assumptions when the scene changes.
+
 Identify the controlled player using visual appearance and
 movement across screenshots. Keep player descriptors consistent
 with strategic memory and correct them when CPU localization
@@ -55,7 +61,7 @@ for example: "effect": {{"score": "increase"}}.
 
 Evaluate CPU detection results, execution feedback and
 objective changes. Correct unsuccessful descriptors and
-behaviours. Retain productive strategies.
+behaviours.
 
 Report current values for all requested objective indicators
 from the newest screenshot. Use null for unreadable values.
@@ -81,7 +87,7 @@ Rules:
 Controls:
 {available_controls}"""
 
-USER = """Current strategy:
+USER = """Current strategy: authoritative source of strategic guidance.
 {current_strategy}
 
 Recent measurements:
@@ -94,6 +100,177 @@ Memory:
 {memory}
 
 Screenshots are chronological, newest last."""
+
+
+def serialize_strategy(player, objects):
+    """Keep stable player descriptors and complete object-class definitions."""
+    if isinstance(player, dict):
+        descriptor = player.get("identity")
+        if not isinstance(descriptor, dict) and all(key in player
+                for key in ("colour", "shape", "size")):
+            descriptor = player
+        player_descriptor = ({key: descriptor.get(key) for key in TARGET_PROPERTIES}
+            if isinstance(descriptor, dict) else None)
+    else:
+        player_descriptor = None
+    definitions = []
+    if isinstance(objects, dict):
+        source = objects.items()
+    elif isinstance(objects, (list, tuple)):
+        source = ((row.get("id"), row) for row in objects if isinstance(row, dict))
+    else:
+        source = ()
+    fields = ("id", "colour", "shape", "size", "behaviour", "priority", "effect")
+    for class_id, definition in source:
+        if not isinstance(definition, dict):
+            continue
+        definitions.append({key: (class_id if key == "id" and definition.get(key) is None
+            else definition.get(key, {} if key == "effect" else None)) for key in fields})
+    return {"player": player_descriptor, "objects": definitions}
+
+
+def serialize_measurements(measurements, indicators=()):
+    """Flatten current indicator values and retain unavailable indicators as null."""
+    measurements = measurements if isinstance(measurements, dict) else {}
+    result = {"score": measurements.get("score")}
+    for indicator in indicators if isinstance(indicators, (list, tuple)) else ():
+        if isinstance(indicator, dict) and isinstance(indicator.get("name"), str):
+            result.setdefault(indicator["name"], None)
+    values = measurements.get("indicator_values", ())
+    if isinstance(values, dict):
+        result.update({str(name): value for name, value in values.items()})
+    elif isinstance(values, (list, tuple)):
+        for row in values:
+            if isinstance(row, dict) and isinstance(row.get("name"), str):
+                result[row["name"]] = row.get("value")
+    direct_values = measurements.get("values")
+    if isinstance(direct_values, dict):
+        result.update({str(name): value for name, value in direct_values.items()})
+    return result
+
+
+def _normalized_position(value):
+    if (not isinstance(value, (list, tuple)) or len(value) != 2 or
+            any(not _finite_number(item) for item in value)):
+        return None
+    return [round(float(value[0]), 3), round(float(value[1]), 3)]
+
+
+def serialize_execution_feedback(feedback):
+    """Reduce native feedback to current localization, class counts and outcomes."""
+    feedback = feedback if isinstance(feedback, dict) else {}
+    classes = []
+    class_lookup = {}
+    incomplete = []
+    for row in feedback.get("current_matches", ()):
+        if not isinstance(row, dict) or not isinstance(row.get("class_id"), str):
+            continue
+        class_id = row["class_id"]
+        descriptor = row.get("descriptor") if isinstance(row.get("descriptor"), dict) else {}
+        behaviour = row.get("behaviour")
+        class_lookup[(behaviour, tuple(descriptor.get(key) for key in
+            ("colour", "shape", "size")))] = class_id
+        positions = [_normalized_position(point) for point in
+            row.get("target_positions_normalized", ())]
+        positions = [point for point in positions if point is not None]
+        classes.append({"class_id": class_id,
+            "detected_count": row.get("raw_detector_match_count", 0),
+            "actionable_count": row.get("actionable_instance_count", 0),
+            "actionable_positions": positions})
+        if row.get("incomplete"):
+            incomplete.append({"class_id": class_id,
+                "missing_attributes": list(row.get("missing_attributes", ()))})
+
+    position = _normalized_position(feedback.get("player_position_normalized"))
+    confidence = feedback.get("player_localization_confidence", 0.0)
+    confidence = round(float(confidence), 2) if _finite_number(confidence) else 0.0
+    result = {"player": {"position_normalized": position, "confidence": confidence},
+        "object_classes": classes}
+    if feedback.get("player_located") is False:
+        result["localization_failures"] = [{"reason": "player_not_located"}]
+
+    selected = feedback.get("selected_target")
+    if isinstance(selected, dict):
+        descriptor = selected.get("target_descriptor")
+        descriptor = descriptor if isinstance(descriptor, dict) else {}
+        behaviour = selected.get("behaviour")
+        class_id = selected.get("class_id") or class_lookup.get((behaviour,
+            tuple(descriptor.get(key) for key in ("colour", "shape", "size"))))
+        target_position = _normalized_position(selected.get("position_normalized"))
+        if isinstance(class_id, str) and target_position is not None:
+            result["selected_target"] = {"class_id": class_id,
+                "position_normalized": target_position}
+
+    outcomes = []
+    for row in feedback.get("behaviour_outcomes", ()):
+        if not isinstance(row, dict):
+            continue
+        descriptor = row.get("target_descriptor", row.get("descriptor"))
+        descriptor = descriptor if isinstance(descriptor, dict) else {}
+        behaviour = row.get("behaviour")
+        class_id = row.get("class_id") or class_lookup.get((behaviour,
+            tuple(descriptor.get(key) for key in ("colour", "shape", "size"))))
+        outcome = {key: row[key] for key in
+            ("behaviour", "outcome", "count", "recent", "movement_status")
+            if key in row}
+        if isinstance(class_id, str):
+            outcome["class_id"] = class_id
+        if outcome:
+            outcomes.append(outcome)
+    if outcomes:
+        result["behaviour_outcomes"] = outcomes
+
+    navigation = feedback.get("navigation")
+    if isinstance(navigation, dict):
+        failures = {}
+        for key in ("repeated_blocked_transitions", "selected_target_failure_count"):
+            value = navigation.get(key)
+            if type(value) is int and value > 0:
+                failures[key] = value
+        if failures:
+            result["navigation_failures"] = failures
+    if incomplete:
+        result["incomplete_object_definitions"] = incomplete
+    rejections = feedback.get("object_update_rejections")
+    if isinstance(rejections, list) and rejections:
+        result["object_update_rejections"] = rejections
+    return result
+
+
+def serialize_memory(memory, objects=()):
+    """Return reusable text knowledge without guidance, object or spatial repeats."""
+    if not isinstance(memory, dict):
+        return []
+    reusable = []
+    semantic = memory.get("persistent_semantic")
+    if isinstance(semantic, str):
+        reusable.extend(semantic.splitlines())
+    episode = memory.get("episode", ())
+    if isinstance(episode, (list, tuple)):
+        for row in episode:
+            if (isinstance(row, dict) and row.get("category") != "SPATIAL" and
+                    isinstance(row.get("content"), str)):
+                reusable.append(row["content"])
+    definitions = list(objects.values()) if isinstance(objects, dict) else list(objects or ())
+    descriptor_signatures = [tuple(str(row.get(key)).casefold() for key in
+        ("colour", "shape", "size") if row.get(key) not in (None, ""))
+        for row in definitions if isinstance(row, dict)]
+    retained, seen = [], set()
+    for entry in reusable:
+        text = " ".join(str(entry).strip().lstrip("-* ").split())
+        if not text:
+            continue
+        folded = text.casefold()
+        if any(len(signature) >= 2 and all(term in folded for term in signature)
+                for signature in descriptor_signatures):
+            continue
+        if len(text) > 1200:
+            text = text[:1197].rstrip() + "..."
+        key = folded
+        if key not in seen:
+            seen.add(key)
+            retained.append(text)
+    return retained[-48:]
 
 
 def _finite_number(value):
@@ -137,7 +314,7 @@ OBJECT_CLASS_LIMIT = 48
 
 
 def response_schema(max_words=300):
-    """Return the stable V9 four-field response schema."""
+    """Return the stable V9 five-field response schema."""
     schema = deepcopy(SCHEMA)
     schema["properties"]["objects"]["maxItems"] = OBJECT_CLASS_LIMIT
     schema["properties"]["memory"]["items"]["maxLength"] = max(0, int(max_words)) * 16
@@ -193,20 +370,7 @@ def validate(answer, keys=(), mouse_buttons=(), *, max_words=300, previous_playe
             identifier = existing_aliases[identifier]
         return identifier
 
-    def word_count(value):
-        encoded = __import__("json").dumps(value, ensure_ascii=False, separators=(",", ":"))
-        return len(re.findall(r"[A-Za-z0-9_]+(?:['-][A-Za-z0-9_]+)*", encoded))
-
     budget = max(0, int(max_words))
-    spent = 0
-    if player is not None:
-        cost = word_count(player_raw)
-        if cost <= budget:
-            spent += cost
-        else:
-            rejections.append({"class_id": "player", "attributes": list(player_raw),
-                "reason": "strategic word limit exceeded"})
-            player = None
     for raw in answer.get("objects", ()) if isinstance(answer.get("objects", ()), list) else ():
         if not isinstance(raw, dict) or not isinstance(raw.get("id"), str) or not raw["id"].strip():
             rejections.append({"class_id": "unknown", "attributes": ["id"],
@@ -260,12 +424,6 @@ def validate(answer, keys=(), mouse_buttons=(), *, max_words=300, previous_playe
                 rejections.append({"class_id": requested_id, "attributes": missing,
                     "reason": "new class definition is incomplete"})
                 continue
-        cost = word_count(row)
-        if spent + cost > budget:
-            rejections.append({"class_id": requested_id, "attributes": list(row),
-                "reason": "strategic word limit exceeded"})
-            continue
-        spent += cost
         objects.append(row)
     measurements = {name: value for name, value in answer["measurements"].items()
         if isinstance(name, str) and
@@ -279,7 +437,7 @@ def validate(answer, keys=(), mouse_buttons=(), *, max_words=300, previous_playe
     for note in answer.get("memory", ()) if isinstance(answer.get("memory", ()), list) else ():
         if not isinstance(note, str):
             continue
-        available = max(0, budget - spent - words)
+        available = max(0, budget - words)
         note = " ".join(note.split()[:available])
         if note:
             memory.append(note[:max(0, int(max_words)) * 16])

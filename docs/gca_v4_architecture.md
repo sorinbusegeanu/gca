@@ -7,7 +7,7 @@
 GCA V4 is a **generalist browser-game agent** designed to maximize score from public game rules and screenshots. The strategic LLM interprets the game and supplies persistent behavioural guidance; the CPU observes current frames, chooses and executes individual actions, and learns from outcomes. LLM response latency therefore does not determine movement timing.
 
 - **Independent version:** V4 has its own agent package, copied at inception from V3.x. Both versions may evolve independently. The game runtime, action dispatcher, and ABTI benchmark remain shared infrastructure.
-- **Semantic rather than scripted strategy:** The LLM describes what to approach, collect, avoid, attack, or interact with; the CPU decides how to move. Guidance can remain valid across many frames and multiple objects.
+- **Descriptor-based strategy:** The strategic LLM defines gameplay object classes by colour, shape and size, and assigns each class a behaviour and priority. The CPU independently detects, localizes and tracks individual instances of those classes, then decides how to move.
 - **Current-frame decisions:** The CPU re-detects player and targets after action effects are observed rather than following stale LLM coordinates or movement sequences.
 - **Exploration always available:** UCB selects actions before valid guidance exists and contributes to selection thereafter.
 - **Game-independent mechanisms:** The same perception, action selection, navigation, and feedback mechanisms apply across games. Blarglike is the initial end-to-end validation game.
@@ -17,7 +17,7 @@ GCA V4 is a **generalist browser-game agent** designed to maximize score from pu
 ### 2.1 Instructions and memory
 
 - **Public game rules and available controls** come from runtime metadata. The CPU initializes supported controls and executes actions; V9 does not define bindings, movement modes or named actions.
-- **System, bootstrap, and dynamic prompts:** `prompt_v9.py` defines V9's strategic responsibilities and its four-field incremental contract (`player`, `objects`, `measurements`, and `memory`). Game identity, rules and controls form the stable episode prompt. The dynamic prompt carries current strategy, visual candidates, recent measurements, execution feedback and memory, with chronological screenshots attached separately. `strategy.py` compacts the complete text request to 3,000 tokens; screenshots are budgeted separately.
+- **System, bootstrap, and dynamic prompts:** `prompt_v9.py` defines V9's strategic responsibilities, four consolidated strategic principles and its five-field incremental contract (`player`, `objects`, `measurements`, `memory`, and `gameplay_failures`). Game identity, rules and controls form the stable episode prompt. The dynamic prompt carries current strategy, recent measurements, execution feedback and memory; chronological screenshots are attached separately. `strategy.py` compacts the complete text request to 3,000 tokens; screenshots are budgeted separately.
 - **Persistent strategic state:** V9 returns only changed player/object descriptions, visible measurements and new knowledge. `Strategy` merges object updates and measurements into CPU state; `BehaviourController` evaluates spatial relationships and executes actions using prioritized behaviours.
 - **Episode and semantic memory:** V4 uses `agents/_gcav4/episode_memory.py` for validated, budgeted episode updates and compaction, and `agents/_gcav4/strategic_memory.py` for bounded persistent lessons. Relevant memory is deduplicated in asynchronous V9 requests. Evaluation and competition open the transferable memory for reading. Training callers can set `gcastarter_training_memory` to `true` in the agent configuration to consolidate lessons backed by verified outcomes at episode completion.
 
@@ -29,7 +29,7 @@ GCA V4 is a **generalist browser-game agent** designed to maximize score from pu
 | OpenCV perception | Named-colour HSV segmentation, confidence-weighted shape/size cues, connected components, learned appearance matching and time-bounded tracking | `perception.py`, active |
 | Start/restart recognition | Identify title, restart and recovery controls from visible text and screen evidence | `start_restart.py`, active |
 | Tesseract OCR | Recognize start/restart text asynchronously and bind results to source frames | `gameplay.py`, active; requires local Tesseract |
-| Strategic LLM | Identify player and gameplay objects, set behavioural priorities, report visible measurements and add useful knowledge | `strategy.py` and `prompt_v9.py`, active |
+| Strategic LLM | Define gameplay object classes by colour, shape and size; assign behaviour and priority; report visible measurements and add useful knowledge | `strategy.py` and `prompt_v9.py`, active |
 | Native input dispatch | Execute UCB keyboard/mouse actions and target-bound named gameplay actions through the shared GGA runtime | Active; named actions use validated supported keys/buttons |
 | Execution verification | Correlate dispatched actions with execution status and before/after observations | Shared GGA action outcome plus V4 movement and target feedback |
 | Spatial evaluation | Combine objectives, threats, obstacles, interaction range, priority and uncertainty across detected objects | NumPy grids with SciPy distance transforms and Gaussian filtering |
@@ -41,7 +41,7 @@ GCA V4 is a **generalist browser-game agent** designed to maximize score from pu
 
 The official GGA runtime owns game execution, screenshots, allowed controls, action dispatch, and the game clock. The V4 policy is registered separately from the V3 agent. `agents/_gcav4/agent.py` owns the CPU explorer, strategy scheduler, behaviour controller, and episode lifecycle. `agents/_gcav4/gameplay.py` coordinates candidate scoring, action dispatch and score/reward plumbing.
 
-Strategic calls use the configured LLM backend asynchronously; the first request is submitted as soon as active gameplay is established, without waiting for the recurring request interval, and the CPU continues selecting actions during inference. Requests default to four chronological screenshots: the newest frame plus up to three representative earlier frames selected for visual change. The newest screenshot is annotated with candidate boxes tied to current OpenCV detections and tracker IDs. V9 assigns behaviours and priorities to visual objects; the CPU locates and tracks them and chooses supported actions. Candidate references are resolved against the originating screenshot before a response is committed. ABTI invokes the game and evaluates raw game score. V4.5.2 gameplay performance is not yet benchmarked.
+Strategic calls use the configured LLM backend asynchronously; the first request is submitted as soon as active gameplay is established, without waiting for the recurring request interval, and the CPU continues selecting actions during inference. Requests default to four chronological screenshots: the newest frame plus up to three representative earlier frames selected for visual change. The LLM defines reusable gameplay object classes from visual descriptors (colour, shape and size), behaviour and priority. Independently, the CPU detects, localizes and tracks individual object instances in each current frame and uses those observations to choose supported actions. ABTI invokes the game and evaluates raw game score. V4.5.2 gameplay performance is not yet benchmarked.
 
 ### 2.4 Control flow
 
@@ -77,7 +77,7 @@ flowchart TD
 
 ### 2.5 Checks
 
-- **V9 response validation:** `prompt_v9.validate` checks the four-field incremental schema, visual descriptors, behaviour priorities, bounded measurements and new knowledge. Unsupported fields such as action bindings and behaviour sequences are rejected.
+- **V9 response validation:** `prompt_v9.validate` checks the five-field incremental schema, visual descriptors, behaviour priorities, bounded measurements, new knowledge and observed gameplay failures. Unsupported fields such as action bindings and behaviour sequences are rejected.
 - **Visual grounding:** Behaviour scoring depends on locating the controlled player and relevant current-frame targets. Multiple matching objects are tracked locally; action-correlated displacement helps disambiguate the player.
 - **Action effectiveness:** The controller separates confirmed input, movement, visual effect, achievement, inconclusive effect and gameplay failure. Resource and combat/interaction evidence is deduplicated and correlated to action, target and measurement interval. The explorer learns from observed reward and verified target outcomes.
 - **Lifecycle and source freshness:** Recovery checks use the current scene or validated screenshot evidence. Context changes require a confirmed lifecycle transition. A response crossing a confirmed restart may update reusable guidance, controls and player identity; measurements, screenshot-derived spatial guidance and action feedback stay bound to their source context.
@@ -94,7 +94,7 @@ flowchart TD
 
 ## 3. V9 strategic response contract
 
-The contract in `prompt_v9.py` currently contains:
+The five-field contract in `prompt_v9.py` currently contains:
 
 | Field | Meaning |
 |---|---|
@@ -102,8 +102,11 @@ The contract in `prompt_v9.py` currently contains:
 | `objects` | Incremental object class updates keyed by stable ID, with visual descriptors, a behaviour, priority, an indicator-to-expected-change mapping, or removal flag |
 | `measurements` | Finite numeric objective values, using null when unreadable |
 | `memory` | New useful knowledge as bounded text entries; the CPU deduplicates and retains existing knowledge |
+| `gameplay_failures` | Visible failures as bounded descriptions with an `observed` flag; only observed entries enter gameplay feedback |
 
-The LLM returns incremental updates, not isolated movement commands. `Strategy.submit` sends the newest screenshot and up to three selected prior screenshots by default; `Strategy.harvest` validates and applies valid response items independently. Candidate references are resolved against that request's screenshot; normalized edge-coordinate bounding boxes are converted to internal position/size coordinates and can ground objects when no candidate is available. Repeated definitions with the same visual descriptor and behaviour consolidate into one CPU guidance class. Invalid candidate references, boxes and measurement entries are discarded individually while valid updates remain applicable.
+The configured `--max-words` budget applies to cumulative new `memory` text. Structured player and object definitions, measurements, and gameplay failures use their own field limits.
+
+The LLM returns incremental class and strategy updates, not isolated movement commands or instance coordinates. `Strategy.submit` sends the newest screenshot and up to three selected prior screenshots by default; `Strategy.harvest` validates and applies valid response items independently. Each object update defines or changes a class using its visual descriptor (colour, shape and size), behaviour and priority, with optional indicator-to-expected-change mapping or removal. The CPU independently matches those class descriptors against current frames and maintains instance detections and tracks for navigation. Repeated definitions with the same visual descriptor and behaviour consolidate into one CPU guidance class. Invalid descriptors and measurement entries are discarded individually while valid updates remain applicable.
 
 ## 4. CPU perception, navigation and learning
 
@@ -127,7 +130,7 @@ The CPU explorer maintains UCB statistics and receives game outcome and visual e
 
 Behaviour feedback includes immediate and cumulative distance progress, proximity, blocked movement, localization confidence and target-specific outcomes. Equivalent outcomes are sent as counts while recent achievements, failures and recovery state remain available. Collection and interaction outcomes use current visual evidence and objective changes. Resource deltas and target rewards are deduplicated by request/action identity. Critical-resource urgency remains separate from ordinary strategic priority. V9 evaluates this feedback asynchronously while the CPU continues acting.
 
-`BehaviourController.visual_candidates()` publishes screenshot-scoped IDs, pixel boxes, centres and tracked motion from an independent HSV/contour pass, including tracked and localized player candidates. Candidate discovery does not depend on installed strategic guidance. `visual_annotation.py` draws candidate marks on the matching screenshot in asynchronous request preparation. V9 may use only candidate IDs supplied with that request; if the list is empty, it can discover objects from visual descriptors or normalized boxes. Candidate IDs and boxes are bound to the newest attached screenshot, and boxes can teach appearance templates only from that source frame. Fresh CPU detections and tracks supply locations for navigation. Expected indicator changes are evaluated only against measurement deltas correlated with target actions, and unevaluable effects do not remove otherwise valid guidance. Gameplay perception, navigation and controls remain CPU driven.
+The CPU's gameplay perception independently detects, localizes and tracks individual object instances from each current frame; strategic class descriptors guide class-specific behaviour and priority weighting without supplying instance locations. Fresh detections and tracks supply locations for navigation. Expected indicator changes are evaluated only against measurement deltas correlated with target actions, and unevaluable effects do not remove otherwise valid guidance. Gameplay perception, navigation and controls remain CPU driven.
 
 ## 6. Design decisions D01–D09
 
@@ -148,7 +151,7 @@ Behaviour feedback includes immediate and cumulative distance progress, proximit
 | File | Responsibility |
 |---|---|
 | `agent.py` | Top-level V4 policy, lifecycle, backend and episode-memory wiring |
-| `prompt_v9.py` | V9 prompt, four-field incremental response contract and validation |
+| `prompt_v9.py` | V9 prompt, five-field incremental response contract and validation |
 | `strategy.py` | Asynchronous requests, atomic response application, outcome attribution and memory updates |
 | `perception.py` | OpenCV colour/shape/size detection, global association and Kalman tracks |
 | `behaviour.py` | Spatial costs, learned movement dynamics, navigation, sequence execution and verified target feedback |
