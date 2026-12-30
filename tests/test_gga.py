@@ -398,7 +398,7 @@ def test_benchmark_defaults_to_gga_starter_and_exposes_other_suites() -> None:
     assert defaults.llm_img == 4
     from gca.gga_benchmark import resolve_registered_version
     assert resolve_registered_version(defaults.agent, defaults.benchmark_version) == \
-        "V4.5.45-GCA-Starter"
+        "V4.5.55-GCA-Starter"
     args = parser().parse_args(["--suite", "gga-practice", "--duration-s", "5", "--runs", "2"])
     assert args.duration_s == 5
     assert args.runs == 2
@@ -421,7 +421,8 @@ def test_step3_timing_report_includes_internal_pipeline_measurements(tmp_path):
                 "behaviour_evaluation_ms": 0.0}},
         {"event_type": "gcav4.visual_pipeline_profile", "episode_id": "ep:blarglike",
             "payload": {"p02": {"frame_conversion_ms": 1.0,
-                "phase_correlation_ms": 2.0},
+                "phase_correlation_ms": 2.0,
+                "phase_correlation_ran": True},
                 "p03_calls": [{"descriptor": ["green", None, None],
                     "candidate_count": 3, "colour_segmentation_ms": 1.1,
                     "component_extraction_ms": .2, "descriptor_filter_ms": .3,
@@ -443,6 +444,8 @@ def test_step3_timing_report_includes_internal_pipeline_measurements(tmp_path):
                     "eligible_pair_count": 4, "component_count": 1,
                     "spatial_query_result_count": 6,
                     "spatial_query_group_count": 2,
+                    "local_matching_ms": .4, "local_matching_edge_count": 4,
+                    "local_matching_count": 2,
                     "spatial_query_ms": .6, "graph_construction_ms": .1,
                     "matrix_construction_ms": .2, "hungarian_ms": .3,
                     "components": [{"candidate_count": 3, "track_count": 2,
@@ -475,16 +478,20 @@ def test_step3_timing_report_includes_internal_pipeline_measurements(tmp_path):
 
     text = report.read_text(encoding="utf-8")
     assert "| P06 spatial query | 0.600 | 0.600 | 0.600 |" in text
+    assert "| P06 deterministic local matching | 0.400 | 0.400 | 0.400 |" in text
     assert "| P03 association eligibility checks | 0.150 | 0.150 | 0.150 |" in text
     assert "| P03 colour segmentation | 1.100 | 1.100 | 1.100 |" in text
     assert "| P04 diagnostic construction | 0.125 | 0.125 | 0.237 |" in text
     assert "| P02 phase correlation | 2.000 | 2.000 | 2.000 |" in text
+    assert "| `phase_correlation_completed` | 2 |" in text
     assert "| cyan | 1 | 7.00 | 2.000 | 2.000 |" in text
     assert "`[\"green\",null,null]`" in text
     assert "| ran | `tracking_uncertain` | 1 |" in text
     assert "| not invoked | `not_invoked_for_decision_path` | 1 |" in text
     assert "| Candidate-track comparisons | 6.00 | 6 |" in text
     assert "| Spatial-query results | 6.00 | 6 |" in text
+    assert "| Local eligible edges | 4.00 | 4 |" in text
+    assert "| Local matches | 2.00 | 2 |" in text
     args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V1.1"])
     assert args.benchmark_version == "V1.1"
 

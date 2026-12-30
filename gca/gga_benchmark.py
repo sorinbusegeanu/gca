@@ -9676,3 +9676,112 @@ _VERSION_EXECUTION_PROFILES["V4.5.45-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.45"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.46-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.45-GCA-Starter"],
+    "starter_version": "V4.5.46",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.45-GCA-Starter"]["profile_description"] +
+        "; V4.5.46 stores component memory directly under existing detector "
+        "tracking identities and descriptor associations"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.46"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.47-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.46-GCA-Starter"],
+    "starter_version": "V4.5.47",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.46-GCA-Starter"]["profile_description"] +
+        "; V4.5.47 reuses unchanged descriptor components and appearance data, "
+        "extracts changed regions, and periodically reconciles full frames"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.47"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.48-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.47-GCA-Starter"],
+    "starter_version": "V4.5.48",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.47-GCA-Starter"]["profile_description"] +
+        "; V4.5.48 routes motion discovery through the shared component detector "
+        "and component memory"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.48"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.49-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.48-GCA-Starter"],
+    "starter_version": "V4.5.49",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.48-GCA-Starter"]["profile_description"] +
+        "; V4.5.49 replaces component graph and dense assignment with deterministic "
+        "local matching using spatial, overlap, size, and appearance costs"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.49"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.50-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.49-GCA-Starter"],
+    "starter_version": "V4.5.50",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.49-GCA-Starter"]["profile_description"] +
+        "; V4.5.50 orders local association edges by cost before deterministic "
+        "augmenting reassignment to preserve nearby track identities"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.50"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.51-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.50-GCA-Starter"],
+    "starter_version": "V4.5.51",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.50-GCA-Starter"]["profile_description"] +
+        "; V4.5.51 shares component IDs across matching descriptors and uses them "
+        "for player identity continuity and duplicate detection consolidation"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.51"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.52-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.51-GCA-Starter"],
+    "starter_version": "V4.5.52",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.51-GCA-Starter"]["profile_description"] +
+        "; V4.5.52 skips camera phase correlation unless frame-delta coverage "
+        "indicates widespread displacement"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.52"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.53-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.52-GCA-Starter"],
+    "starter_version": "V4.5.53",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.52-GCA-Starter"]["profile_description"] +
+        "; V4.5.53 counts P02 execution only from complete boolean phase-correlation events"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.53"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.54-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.53-GCA-Starter"],
+    "starter_version": "V4.5.54",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.53-GCA-Starter"]["profile_description"] +
+        "; V4.5.54 evaluates predicted player-target costs directly from geometry "
+        "instead of constructing spatial cost grids"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.54"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.55-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.54-GCA-Starter"],
+    "starter_version": "V4.5.55",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.54-GCA-Starter"]["profile_description"] +
+        "; V4.5.55 scores actions directly from their predicted player-target geometry, "
+        "removing the duplicate spatial cost pass"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.55"}

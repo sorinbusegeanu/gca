@@ -1090,7 +1090,6 @@ class GcaV4GameplayMixin:
         blocked_arms = set()
         region_departure_arms = set()
         navigation_by_horizon = {}
-        spatial_by_horizon = {}
         operation_timings = getattr(self, "_step3_operation_timings", None)
         for arm in scores:
             step = steps[arm]
@@ -1101,16 +1100,13 @@ class GcaV4GameplayMixin:
                     if operation_timings is not None else None)
                 navigation_by_horizon[horizon_key] = controller.navigation_decision(
                     targets, prediction_horizon)
-                spatial_by_horizon[horizon_key] = controller.spatial_cost_map(
-                    targets, prediction_horizon)
                 _record_operation_duration(operation_timings,
                     "spatial_analysis_ms", spatial_started_at)
             navigation = navigation_by_horizon[horizon_key]
             evaluation_started_at = (time.perf_counter()
                 if operation_timings is not None else None)
             proposed, score, quality, kinds = controller.evaluate(step, targets,
-                navigation=navigation, prediction_horizon=prediction_horizon,
-                spatial_field=spatial_by_horizon[horizon_key])
+                navigation=navigation, prediction_horizon=prediction_horizon)
             _record_operation_duration(operation_timings,
                 "behaviour_evaluation_ms", evaluation_started_at)
             behaviour_scores[arm] = score

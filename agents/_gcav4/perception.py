@@ -7,7 +7,6 @@ from time import monotonic, perf_counter
 
 import cv2
 import numpy as np
-from scipy.optimize import linear_sum_assignment
 from scipy.spatial import cKDTree
 
 HUES = {
@@ -29,142 +28,6 @@ MIN_SHAPE_COMPATIBILITY = {"round": .28, "rectangular": .65, "elongated": .58}
 MIN_TEMPLATE_VARIANCE = 4.0
 MIN_COMPONENT_AREA_PX = 18
 MIN_COMPONENT_AREA_FRACTION = .000008
-
-
-@dataclass
-class ComponentRecord:
-    """Persistent identity and lifecycle for one colour-segmented component."""
-    identifier: int
-    bbox: tuple[int, int, int, int]
-    centre: tuple[float, float]
-    colour: str
-    shape: str
-    width: int
-    height: int
-    area: int
-    confidence: float
-    first_seen_observation: object
-    last_seen_observation: object
-    miss_count: int = 0
-    lifecycle_status: str = "provisional"
-    seen_count: int = 1
-
-
-class ComponentRegistry:
-    """Small deterministic, colour-scoped registry for consecutive observations."""
-
-    def __init__(self, *, removal_misses=3):
-        self.removal_misses = max(1, int(removal_misses))
-        self.records = {}
-        self._next_identifier = 1
-        self._last_observation_by_colour = {}
-        self._last_ids_by_colour = {}
-
-    @staticmethod
-    def _overlap(a, b):
-        ax, ay, aw, ah = a
-        bx, by, bw, bh = b
-        left, top = max(ax, bx), max(ay, by)
-        right, bottom = min(ax + aw, bx + bw), min(ay + ah, by + bh)
-        intersection = max(0, right - left) * max(0, bottom - top)
-        union = aw * ah + bw * bh - intersection
-        return intersection / union if union else 0.0
-
-    @staticmethod
-    def _match_cost(record, component):
-        bbox = tuple(int(value) for value in component["bbox"])
-        centre = tuple(float(value) for value in component["centre"])
-        width, height, area = (int(component[name]) for name in
-            ("width", "height", "area"))
-        if record.colour != component["colour"]:
-            return None
-        if (record.shape not in ("unknown", component["shape"]) and
-                component["shape"] != "unknown"):
-            return None
-        size_ratios = (width / max(1, record.width),
-            height / max(1, record.height), area / max(1, record.area))
-        if not (.25 <= size_ratios[0] <= 4.0 and
-                .25 <= size_ratios[1] <= 4.0 and
-                .20 <= size_ratios[2] <= 5.0):
-            return None
-        overlap = ComponentRegistry._overlap(record.bbox, bbox)
-        distance = hypot(centre[0] - record.centre[0],
-            centre[1] - record.centre[1])
-        diagonal = hypot(max(record.width, width), max(record.height, height))
-        radius = max(12.0, diagonal * .75 + record.miss_count * 8.0)
-        if distance > radius and overlap <= .05:
-            return None
-        shape_penalty = (0.0 if record.shape in ("unknown", component["shape"])
-            or component["shape"] == "unknown" else .5)
-        size_error = sum(abs(np.log(max(1e-6, ratio)))
-            for ratio in size_ratios)
-        return (distance / radius + (1.0 - overlap) * .65 +
-            size_error * .12 + shape_penalty)
-
-    def update(self, components, *, colour, observation_id):
-        """Return component IDs aligned with input order; repeats are idempotent."""
-        observation_id = observation_id if observation_id is not None else 0
-        if self._last_observation_by_colour.get(colour) == observation_id:
-            return self._last_ids_by_colour[colour]
-        components = tuple(components)
-        eligible_records = [record for record in self.records.values()
-            if record.colour == colour and record.lifecycle_status != "removed"]
-        possible = []
-        for component_index, component in enumerate(components):
-            for record in eligible_records:
-                cost = self._match_cost(record, component)
-                if cost is not None:
-                    possible.append((cost, record.identifier, component_index))
-        possible.sort()
-        matched_records, matched_components = set(), set()
-        assignments = {}
-        for _cost, identifier, component_index in possible:
-            if identifier in matched_records or component_index in matched_components:
-                continue
-            matched_records.add(identifier)
-            matched_components.add(component_index)
-            assignments[component_index] = identifier
-
-        for record in eligible_records:
-            if record.identifier in matched_records:
-                continue
-            record.miss_count += 1
-            record.lifecycle_status = ("removed" if record.miss_count >=
-                self.removal_misses else "inactive")
-
-        result = []
-        for component_index, component in enumerate(components):
-            identifier = assignments.get(component_index)
-            bbox = tuple(int(value) for value in component["bbox"])
-            centre = tuple(float(value) for value in component["centre"])
-            width, height, area = (int(component[name]) for name in
-                ("width", "height", "area"))
-            if identifier is None:
-                identifier = self._next_identifier
-                self._next_identifier += 1
-                record = ComponentRecord(identifier, bbox, centre, colour,
-                    component.get("shape", "unknown"), width, height, area,
-                    float(component.get("confidence", 1.0)), observation_id,
-                    observation_id)
-                self.records[identifier] = record
-            else:
-                record = self.records[identifier]
-                record.bbox = bbox
-                record.centre = centre
-                record.width, record.height, record.area = width, height, area
-                record.confidence = float(component.get("confidence", 1.0))
-                record.last_seen_observation = observation_id
-                record.miss_count = 0
-                record.seen_count += 1
-                if record.shape == "unknown" and component.get("shape", "unknown") != "unknown":
-                    record.shape = component["shape"]
-                record.lifecycle_status = ("confirmed" if record.seen_count >= 2
-                    else "provisional")
-            result.append(identifier)
-        result = tuple(result)
-        self._last_observation_by_colour[colour] = observation_id
-        self._last_ids_by_colour[colour] = result
-        return result
 
 
 @dataclass(frozen=True)
@@ -310,7 +173,15 @@ class Detector:
         self.appearance_templates = {}
         self.track_appearance_templates = {}
         self._last_identifier = 0
-        self.component_registry = ComponentRegistry()
+        self.component_memory = {}
+        self._component_identity_by_track = {}
+        self.incremental_detection_enabled = True
+        self.incremental_full_reconcile_interval = 20
+        self._incremental_frame = None
+        self._incremental_frame_observation = None
+        self._incremental_frame_context = None
+        self._incremental_frame_sequence = 0
+        self._incremental_candidates = {}
 
     def __deepcopy__(self, memo):
         """Copy episode-local tracker state while rebuilding its ID counter."""
@@ -320,10 +191,94 @@ class Detector:
         for name in ("tracks", "dormant", "_states", "_last_timestamp",
                      "max_missed_observations", "max_dormant_seconds",
                      "appearance_templates", "track_appearance_templates",
-                     "_last_identifier", "component_registry"):
+                     "_last_identifier", "component_memory",
+                     "_component_identity_by_track",
+                     "incremental_detection_enabled",
+                     "incremental_full_reconcile_interval",
+                     "_incremental_frame", "_incremental_frame_observation",
+                     "_incremental_frame_context", "_incremental_frame_sequence",
+                     "_incremental_candidates"):
             setattr(clone, name, copy.deepcopy(getattr(self, name), memo))
         clone.ids = count(clone._last_identifier + 1)
         return clone
+
+    @staticmethod
+    def _boxes_intersect(first, second):
+        return (first[0] < second[0] + second[2] and
+            second[0] < first[0] + first[2] and
+            first[1] < second[1] + second[3] and
+            second[1] < first[1] + first[3])
+
+    @staticmethod
+    def _merge_region_boxes(boxes):
+        merged = []
+        for box in sorted(boxes, key=lambda item: (item[1], item[0], item[3], item[2])):
+            current = list(box)
+            changed = True
+            while changed:
+                changed = False
+                retained = []
+                for previous in merged:
+                    if Detector._boxes_intersect(current, previous):
+                        x1, y1 = min(current[0], previous[0]), min(current[1], previous[1])
+                        x2 = max(current[0] + current[2], previous[0] + previous[2])
+                        y2 = max(current[1] + current[3], previous[1] + previous[3])
+                        current = [x1, y1, x2 - x1, y2 - y1]
+                        changed = True
+                    else:
+                        retained.append(previous)
+                merged = retained
+            merged.append(tuple(current))
+        return tuple(merged)
+
+    def _prepare_incremental_frame(self, bgr, now):
+        context = self._incremental_frame_context
+        if context is not None and context["observation_id"] == now:
+            return context
+        previous = self._incremental_frame
+        previous_observation = self._incremental_frame_observation
+        self._incremental_frame_sequence += 1
+        height, width = bgr.shape[:2]
+        full_frame = (not self.incremental_detection_enabled or previous is None or
+            previous.shape != bgr.shape or
+            self._incremental_frame_sequence % max(1,
+                self.incremental_full_reconcile_interval) == 0)
+        reason = ("disabled" if not self.incremental_detection_enabled else
+            "initial_or_resize" if previous is None or previous.shape != bgr.shape else
+            "periodic_reconcile" if self._incremental_frame_sequence % max(1,
+                self.incremental_full_reconcile_interval) == 0 else None)
+        regions = ()
+        changed_fraction = 1.0 if full_frame else 0.0
+        if not full_frame:
+            difference = cv2.absdiff(previous, bgr)
+            changed = np.any(difference > 12, axis=2).astype(np.uint8)
+            changed = cv2.dilate(changed, np.ones((3, 3), np.uint8), iterations=1)
+            changed_fraction = float(np.count_nonzero(changed)) / max(1, width * height)
+            if changed_fraction > .35:
+                full_frame, reason = True, "large_frame_delta"
+            elif np.any(changed):
+                count_labels, _labels, stats, _centres = cv2.connectedComponentsWithStats(changed)
+                margin = 12
+                boxes = []
+                for index in range(1, count_labels):
+                    x, y, box_width, box_height, area = map(int, stats[index])
+                    if area < 2:
+                        continue
+                    left, top = max(0, x - margin), max(0, y - margin)
+                    right = min(width, x + box_width + margin)
+                    bottom = min(height, y + box_height + margin)
+                    boxes.append((left, top, right - left, bottom - top))
+                regions = self._merge_region_boxes(boxes)
+                region_fraction = sum(box[2] * box[3] for box in regions) / max(1, width * height)
+                if len(regions) > 48 or region_fraction > .45:
+                    full_frame, reason, regions = True, "large_or_fragmented_delta", ()
+        self._incremental_frame = bgr.copy()
+        self._incremental_frame_observation = now
+        context = {"observation_id": now, "previous_observation_id": previous_observation,
+            "previous_frame": previous, "regions": regions, "full_frame": full_frame,
+            "reason": reason, "changed_fraction": changed_fraction}
+        self._incremental_frame_context = context
+        return context
 
     @staticmethod
     def _appearance_features(bgr, bbox):
@@ -568,6 +523,7 @@ class Detector:
                     self.track_appearance_templates.pop(key, None)
         self.appearance_templates.setdefault(descriptor,
             deque(maxlen=MAX_APPEARANCE_EXAMPLES)).append(sample)
+        self._incremental_candidates.pop(descriptor, None)
         if track_id is not None:
             self.track_appearance_templates.setdefault((descriptor, int(track_id)),
                 deque(maxlen=MAX_APPEARANCE_EXAMPLES)).append(sample)
@@ -643,112 +599,48 @@ class Detector:
         return int(identifier) in self._states.get(tuple(descriptor), {})
 
     @staticmethod
-    def _global_assignment(pair_costs, eligible, *, row_tiebreak=None,
-                           profile=None, component_record=None):
-        """Assign candidates by maximum eligible cardinality, then minimum cost."""
-        pair_costs = np.asarray(pair_costs, dtype=float)
-        eligible = np.asarray(eligible, dtype=bool)
-        if pair_costs.shape != eligible.shape:
-            raise ValueError("association costs and eligibility must have matching shapes")
-        rows, columns = pair_costs.shape
-        if rows == 0:
-            return {}
-        largest = float(np.max(pair_costs[eligible])) if np.any(eligible) else 1.0
-        unmatched_cost = (rows + 1) * max(1.0, largest) + 1.0
-        forbidden_cost = unmatched_cost * (rows + columns + 2)
-        matrix_started_at = perf_counter() if profile is not None else None
-        matrix = np.full((rows, columns + rows), forbidden_cost, dtype=float)
-        matrix[:, :columns] = np.where(eligible, pair_costs, forbidden_cost)
-        row_tiebreak = (tuple(range(rows)) if row_tiebreak is None else
-            tuple(row_tiebreak))
-        if len(row_tiebreak) != rows:
-            raise ValueError("row tie-break values must match assignment rows")
-        for index in range(rows):
-            matrix[index, columns + index] = unmatched_cost + row_tiebreak[index] * 1e-9
-        if matrix_started_at is not None:
-            profile["matrix_construction_ms"] = profile.get(
-                "matrix_construction_ms", 0.0) + (perf_counter() - matrix_started_at) * 1000.0
-            if component_record is not None:
-                component_record["assignment_matrix_rows"] = int(rows)
-                component_record["assignment_matrix_columns"] = int(columns + rows)
-        assignment_started_at = perf_counter() if profile is not None else None
-        assigned_rows, assigned_columns = linear_sum_assignment(matrix)
-        if assignment_started_at is not None:
-            elapsed_ms = (perf_counter() - assignment_started_at) * 1000.0
-            profile["hungarian_ms"] = profile.get("hungarian_ms", 0.0) + elapsed_ms
-            if component_record is not None:
-                component_record["hungarian_ms"] = elapsed_ms
-        return {int(row): int(column) for row, column in zip(assigned_rows, assigned_columns)
-                if column < columns and eligible[row, column]}
+    def _local_assignment(candidate_edges, *, profile=None):
+        """Match sparse local edges in deterministic cost order without a matrix."""
+        started_at = perf_counter() if profile is not None else None
+        ordered_edges = [tuple(sorted(((int(track_index), float(cost))
+            for track_index, cost in edges), key=lambda edge: (edge[1], edge[0])))
+            for edges in candidate_edges]
+        candidate_order = sorted(range(len(ordered_edges)), key=lambda index: (
+            len(ordered_edges[index]), ordered_edges[index][0][1]
+                if ordered_edges[index] else float("inf"), index))
+        track_to_candidate = {}
+        candidate_to_track = {}
 
-    @classmethod
-    def _component_assignment(cls, candidate_edges, track_count, *, profile=None,
-                              component_records=None):
-        """Solve each independent component of the eligible candidate/track graph."""
-        candidate_count = len(candidate_edges)
-        graph_started_at = perf_counter() if profile is not None else None
-        track_edges = [[] for _ in range(track_count)]
-        for candidate_index, edges in enumerate(candidate_edges):
-            for track_index, _cost in edges:
-                track_edges[track_index].append(candidate_index)
-
-        if graph_started_at is not None:
-            profile["graph_construction_ms"] = profile.get(
-                "graph_construction_ms", 0.0) + (perf_counter() - graph_started_at) * 1000.0
-
-        assignments = {}
-        visited_candidates = set()
-        for seed in range(candidate_count):
-            if seed in visited_candidates or not candidate_edges[seed]:
-                continue
-            graph_started_at = perf_counter() if profile is not None else None
-            component_candidates = set()
-            component_tracks = set()
-            pending_candidates = [seed]
-            while pending_candidates:
-                candidate_index = pending_candidates.pop()
-                if candidate_index in component_candidates:
+        def place(candidate_index, visited_tracks, visited_candidates):
+            if candidate_index in visited_candidates:
+                return False
+            visited_candidates.add(candidate_index)
+            for track_index, _cost in ordered_edges[candidate_index]:
+                if track_index in visited_tracks:
                     continue
-                component_candidates.add(candidate_index)
-                visited_candidates.add(candidate_index)
-                for track_index, _cost in candidate_edges[candidate_index]:
-                    if track_index in component_tracks:
-                        continue
-                    component_tracks.add(track_index)
-                    pending_candidates.extend(track_edges[track_index])
+                visited_tracks.add(track_index)
+                previous_candidate = track_to_candidate.get(track_index)
+                if (previous_candidate is None or place(previous_candidate,
+                        visited_tracks, visited_candidates)):
+                    track_to_candidate[track_index] = candidate_index
+                    candidate_to_track[candidate_index] = track_index
+                    return True
+            return False
 
-            if graph_started_at is not None:
-                profile["graph_construction_ms"] = profile.get(
-                    "graph_construction_ms", 0.0) + (perf_counter() - graph_started_at) * 1000.0
-            rows = sorted(component_candidates)
-            columns = sorted(component_tracks)
-            column_indexes = {track_index: index
-                for index, track_index in enumerate(columns)}
-            matrix_started_at = perf_counter() if profile is not None else None
-            costs = np.zeros((len(rows), len(columns)), dtype=float)
-            eligible = np.zeros(costs.shape, dtype=bool)
-            for local_row, candidate_index in enumerate(rows):
-                for track_index, cost in candidate_edges[candidate_index]:
-                    local_column = column_indexes[track_index]
-                    costs[local_row, local_column] = cost
-                    eligible[local_row, local_column] = True
-            component_record = None
-            if component_records is not None:
-                component_record = {"candidate_count": len(rows),
-                    "track_count": len(columns), "pair_matrix_rows": len(rows),
-                    "pair_matrix_columns": len(columns)}
-                component_records.append(component_record)
-            if matrix_started_at is not None:
-                profile["matrix_construction_ms"] = profile.get(
-                    "matrix_construction_ms", 0.0) + (perf_counter() - matrix_started_at) * 1000.0
-            for local_row, local_column in cls._global_assignment(
-                    costs, eligible, row_tiebreak=rows, profile=profile,
-                    component_record=component_record).items():
-                assignments[rows[local_row]] = columns[local_column]
+        for candidate_index in candidate_order:
+            place(candidate_index, set(), set())
+        assignments = {candidate_index: track_index
+            for candidate_index, track_index in candidate_to_track.items()}
+        if started_at is not None:
+            profile["local_matching_ms"] = profile.get("local_matching_ms", 0.0) + (
+                perf_counter() - started_at) * 1000.0
+            profile["local_matching_edge_count"] = sum(map(len, ordered_edges))
+            profile["local_matching_count"] = len(assignments)
         return assignments
 
     @staticmethod
-    def _connected_colour_components(hsv, colour, *, profile=None):
+    def _connected_colour_components(hsv, colour, *, profile=None,
+                                    kernel_size_override=None):
         """Return the colour mask components shared by shape/size descriptors."""
         height, width = hsv.shape[:2]
         segmentation_started_at = perf_counter() if profile is not None else None
@@ -783,7 +675,8 @@ class Detector:
             v_min, v_max = (0, 47) if colour == "black" else (48, 178)
             mask = cv2.inRange(hsv, (0, 0, v_min), (179, 255, v_max))
 
-        kernel_size = min(7, max(3, round(min(width, height) / 150) | 1))
+        kernel_size = (min(7, max(3, round(min(width, height) / 150) | 1))
+            if kernel_size_override is None else int(kernel_size_override))
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE,
             (kernel_size, kernel_size))
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
@@ -833,11 +726,59 @@ class Detector:
                     "appearance_feature_ms", 0.0) + (perf_counter() - started_at) * 1000.0
         return result
 
+    def _filter_component_sets(self, component_sets, descriptor, width, height,
+                               minimum_area, *, profile=None):
+        colour, shape, size = descriptor
+        candidates = []
+        shape_size_validation_ms = 0.0
+        label_count = 0
+        for components, offset_x, offset_y in component_sets:
+            kernel_size, count_labels, labels, stats, centers, _mask, geometry_cache = components
+            label_count += max(0, count_labels - 1)
+            for index in range(1, count_labels):
+                x, y, box_width, box_height, area = map(int, stats[index])
+                if area < minimum_area or area / (width * height) > .24:
+                    continue
+                if .77 + .18 * self._size_fit(size, box_width, box_height,
+                        width, height, shape) < .80:
+                    continue
+                geometry = geometry_cache.get(index)
+                if geometry is None:
+                    geometry = self._component_shape_features(labels, index,
+                        stats[index])
+                    geometry_cache[index] = geometry
+                circularity, corners, fill = geometry
+                shape_started_at = perf_counter() if profile is not None else None
+                shape_fit = self._shape_fit(shape, box_width, box_height,
+                    fill, circularity, corners)
+                compatible = self._shape_compatible(shape, shape_fit,
+                    box_width, box_height, circularity, corners)
+                size_fit = (self._size_fit(size, box_width, box_height,
+                    width, height, shape) if compatible else 0.0)
+                if shape_started_at is not None:
+                    shape_size_validation_ms += (perf_counter() -
+                        shape_started_at) * 1000.0
+                if not compatible:
+                    continue
+                confidence = .65 + .30 * (.15 + .25 * shape_fit + .60 * size_fit)
+                if confidence < .80:
+                    continue
+                point = centers[index]
+                candidates.append(((float(point[0]) + offset_x,
+                    float(point[1]) + offset_y), max(box_width, box_height), area,
+                    confidence, (x + offset_x, y + offset_y,
+                        box_width, box_height)))
+        if profile is not None:
+            profile["component_label_count"] = label_count
+            profile["shape_size_validation_ms"] = shape_size_validation_ms
+        return candidates
+
     def detect(self, bgr, descriptor, *, hsv=None, now=None,
                operation_timings_ms=None, component_cache=None,
                template_mask_cache=None, appearance_cache=None,
                template_gray_cache=None, include_appearance_signature=True,
-               pipeline_profile=None, profile_stage="p03"):
+               pipeline_profile=None, profile_stage="p03",
+               incremental=True):
         if (not isinstance(descriptor, (tuple, list)) or len(descriptor) != 3 or
                 descriptor[0] not in COLOURS or
                 descriptor[1] is not None and descriptor[1] not in SHAPES or
@@ -854,6 +795,8 @@ class Detector:
             "component_cache_hit": False, "component_label_count": 0,
             "candidate_count_before_template": 0, "candidate_count": 0,
             "total_duration_ms": 0.0,
+            "incremental_mode": "full_frame", "changed_region_count": 0,
+            "reused_candidate_count": 0, "incremental_fallback_reason": None,
             "colour_segmentation_ms": 0.0, "component_extraction_ms": 0.0,
             "descriptor_filter_ms": 0.0, "shape_size_validation_ms": 0.0,
             "appearance_feature_ms": 0.0, "appearance_similarity_ms": 0.0,
@@ -868,111 +811,207 @@ class Detector:
             if pipeline_profile is not None else None)
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV) if hsv is None else hsv
         height, width = hsv.shape[:2]
-        cache_key = (id(hsv), colour, tuple(hsv.shape), hsv.dtype.str)
-        components = (component_cache.get(cache_key)
-            if component_cache is not None else None)
-        if components is None:
-            if detector_profile is None:
-                components = self._connected_colour_components(hsv, colour)
-            else:
-                component_profile = {}
-                components = self._connected_colour_components(hsv, colour,
-                    profile=component_profile)
-                detector_profile.update(component_profile)
-            if component_cache is not None:
-                component_cache[cache_key] = components
-        elif detector_profile is not None:
-            detector_profile["component_cache_hit"] = True
-            detector_profile["component_label_count"] = max(
-                0, int(components[1]) - 1)
-        (kernel_size, count_labels, labels, stats, centers, _mask,
-            component_geometry) = components
-        minimum = max(MIN_COMPONENT_AREA_PX,
-            int(width * height * MIN_COMPONENT_AREA_FRACTION))
-        registry_cache_key = (cache_key, "persistent_component_ids")
-        component_ids_by_label = (component_cache.get(registry_cache_key)
-            if component_cache is not None else None)
-        if component_ids_by_label is None:
-            component_observations = []
-            component_labels = []
-            for component_index in range(1, count_labels):
-                x, y, box_width, box_height, area = map(int, stats[component_index])
-                if area < minimum or area / (width * height) > .24:
-                    continue
-                component_observations.append({
-                    "bbox": (x, y, box_width, box_height),
-                    "centre": tuple(map(float, centers[component_index])),
-                    "width": box_width, "height": box_height, "area": area,
-                    "colour": colour, "shape": "unknown", "confidence": 1.0})
-                component_labels.append(component_index)
-            persistent_ids = self.component_registry.update(component_observations,
-                colour=colour, observation_id=now)
-            component_ids_by_label = dict(zip(component_labels, persistent_ids))
-            if component_cache is not None:
-                component_cache[registry_cache_key] = component_ids_by_label
-        component_bbox_ids = {}
-        for component_index, identifier in component_ids_by_label.items():
-            x, y, box_width, box_height, area = map(int, stats[component_index])
-            component_bbox_ids[(x, y, box_width, box_height)] = (area, identifier)
-        candidates = []
-        descriptor_filter_started_at = perf_counter() if detector_profile is not None else None
-        shape_size_validation_ms = 0.0
-        for index in range(1, count_labels):
-            x, y, w, h, area = map(int, stats[index])
-            if area < minimum or area / (width * height) > .24:
-                continue
-            # Even a perfect shape score cannot meet the existing confidence
-            # floor when .77 + .18 * size_fit is below .80.
-            if .77 + .18 * self._size_fit(size, w, h, width, height, shape) < .80:
-                continue
-            geometry = component_geometry.get(index)
-            if geometry is None:
-                geometry = self._component_shape_features(labels, index,
-                    stats[index])
-                component_geometry[index] = geometry
-            circularity, corners, fill = geometry
-            shape_started_at = perf_counter() if detector_profile is not None else None
-            shape_fit = self._shape_fit(shape, w, h, fill, circularity, corners)
-            compatible = self._shape_compatible(shape, shape_fit, w, h,
-                circularity, corners)
-            if compatible:
-                size_fit = self._size_fit(size, w, h, width, height, shape)
-            else:
-                size_fit = 0.0
-            if shape_started_at is not None:
-                shape_size_validation_ms += (perf_counter() - shape_started_at) * 1000.0
-            if not compatible:
-                continue
-            # Colour establishes the candidate. Shape and size adjust confidence
-            # without acting as brittle gates for animated or irregular sprites.
-            confidence = .65 + .30 * (.15 + .25 * shape_fit + .60 * size_fit)
-            if confidence < .80:
-                continue
-            candidates.append((tuple(map(float, centers[index])), max(w, h), area,
-                               confidence, (x, y, w, h)))
-        if descriptor_filter_started_at is not None:
-            detector_profile["descriptor_filter_ms"] = (perf_counter() -
-                descriptor_filter_started_at) * 1000.0
-            detector_profile["shape_size_validation_ms"] = shape_size_validation_ms
-            detector_profile["candidate_count_before_template"] = len(candidates)
-        candidates.sort(key=lambda row: -row[2])
-        component_merge_started_at = (perf_counter()
-            if operation_timings_ms is not None else None)
-        merged = self._merge_components(candidates, kernel_size)
-        if component_merge_started_at is not None:
-            operation_timings_ms["component_merge_ms"] = (
-                operation_timings_ms.get("component_merge_ms", 0.0) +
-                (perf_counter() - component_merge_started_at) * 1000.0)
         descriptor = tuple(descriptor)
-        template_started_at = perf_counter() if detector_profile is not None else None
-        candidates = self._template_candidates(bgr, descriptor, merged,
-            hsv=hsv, colour_mask_cache=template_mask_cache,
-            gray_cache=template_gray_cache, profile=detector_profile)
-        if template_started_at is not None:
-            detector_profile["appearance_template_ms"] = (perf_counter() -
-                template_started_at) * 1000.0
+        frame_context = (self._prepare_incremental_frame(bgr, now) if incremental
+            else {"observation_id": now, "previous_observation_id": None,
+                "previous_frame": None, "regions": (), "full_frame": True,
+                "reason": "incremental_disabled_for_call", "changed_fraction": 1.0})
+        previous_candidate_cache = (self._incremental_candidates.get(descriptor)
+            if incremental else None)
+        same_observation_cache = (previous_candidate_cache is not None and
+            previous_candidate_cache["observation_id"] == now)
+        prior_observation_cache = (previous_candidate_cache is not None and
+            previous_candidate_cache["observation_id"] ==
+                frame_context["previous_observation_id"])
+        can_increment = (incremental and (same_observation_cache or
+            (self.incremental_detection_enabled and not frame_context["full_frame"] and
+                prior_observation_cache))
+            )
+        regions = (() if same_observation_cache else frame_context["regions"])
+        reused_appearance = {}
+        candidates = []
+        use_cached_candidates = False
+        if can_increment and previous_candidate_cache is not None:
+            if same_observation_cache or not regions:
+                candidates = list(previous_candidate_cache["candidates"])
+                reused_appearance = dict(previous_candidate_cache["appearance"])
+                use_cached_candidates = True
+                if detector_profile is not None:
+                    detector_profile["incremental_mode"] = "unchanged_reuse"
+                    detector_profile["reused_candidate_count"] = len(candidates)
+            else:
+                prior_rows = previous_candidate_cache["candidates"]
+                old_appearance = previous_candidate_cache["appearance"]
+                expanded_regions = list(regions)
+                margin = 12
+                while True:
+                    additions = []
+                    for row in prior_rows:
+                        if not any(self._boxes_intersect(row[4], region)
+                                for region in expanded_regions):
+                            continue
+                        x, y, box_width, box_height = row[4]
+                        left, top = max(0, x - margin), max(0, y - margin)
+                        right, bottom = min(width, x + box_width + margin), min(
+                            height, y + box_height + margin)
+                        additions.append((left, top, right - left, bottom - top))
+                    merged_regions = self._merge_region_boxes(
+                        [*expanded_regions, *additions])
+                    if len(merged_regions) == len(expanded_regions) and all(
+                            a == b for a, b in zip(merged_regions, expanded_regions)):
+                        break
+                    expanded_regions = list(merged_regions)
+                    if sum(box[2] * box[3] for box in expanded_regions) > \
+                            width * height * .45:
+                        break
+                regions = tuple(expanded_regions)
+                if sum(box[2] * box[3] for box in regions) > width * height * .45:
+                    can_increment = False
+                    if detector_profile is not None:
+                        detector_profile["incremental_fallback_reason"] = \
+                            "candidate_region_expansion_too_large"
+                if not can_increment:
+                    prior_rows = ()
+                for row in prior_rows:
+                    if not any(self._boxes_intersect(row[4], region) for region in regions):
+                        candidates.append(row)
+                        if row[4] in old_appearance:
+                            reused_appearance[row[4]] = old_appearance[row[4]]
+                component_sets = []
+                local_profiles = []
+                local_edges_touch = False
+                full_kernel_size = min(7, max(3,
+                    round(min(width, height) / 150) | 1))
+                for region in regions if can_increment else ():
+                    x, y, region_width, region_height = region
+                    region_key = (id(hsv), "changed_region", colour, region)
+                    local_components = (component_cache.get(region_key)
+                        if component_cache is not None else None)
+                    local_profile = {} if detector_profile is not None else None
+                    if local_components is None:
+                        local_components = self._connected_colour_components(
+                            hsv[y:y + region_height, x:x + region_width], colour,
+                            profile=local_profile,
+                            kernel_size_override=full_kernel_size)
+                        if component_cache is not None:
+                            component_cache[region_key] = local_components
+                    elif local_profile is not None:
+                        local_profile["colour_segmentation_ms"] = 0.0
+                        local_profile["component_extraction_ms"] = 0.0
+                        local_profile["component_label_count"] = max(
+                            0, int(local_components[1]) - 1)
+                    if detector_profile is not None and local_profile is not None:
+                        local_profiles.append(local_profile)
+                    local_width, local_height = region_width, region_height
+                    for component_index in range(1, local_components[1]):
+                        cx, cy, cw, ch, area = map(int,
+                            local_components[3][component_index])
+                        if (area >= max(MIN_COMPONENT_AREA_PX,
+                                int(width * height * MIN_COMPONENT_AREA_FRACTION)) and
+                                (cx == 0 or cy == 0 or cx + cw >= local_width or
+                                    cy + ch >= local_height)):
+                            local_edges_touch = True
+                            break
+                    component_sets.append((local_components, x, y))
+                    if local_edges_touch:
+                        break
+                if local_edges_touch:
+                    can_increment = False
+                    candidates = []
+                    reused_appearance = {}
+                    if detector_profile is not None:
+                        detector_profile["incremental_fallback_reason"] = \
+                            "component_touches_changed_region_edge"
+                elif can_increment:
+                    filter_started_at = perf_counter() if detector_profile is not None else None
+                    local_profile = ({} if detector_profile is not None else None)
+                    minimum = max(MIN_COMPONENT_AREA_PX,
+                        int(width * height * MIN_COMPONENT_AREA_FRACTION))
+                    candidates.extend(self._filter_component_sets(component_sets,
+                        descriptor, width, height, minimum, profile=local_profile))
+                    if detector_profile is not None:
+                        detector_profile["descriptor_filter_ms"] = (
+                            perf_counter() - filter_started_at) * 1000.0
+                        detector_profile["incremental_mode"] = "changed_regions"
+                        detector_profile["changed_region_count"] = len(regions)
+                        detector_profile["reused_candidate_count"] = len(
+                            previous_candidate_cache["candidates"]) - sum(
+                                any(self._boxes_intersect(row[4], region)
+                                    for region in regions)
+                                for row in previous_candidate_cache["candidates"])
+                        for field in ("colour_segmentation_ms",
+                                "component_extraction_ms"):
+                            detector_profile[field] = detector_profile.get(field, 0.0) + sum(
+                                float(row.get(field, 0.0)) for row in local_profiles)
+                        if local_profile is not None:
+                            detector_profile["descriptor_filter_ms"] = float(
+                                local_profile.get("descriptor_filter_ms", 0.0))
+                            detector_profile["shape_size_validation_ms"] = float(
+                                local_profile.get("shape_size_validation_ms", 0.0))
+                            detector_profile["component_label_count"] = sum(
+                                int(row.get("component_label_count", 0))
+                                for row in local_profiles)
+        if not can_increment:
+            cache_key = (id(hsv), colour, tuple(hsv.shape), hsv.dtype.str)
+            components = (component_cache.get(cache_key)
+                if component_cache is not None else None)
+            if components is None:
+                if detector_profile is None:
+                    components = self._connected_colour_components(hsv, colour)
+                else:
+                    component_profile = {}
+                    components = self._connected_colour_components(hsv, colour,
+                        profile=component_profile)
+                    detector_profile.update(component_profile)
+                if component_cache is not None:
+                    component_cache[cache_key] = components
+            elif detector_profile is not None:
+                detector_profile["component_cache_hit"] = True
+                detector_profile["component_label_count"] = max(
+                    0, int(components[1]) - 1)
+            minimum = max(MIN_COMPONENT_AREA_PX,
+                int(width * height * MIN_COMPONENT_AREA_FRACTION))
+            filter_profile = ({} if detector_profile is not None else None)
+            filter_started_at = perf_counter() if detector_profile is not None else None
+            candidates = self._filter_component_sets(((components, 0, 0),),
+                descriptor, width, height, minimum, profile=filter_profile)
+            if detector_profile is not None and filter_profile is not None:
+                detector_profile["descriptor_filter_ms"] = (
+                    perf_counter() - filter_started_at) * 1000.0
+                detector_profile["descriptor_filter_ms"] = float(
+                    filter_profile.get("descriptor_filter_ms", 0.0))
+                detector_profile["shape_size_validation_ms"] = float(
+                    filter_profile.get("shape_size_validation_ms", 0.0))
+                detector_profile["component_label_count"] = int(
+                    filter_profile.get("component_label_count", 0))
+                detector_profile["candidate_count_before_template"] = len(candidates)
+                if detector_profile["incremental_fallback_reason"] is None:
+                    detector_profile["incremental_fallback_reason"] = frame_context["reason"]
+        if detector_profile is not None and not use_cached_candidates:
+            detector_profile["candidate_count_before_template"] = len(candidates)
+        kernel_size = min(7, max(3, round(min(width, height) / 150) | 1))
+        if not use_cached_candidates:
+            candidates.sort(key=lambda row: -row[2])
+            component_merge_started_at = (perf_counter()
+                if operation_timings_ms is not None else None)
+            merged = self._merge_components(candidates, kernel_size)
+            if component_merge_started_at is not None:
+                operation_timings_ms["component_merge_ms"] = (
+                    operation_timings_ms.get("component_merge_ms", 0.0) +
+                    (perf_counter() - component_merge_started_at) * 1000.0)
+            template_started_at = perf_counter() if detector_profile is not None else None
+            candidates = self._template_candidates(bgr, descriptor, merged,
+                hsv=hsv, colour_mask_cache=template_mask_cache,
+                gray_cache=template_gray_cache, profile=detector_profile)
+            if template_started_at is not None:
+                detector_profile["appearance_template_ms"] = (perf_counter() -
+                    template_started_at) * 1000.0
+        else:
+            if detector_profile is not None:
+                detector_profile["appearance_template_ms"] = 0.0
         if detector_profile is not None:
             detector_profile["candidate_count"] = len(candidates)
+        reused_appearance_by_bbox = reused_appearance
         association_started_at = (perf_counter()
             if operation_timings_ms is not None or detector_profile is not None else None)
         states = self._states.setdefault(descriptor, {})
@@ -991,6 +1030,11 @@ class Detector:
             appearance_cache = {}
         appearance_data = [None] * len(candidates)
         appearance_ready = [False] * len(candidates)
+        for candidate_index, candidate in enumerate(candidates):
+            cached_appearance = reused_appearance_by_bbox.get(candidate[4])
+            if cached_appearance is not None:
+                appearance_data[candidate_index] = cached_appearance
+                appearance_ready[candidate_index] = True
         descriptor_examples = self.appearance_templates.get(descriptor, ())
         history_started_at = perf_counter() if detector_profile is not None else None
         track_examples_by_index = [self.track_appearance_templates.get(
@@ -1073,11 +1117,20 @@ class Detector:
                         delta_x = point[0] - predicted[0]
                         delta_y = point[1] - predicted[1]
                         size_ratio = diameter / max(1.0, state.size)
+                        x, y, box_width, box_height = candidates[index][4]
+                        tx, ty, track_width, track_height = state.bbox
+                        intersection = max(0, min(x + box_width,
+                            tx + track_width) - max(x, tx)) * max(0,
+                            min(y + box_height, ty + track_height) - max(y, ty))
+                        union = box_width * box_height + track_width * track_height - intersection
+                        overlap = intersection / union if union > 0 else 0.0
                         local_limit = max(14.0, min(limit,
                             1.5 * (diameter + state.size) + 12.0))
                         exact_radius = local_limit + track_slacks[track_index]
-                        eligible = (delta_x * delta_x + delta_y * delta_y <=
-                            exact_radius * exact_radius and .30 <= size_ratio <= 3.0)
+                        near = (delta_x * delta_x + delta_y * delta_y <=
+                            exact_radius * exact_radius)
+                        eligible = ((near or overlap >= .05) and
+                            .30 <= size_ratio <= 3.0)
                         if eligibility_started_at is not None:
                             detector_profile["eligibility_check_ms"] += (
                                 perf_counter() - eligibility_started_at) * 1000.0
@@ -1098,8 +1151,8 @@ class Detector:
                                 perf_counter() - similarity_started_at) * 1000.0
                         appearance_penalty = ((1.0 - appearance) * 30.0
                             if appearance is not None else 0.0)
-                        cost = (distance + 100.0 * size_error + appearance_penalty +
-                            state.identifier * 1e-9 + index * 1e-10)
+                        cost = (distance + 100.0 * size_error + appearance_penalty -
+                            8.0 * overlap + state.identifier * 1e-9 + index * 1e-10)
                         candidate_edges[index].append((track_index, cost))
                         cost_calculations += 1
                         if cost_started_at is not None:
@@ -1130,13 +1183,11 @@ class Detector:
             "spatial_query_result_count": int(detector_profile.get(
                 "spatial_query_result_count", 0)),
             "spatial_query_group_count": int(detector_profile.get(
-                "spatial_query_group_count", 0)), "graph_construction_ms": 0.0,
-            "matrix_construction_ms": 0.0, "hungarian_ms": 0.0}
+                "spatial_query_group_count", 0)), "local_matching_ms": 0.0,
+            "local_matching_edge_count": 0, "local_matching_count": 0}
             if detector_profile is not None else None)
-        component_records = [] if detector_profile is not None else None
-        for index, track_index in self._component_assignment(
-                candidate_edges, len(previous), profile=p06_profile,
-                component_records=component_records).items():
+        for index, track_index in self._local_assignment(
+                candidate_edges, profile=p06_profile).items():
             state = previous[track_index]
             associated[index] = state
             matched.add(state.identifier)
@@ -1144,8 +1195,7 @@ class Detector:
             detector_profile["spatial_query_result_count"] = int(p06_profile.get(
                 "spatial_query_result_count", 0))
             detector_profile["assignment_preparation_ms"] = (
-                float(p06_profile.get("graph_construction_ms", 0.0)) +
-                float(p06_profile.get("matrix_construction_ms", 0.0)))
+                float(p06_profile.get("local_matching_ms", 0.0)))
         current = []
         for index, (point, diameter, area, confidence, bbox) in enumerate(candidates):
             state = associated.get(index)
@@ -1174,27 +1224,67 @@ class Detector:
                 displacement_end_at = now
             signature = (appearance_data[index][1]
                 if include_appearance_signature else None)
-            component_match = component_bbox_ids.get(tuple(bbox))
-            component_id = component_match[1] if component_match is not None else None
+            track_key = (descriptor, state.identifier)
+            component_id = self._component_identity_by_track.get(track_key)
             if component_id is None:
-                best_component = None
-                for component_bbox, (component_area, persistent_id) in component_bbox_ids.items():
-                    overlap = ComponentRegistry._overlap(bbox, component_bbox)
-                    if overlap > 0 and (best_component is None or
-                            (overlap, component_area, -persistent_id) > best_component[:3]):
-                        best_component = (overlap, component_area, -persistent_id,
-                            persistent_id)
-                if best_component is not None:
-                    component_id = best_component[3]
-            if component_id is not None and shape is not None:
-                record = self.component_registry.records[component_id]
-                if record.shape == "unknown":
-                    record.shape = shape
-            current.append(replace(state.as_object(delta, measured_point=point,
+                x, y, box_width, box_height = map(int, bbox)
+                centre = (x + box_width / 2.0, y + box_height / 2.0)
+                possible = []
+                for memory_id, record in self.component_memory.items():
+                    if record.get("colour") != colour:
+                        continue
+                    last_seen = float(record.get("last_seen_observation", now))
+                    if now - last_seen > self.max_dormant_seconds or last_seen > now:
+                        continue
+                    old = tuple(record.get("bbox") or ())
+                    if len(old) != 4:
+                        continue
+                    ox, oy, ow, oh = map(int, old)
+                    overlap_width = max(0, min(x + box_width, ox + ow) - max(x, ox))
+                    overlap_height = max(0, min(y + box_height, oy + oh) - max(y, oy))
+                    intersection = overlap_width * overlap_height
+                    union = box_width * box_height + ow * oh - intersection
+                    overlap = intersection / union if union > 0 else 0.0
+                    old_centre = (ox + ow / 2.0, oy + oh / 2.0)
+                    distance = hypot(centre[0] - old_centre[0],
+                        centre[1] - old_centre[1])
+                    size_ratio = max(hypot(box_width, box_height),
+                        hypot(ow, oh)) / max(1.0, min(hypot(box_width, box_height),
+                            hypot(ow, oh)))
+                    if overlap >= .50 or (distance <= 2.0 and size_ratio <= 1.2):
+                        possible.append((distance + (1.0 - overlap) * 8.0,
+                            int(memory_id)))
+                component_id = (min(possible)[1] if possible else state.identifier)
+                self._component_identity_by_track[track_key] = component_id
+            current_object = replace(state.as_object(delta, measured_point=point,
                 appearance_similarity=similarity,
                 displacement_start_at=displacement_start_at,
                 displacement_end_at=displacement_end_at), detector_provenance=descriptor,
-                appearance_signature=signature, component_id=component_id))
+                appearance_signature=signature, component_id=component_id)
+            record = self.component_memory.setdefault(component_id, {
+                "component_id": component_id,
+                "bbox": tuple(int(value) for value in bbox),
+                "colour": colour,
+                "descriptor": tuple(descriptor) if descriptor is not None else None,
+                "descriptors": (),
+                "last_seen_observation": now,
+            })
+            seen_descriptors = list(record.get("descriptors", ()))
+            if tuple(descriptor) not in seen_descriptors:
+                seen_descriptors.append(tuple(descriptor))
+            record.update({"bbox": tuple(int(value) for value in bbox),
+                "colour": colour, "descriptors": tuple(seen_descriptors),
+                "last_seen_observation": now})
+            if record.get("descriptor") is None:
+                record["descriptor"] = tuple(descriptor)
+            current.append(current_object)
+        if incremental:
+            self._incremental_candidates[descriptor] = {
+                "observation_id": now,
+                "candidates": tuple(candidates),
+                "appearance": {row[4]: appearance_data[index]
+                    for index, row in enumerate(candidates)},
+            }
         dormant = {}
         for identifier, state in tuple(states.items()):
             if identifier not in matched and state.missed < self.max_missed_observations:
@@ -1226,8 +1316,7 @@ class Detector:
                     "spatial_query_result_count", 0)),
                 "spatial_query_group_count": int(detector_profile.get(
                     "spatial_query_group_count", 0)),
-                "component_count": len(component_records),
-                "components": component_records})
+                "association_algorithm": "deterministic_local_matching"})
             pipeline_profile.setdefault("p06_calls", []).append(p06_profile)
             pipeline_profile.setdefault(f"{profile_stage}_calls", []).append(detector_profile)
         return current

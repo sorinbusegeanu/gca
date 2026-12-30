@@ -1,14 +1,13 @@
 """Visual feedback and action scoring for persistent V8 instructions."""
 from collections import deque
 from dataclasses import dataclass, replace
-from math import dist, floor, hypot, isfinite
+from math import dist, exp, floor, hypot, isfinite
 from statistics import median
 import time
 
 import cv2
 import networkx as nx
 import numpy as np
-from scipy.ndimage import distance_transform_edt, gaussian_filter
 
 from .perception import COLOURS, Detector, Object
 
@@ -19,6 +18,8 @@ BLOCKED_EDGE_TTL_S = 4.0
 PREDICTION_DISPATCH_ALLOWANCE_S = .05
 TARGET_RESELECTION_FAILURES = 6
 NAVIGATION_RECOVERY_FAILURES = 2
+CAMERA_MOTION_PIXEL_DELTA = 12.0
+CAMERA_MOTION_CHANGED_FRACTION = .12
 
 
 def _normalize(scores):
@@ -145,11 +146,11 @@ class BehaviourController:
         self.evidence_sequence = 0
         self.observation_id = None
         self.track_id = None
+        self.track_component_id = None
         self.track_votes = {}
         self.action_intervals = {}
         self.perception_counts = {}
         self.last_descriptor_action_alignment = 0.0
-        self.motion_detector = Detector()
         self.motion_votes = {}
         self.motion_id = None
         self.localization_source = None
@@ -181,8 +182,6 @@ class BehaviourController:
         self.previous_gray = None
         self.environment_displacement = None
         self.environment_motion_confidence = 0.0
-        self.spatial_context = ()
-        self.spatial_grid_spacing = 4.0
         self.movement_dynamics = {}
         self.motion_state = {"velocity": (0.0, 0.0), "heading_rad": None}
         self.last_action_outcome = None
@@ -204,6 +203,15 @@ class BehaviourController:
     @property
     def visible(self):
         return self._visible
+
+    @property
+    def motion_detector(self):
+        """Compatibility view of the shared detector used for all components."""
+        return self.detector
+
+    @motion_detector.setter
+    def motion_detector(self, detector):
+        self.detector = detector
 
     @visible.setter
     def visible(self, groups):
@@ -248,9 +256,10 @@ class BehaviourController:
         if localization_changed:
             self.tracking_identity_reset_reason = "player_descriptor_changed"
             self.track_id = None
-            self.track_votes.clear()
+            self.track_votes = ({self.track_component_id:
+                self.track_votes[self.track_component_id]}
+                if self.track_component_id in self.track_votes else {})
             self.action_intervals.clear()
-            self.motion_detector = Detector()
             self.motion_votes.clear()
             self.motion_id = None
             self.last_player_point = None
@@ -372,11 +381,15 @@ class BehaviourController:
                 for cell_x in range(min_x, max_x + 1):
                     for cell_y in range(min_y, max_y + 1):
                         nearby.update(spatial_cells.get((cell_x, cell_y), ()))
-                component_key = ((obj.id, tuple(obj.detector_provenance))
+                component_key = (obj.component_id if obj.component_id is not None else
+                    (obj.id, tuple(obj.detector_provenance))
                     if obj.detector_provenance is not None else None)
                 if component_key in shared_components:
                     nearby.add(shared_components[component_key])
-                duplicate = next((index for index in sorted(nearby)
+                duplicate = (shared_components.get(component_key)
+                    if component_key is not None else None)
+                if duplicate is None:
+                    duplicate = next((index for index in sorted(nearby)
                     if cls._same_physical_detection(instances[index][2], obj,
                         instances[index][1], descriptor)), None)
                 if duplicate is None:
@@ -391,8 +404,9 @@ class BehaviourController:
                 elif (priority, obj.confidence) > (
                         instances[duplicate][3], instances[duplicate][2].confidence):
                     previous_obj = instances[duplicate][2]
-                    previous_component = ((previous_obj.id,
-                        tuple(previous_obj.detector_provenance))
+                    previous_component = (previous_obj.component_id
+                        if previous_obj.component_id is not None else
+                        (previous_obj.id, tuple(previous_obj.detector_provenance))
                         if previous_obj.detector_provenance is not None else None)
                     instances[duplicate] = row
                     cell = (floor(obj.point[0] / cell_size),
@@ -536,7 +550,6 @@ class BehaviourController:
         self.detector = Detector()
         self.candidate_detector = Detector()
         self.candidate_frame = None
-        self.motion_detector = Detector()
         self.player = None
         self.visible = []
         self.cursor = None
@@ -572,6 +585,7 @@ class BehaviourController:
         self.last_evaluated_targets = ()
         self.evidence.clear()
         self.track_id = None
+        self.track_component_id = None
         self.track_votes.clear()
         self.action_intervals.clear()
         self.last_descriptor_action_alignment = 0.0
@@ -595,7 +609,6 @@ class BehaviourController:
         self.previous_gray = None
         self.environment_displacement = None
         self.environment_motion_confidence = 0.0
-        self.spatial_context = ()
         self.motion_state = {"velocity": (0.0, 0.0), "heading_rad": None}
         self.tracking_identity_reset_reason = "episode_context_reset"
         # Keep self.strategy, validated movement effects, and learned reliability.
@@ -680,7 +693,8 @@ class BehaviourController:
         self.last_descriptor_action_alignment = 0.0
         votes = {}
         for item in objects:
-            prior = self.track_votes.get(item.id, 0.0) * .85
+            identity = (item.component_id if item.component_id is not None else item.id)
+            prior = self.track_votes.get(identity, 0.0) * .85
             alignment = None
             temporal_match = self._displacement_matches_interval(item, action_interval)
             if (temporal_match and direction is not None and hypot(*direction) and
@@ -689,7 +703,7 @@ class BehaviourController:
                 if hypot(*delta) >= 2:
                     alignment = float(np.dot(direction, delta) /
                         (hypot(*direction) * hypot(*delta)))
-            votes[item.id] = prior + (max(0.0, alignment) if alignment is not None and
+            votes[identity] = prior + (max(0.0, alignment) if alignment is not None and
                 alignment >= .45 else 0.0)
             if self._localization_diagnostics_enabled:
                 motion_value = self.motion_votes.get(item.id)
@@ -697,13 +711,14 @@ class BehaviourController:
                     motion_value = next((value for identity, value in self.motion_votes.items()
                         if isinstance(identity, tuple) and identity[-1] == item.id), None)
                 details = self._localization_candidate_payload(item, "descriptor")
-                details.update({"tracking_votes": votes[item.id],
+                details.update({"tracking_votes": votes[identity],
                     "motion_votes": motion_value[0] if isinstance(motion_value, tuple) else None,
                     "action_alignment": alignment,
                     "temporal_correlation": (bool(temporal_match)
                         if action_interval is not None else None)})
                 details["temporal_correlation_checked"] = action_interval is not None
-                self._localization_candidate_details[f"descriptor:{item.id}"] = details
+                self._localization_candidate_details[
+                    f"descriptor:{item.id}:{identity}"] = details
         self.track_votes.update(votes)
         if direction is not None and hypot(*direction):
             correlated = []
@@ -717,25 +732,41 @@ class BehaviourController:
                 if alignment >= .45:
                     correlated.append((alignment, item))
             if correlated:
-                correlated.sort(key=lambda row: (self.track_votes.get(row[1].id, 0.0),
+                correlated.sort(key=lambda row: (self.track_votes.get(
+                    row[1].component_id if row[1].component_id is not None else
+                    row[1].id, 0.0),
                     row[0], row[1].confidence), reverse=True)
                 best_alignment, best = correlated[0]
                 runner = correlated[1] if len(correlated) > 1 else None
                 if runner is None or best_alignment - runner[0] >= .12 or best.confidence > runner[1].confidence:
                     self.last_descriptor_action_alignment = best_alignment
-                    if self.track_votes.get(best.id, 0.0) >= 1.5:
+                    identity = (best.component_id if best.component_id is not None
+                        else best.id)
+                    if self.track_votes.get(identity, 0.0) >= 1.5:
                         self.track_id = best.id
+                        self.track_component_id = identity
                     return best
         if len(objects) == 1:
             if self.track_id not in {item.id for item in objects}:
                 self.track_id = objects[0].id
+            if objects[0].component_id is not None:
+                self.track_component_id = objects[0].component_id
             return objects[0]
-        tracked = next((item for item in objects if item.id == self.track_id), None)
-        if (tracked is not None and self.track_votes.get(tracked.id, 0.0) >= 1.5):
+        tracked = next((item for item in objects if
+            (self.track_component_id is not None and
+                item.component_id == self.track_component_id) or
+            (self.track_component_id is None and item.id == self.track_id)), None)
+        tracked_identity = (tracked.component_id if tracked is not None and
+            tracked.component_id is not None else tracked.id if tracked is not None else None)
+        if (tracked is not None and self.track_votes.get(tracked_identity, 0.0) >= 1.5):
             return tracked
-        ranked = sorted(objects, key=lambda obj: self.track_votes[obj.id], reverse=True)
-        if self.track_votes[ranked[0].id] - self.track_votes[ranked[1].id] >= .85:
+        ranked = sorted(objects, key=lambda obj: self.track_votes[
+            obj.component_id if obj.component_id is not None else obj.id], reverse=True)
+        first_identity = ranked[0].component_id if ranked[0].component_id is not None else ranked[0].id
+        second_identity = ranked[1].component_id if ranked[1].component_id is not None else ranked[1].id
+        if self.track_votes[first_identity] - self.track_votes[second_identity] >= .85:
             self.track_id = ranked[0].id
+            self.track_component_id = first_identity
             return ranked[0]
         return None
 
@@ -769,7 +800,8 @@ class BehaviourController:
             if pipeline_profile is not None:
                 call_kwargs.update(pipeline_profile=pipeline_profile,
                     profile_stage="p04")
-            detected = self.motion_detector.detect(small, (colour, None, None),
+            call_kwargs["incremental"] = False
+            detected = self.detector.detect(small, (colour, None, None),
                 hsv=hsv, now=self.now, **call_kwargs)
             candidates.extend(item if item.detector_provenance == (colour, None, None)
                 else replace(item, detector_provenance=(colour, None, None))
@@ -916,15 +948,24 @@ class BehaviourController:
             else "stable_descriptor_tracking")
 
     def _estimate_camera_motion(self, frame, *, profile=None):
-        """Estimate inter-frame camera displacement using phase-ready grayscale."""
+        """Run phase correlation only when the grayscale frame delta is widespread."""
         conversion_started_at = time.perf_counter() if profile is not None else None
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         phase_gray = gray.astype(np.float32)
         if conversion_started_at is not None:
             profile["frame_conversion_ms"] = (time.perf_counter() -
                 conversion_started_at) * 1000.0
+        same_shape = (self.previous_gray is not None and
+            self.previous_gray.shape == phase_gray.shape)
+        changed_fraction = None
+        if same_shape:
+            changed_fraction = float(np.count_nonzero(cv2.absdiff(
+                self.previous_gray, phase_gray) > CAMERA_MOTION_PIXEL_DELTA)) / max(
+                    1, phase_gray.shape[0] * phase_gray.shape[1])
+        run_phase = (same_shape and
+            changed_fraction >= CAMERA_MOTION_CHANGED_FRACTION)
         phase_started_at = time.perf_counter() if profile is not None else None
-        if self.previous_gray is not None and self.previous_gray.shape == phase_gray.shape:
+        if run_phase:
             shift, response = cv2.phaseCorrelate(self.previous_gray, phase_gray)
             if np.all(np.isfinite(shift)) and np.isfinite(response):
                 self.environment_displacement = (-float(shift[0]), -float(shift[1]))
@@ -933,11 +974,17 @@ class BehaviourController:
                 self.environment_displacement = None
                 self.environment_motion_confidence = 0.0
         else:
-            self.environment_displacement = None
-            self.environment_motion_confidence = 0.0
+            self.environment_displacement = ((0.0, 0.0) if same_shape else None)
+            self.environment_motion_confidence = (1.0 if same_shape else 0.0)
         if phase_started_at is not None:
             profile["phase_correlation_ms"] = (time.perf_counter() -
-                phase_started_at) * 1000.0
+                phase_started_at) * 1000.0 if run_phase else 0.0
+        if profile is not None:
+            profile["frame_delta_changed_fraction"] = changed_fraction
+            profile["phase_correlation_ran"] = bool(run_phase)
+            profile["phase_correlation_skip_reason"] = (
+                None if run_phase else "initial_or_resize" if not same_shape else
+                "stable_camera_frame_delta")
         # Store exactly the float32 phase input for the next frame. No view of
         # the decoded frame is retained or mutated by phase correlation.
         self.previous_gray = phase_gray
@@ -1263,6 +1310,7 @@ class BehaviourController:
                     self.inconsistent_actions += 1
                     if self.inconsistent_actions >= 3:
                         self.track_id = None
+                        self.track_component_id = None
                         self.track_votes.clear()
                         if self._localization_diagnostics_enabled:
                             self.tracking_identity_reset_reason = \
@@ -2223,99 +2271,6 @@ class BehaviourController:
         if stage is None:
             return None
         return self.behaviour_sequence_state[self.behaviour_sequence_index]["state"]
-
-    def spatial_cost_map(self, targets, prediction_horizon=0.0):
-        """Build a smoothed 2-D objective, threat and obstacle cost field."""
-        width, height = self.viewport
-        spacing = max(4.0, min(width, height) / 48.0)
-        self.spatial_grid_spacing = spacing
-        columns = max(1, int(np.ceil(width / spacing)) + 1)
-        rows = max(1, int(np.ceil(height / spacing)) + 1)
-        field = np.zeros((rows, columns), dtype=np.float32)
-        player_velocity = tuple(getattr(self.player, "velocity", (0.0, 0.0)))
-        player_point = self.player.point if self.player is not None else (0.0, 0.0)
-        context = []
-        grid_x = np.arange(columns, dtype=np.float32)[None, :] * spacing
-        grid_y = np.arange(rows, dtype=np.float32)[:, None] * spacing
-        for row in targets:
-            kind, descriptor, raw_target = row[:3]
-            priority = row[3] if len(row) > 3 else 1.0
-            target = self._predict_target_for_observation(raw_target, prediction_horizon)
-            if raw_target.bbox is not None:
-                source_x, source_y, source_width, source_height = raw_target.bbox
-                shift_x = target.point[0] - raw_target.point[0]
-                shift_y = target.point[1] - raw_target.point[1]
-                left, top = source_x + shift_x, source_y + shift_y
-                right, bottom = left + source_width, top + source_height
-            else:
-                radius = max(1.0, raw_target.size / 2.0)
-                left, top = raw_target.point[0] - radius, raw_target.point[1] - radius
-                right, bottom = raw_target.point[0] + radius, raw_target.point[1] + radius
-                shift_x = target.point[0] - raw_target.point[0]
-                shift_y = target.point[1] - raw_target.point[1]
-                left, right = left + shift_x, right + shift_x
-                top, bottom = top + shift_y, bottom + shift_y
-            player_radius = max(0.0, self.player.size / 2.0) if self.player else 0.0
-            if kind != "avoid":
-                left, right = left - player_radius, right + player_radius
-                top, bottom = top - player_radius, bottom + player_radius
-            dx = np.maximum(np.maximum(left - grid_x, grid_x - right), 0.0)
-            dy = np.maximum(np.maximum(top - grid_y, grid_y - bottom), 0.0)
-            distance_field = np.hypot(dx, dy)
-            if kind == "avoid" and player_radius:
-                distance_field = np.maximum(0.0, distance_field - player_radius)
-            uncertainty = max(0.0, target.forecast_uncertainty(prediction_horizon))
-            smoothing_sigma = max(.45, min(4.0, uncertainty / spacing + .45))
-            distance_field = gaussian_filter(distance_field, sigma=smoothing_sigma)
-            relative = self._relative_position_for_observation(player_point, target)
-            relative_velocity = tuple(target.velocity[index] - player_velocity[index]
-                for index in (0, 1))
-            player_dx = max(left - player_point[0], 0.0, player_point[0] - right)
-            player_dy = max(top - player_point[1], 0.0, player_point[1] - bottom)
-            distance = hypot(player_dx, player_dy)
-            context.append({"behaviour": kind, "target_id": target.id,
-                "descriptor": descriptor, "relative_position": relative,
-                "distance": distance,
-                "bearing_rad": float(np.arctan2(relative[1], relative[0])),
-                "relative_velocity": relative_velocity,
-                "relative_speed": hypot(*relative_velocity),
-                "prediction_uncertainty": uncertainty})
-            urgency = 1.35 if self._critical_resource(descriptor) else 1.0
-            strength = max(0.0, float(priority)) * max(.2, target.confidence) * urgency
-            uncertainty_scale = 1.0 / (1.0 + uncertainty / max(24.0, target.size * 2.0))
-            radius = max(spacing, target.size * .8 + uncertainty * .35)
-            if kind == "avoid":
-                field += (strength * uncertainty_scale * np.exp(
-                    -(distance_field ** 2) / (2 * radius ** 2))).astype(np.float32)
-            elif kind == "interact":
-                interaction_range = max(12.0, (target.size +
-                    (self.player.size if self.player else 0.0)) * .75)
-                ring_sigma = max(spacing, target.size * .65 + uncertainty * .25)
-                field -= (strength * uncertainty_scale * np.exp(-(
-                    (distance_field - interaction_range) ** 2) / (2 * ring_sigma ** 2))).astype(
-                        np.float32)
-            else:
-                field -= (strength * uncertainty_scale * np.exp(
-                    -(distance_field ** 2) / (2 * max(radius * 2.5, spacing) ** 2))).astype(
-                        np.float32)
-        obstacle_points = [tuple(row.get("attempted_destination", ()))
-            for row in self.blocked_transition_history
-            if len(row.get("attempted_destination", ())) == 2]
-        for point in obstacle_points:
-            x = max(0, min(columns - 1, round(point[0] / spacing)))
-            y = max(0, min(rows - 1, round(point[1] / spacing)))
-            obstacle = np.zeros((rows, columns), dtype=np.float32)
-            obstacle[y, x] = 1.0
-            field += gaussian_filter(obstacle, sigma=max(1.0, 18.0 / spacing)) * 1.5
-        self.spatial_context = tuple(context)
-        return field
-
-    def _spatial_cost_at(self, field, point):
-        if field is None or not field.size:
-            return 0.0
-        x = max(0, min(field.shape[1] - 1, round(point[0] / self.spatial_grid_spacing)))
-        y = max(0, min(field.shape[0] - 1, round(point[1] / self.spatial_grid_spacing)))
-        return float(field[y, x])
 
     def _effective_priority(self, descriptor, priority):
         """Return ordinary strategic priority, independent of survival urgency."""
@@ -3490,8 +3445,7 @@ class BehaviourController:
                 motion=controls.get("motion"), origin=origin)
         return (origin,)
 
-    def evaluate(self, step, targets, navigation=None, prediction_horizon=None,
-                 spatial_field=None):
+    def evaluate(self, step, targets, navigation=None, prediction_horizon=None):
         """Return an executable step and its potential benefit from current pixels."""
         if prediction_horizon is None:
             prediction_horizon = self.expected_action_horizon(step)
@@ -3510,8 +3464,6 @@ class BehaviourController:
         if self.player.confidence < .65:
             self.last_evaluated_targets = ()
             return step, 0.0, 0.0, ()
-        if spatial_field is None:
-            spatial_field = self.spatial_cost_map(targets, prediction_horizon)
         origin = self.player.point
         controls = self.strategy["controls"]
         guidance_actions = {}
@@ -3706,14 +3658,12 @@ class BehaviourController:
         self.last_region_departure = bool(region_departures and not any(
             other_priority > approach["priority"]
             for approach in region_departures for other_priority in higher_priority_progress))
-        spatial_gain = self._spatial_cost_at(spatial_field, origin) - float(np.mean([
-            self._spatial_cost_at(spatial_field, point) for point in trajectory]))
         unique_targets = {}
         for row in contributing_targets:
             unique_targets[(row[0], row[1], row[2].id)] = row
         self.last_evaluated_targets = tuple(unique_targets.values())
         edge_blocked = bool(keys) and self._edge_blocked(origin, keys)
-        return changed, sum(scores) + .35 * spatial_gain - (1.25 if edge_blocked else 0), \
+        return changed, sum(scores) - (1.25 if edge_blocked else 0), \
             max(weights, default=0), tuple(dict.fromkeys(active))
 
     def dispatched(self, step, strategies, action_id=None, targets=None,

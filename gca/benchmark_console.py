@@ -55,6 +55,7 @@ def write_step3_operation_timing_report(
         ("p06_graph_construction_ms", "P06 graph construction"),
         ("p06_matrix_construction_ms", "P06 matrix construction"),
         ("p06_hungarian_ms", "P06 Hungarian assignment"),
+        ("p06_local_matching_ms", "P06 deterministic local matching"),
         ("p03_colour_segmentation_ms", "P03 colour segmentation"),
         ("p03_component_extraction_ms", "P03 connected-component extraction"),
         ("p03_descriptor_filter_ms", "P03 descriptor filtering"),
@@ -80,6 +81,7 @@ def write_step3_operation_timing_report(
     p04_colours: dict[str, dict[str, list[dict[str, float]]]] = {}
     p04_effectiveness: dict[str, dict[str, int]] = {}
     p04_execution: dict[str, dict[tuple[str, str], int]] = {}
+    p02_execution: dict[str, dict[str, int]] = {}
 
     def append_internal(game_id: str, key: str, value: Any) -> None:
         if (isinstance(value, (int, float)) and not isinstance(value, bool) and
@@ -124,8 +126,16 @@ def write_step3_operation_timing_report(
                     p03_calls = p03_calls if isinstance(p03_calls, list) else []
                     p04 = p04 if isinstance(p04, Mapping) else {}
                     p02 = p02 if isinstance(p02, Mapping) else {}
+                    phase_ran = p02.get("phase_correlation_ran")
+                    if isinstance(phase_ran, bool):
+                        phase_reason = str(p02.get("phase_correlation_skip_reason") or
+                            ("phase_correlation_completed" if phase_ran else
+                             "phase_correlation_skipped"))
+                        reason_counts = p02_execution.setdefault(game_id, {})
+                        reason_counts[phase_reason] = reason_counts.get(phase_reason, 0) + 1
                     for field in ("spatial_query_ms", "graph_construction_ms",
-                            "matrix_construction_ms", "hungarian_ms"):
+                            "matrix_construction_ms", "hungarian_ms",
+                            "local_matching_ms"):
                         append_internal(game_id, f"p06_{field}", sum(
                             float(row.get(field, 0.0)) for row in p06_calls
                             if isinstance(row, Mapping)))
@@ -142,6 +152,12 @@ def write_step3_operation_timing_report(
                             if isinstance(row, Mapping)),
                         "spatial_query_group_count": sum(float(row.get(
                             "spatial_query_group_count", 0.0)) for row in p06_calls
+                            if isinstance(row, Mapping)),
+                        "local_matching_edge_count": sum(float(row.get(
+                            "local_matching_edge_count", 0.0)) for row in p06_calls
+                            if isinstance(row, Mapping)),
+                        "local_matching_count": sum(float(row.get(
+                            "local_matching_count", 0.0)) for row in p06_calls
                             if isinstance(row, Mapping)),
                         "component_count": sum(float(row.get("component_count", 0.0))
                             for row in p06_calls if isinstance(row, Mapping))}
@@ -291,12 +307,21 @@ def write_step3_operation_timing_report(
                         ("spatial_query_group_count", "Spatial-query groups"),
                         ("eligible_pair_count", "Eligible pairs"),
                         ("component_count", "Connected components")):
+                    if field == "component_count" and sums[field] == 0:
+                        continue
                     lines.append(f"| {label} | {sums[field]:.2f} | "
                         f"{max((row.get(field, 0.0) for row in workloads), default=0.0):.0f} |")
+                    for field, label in (("local_matching_edge_count", "Local eligible edges"),
+                            ("local_matching_count", "Local matches")):
+                        values = [row.get(field, 0.0) for row in workloads]
+                        lines.append(f"| {label} | {sum(values) / len(values):.2f} | "
+                            f"{max(values, default=0.0):.0f} |")
                 for field, label in (("max_component_candidates", "Candidates in one component"),
                         ("max_component_tracks", "Tracks in one component"),
                         ("max_assignment_rows", "Assignment matrix rows"),
                         ("max_assignment_columns", "Assignment matrix columns")):
+                    if maxima[field] == 0:
+                        continue
                     lines.append(f"| {label} | N/A | {maxima[field]:.0f} |")
                 lines.append("")
             association_rows = p03_association_workloads.get(game_id, ())
@@ -359,6 +384,13 @@ def write_step3_operation_timing_report(
                     "|---|---|---:|"])
                 for (run_label, reason), count in sorted(execution_counts.items()):
                     lines.append(f"| {run_label} | `{reason}` | {count} |")
+                lines.append("")
+            camera_counts = p02_execution.get(game_id, {})
+            if camera_counts:
+                lines.extend(["| P02 phase correlation | Observations |",
+                    "|---|---:|"])
+                for label, count in sorted(camera_counts.items()):
+                    lines.append(f"| `{label}` | {count} |")
                 lines.append("")
     report_path = output / "step3-operation-timings.md"
     report_path.write_text("\n".join(lines), encoding="utf-8")
