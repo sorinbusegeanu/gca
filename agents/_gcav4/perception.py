@@ -2,7 +2,7 @@
 from dataclasses import dataclass, replace
 from collections import deque
 from itertools import count
-from math import dist, exp, hypot, pi, sqrt
+from math import dist, exp, floor, hypot, pi, sqrt
 from time import monotonic
 
 import cv2
@@ -308,6 +308,52 @@ class Detector:
         return mask
 
     @staticmethod
+    def _merge_components(candidates, kernel_size):
+        """Merge overlapping components using nearby center cells only."""
+        merged = []
+        cell_size = float(kernel_size * 2)
+        cells = {}
+        instance_cells = []
+        for candidate in candidates:
+            point, diameter, area, confidence, bbox = candidate
+            cell = (floor(point[0] / cell_size), floor(point[1] / cell_size))
+            nearby = set()
+            for cell_x in range(cell[0] - 1, cell[0] + 2):
+                for cell_y in range(cell[1] - 1, cell[1] + 2):
+                    nearby.update(cells.get((cell_x, cell_y), ()))
+            match = next((index for index in sorted(nearby)
+                if dist(point, merged[index][0]) <= cell_size and
+                .15 <= diameter / max(1.0, merged[index][1]) <= 5.0 and
+                (bbox[0] < merged[index][4][0] + merged[index][4][2] and
+                 bbox[0] + bbox[2] > merged[index][4][0] and
+                 bbox[1] < merged[index][4][1] + merged[index][4][3] and
+                 bbox[1] + bbox[3] > merged[index][4][1])), None)
+            if match is None:
+                index = len(merged)
+                merged.append(candidate)
+                instance_cells.append(cell)
+                cells.setdefault(cell, set()).add(index)
+                continue
+            old_point, old_diameter, old_area, old_confidence, old_bbox = merged[match]
+            total_area = old_area + area
+            center = tuple((old_point[axis] * old_area + point[axis] * area) /
+                max(1, total_area) for axis in (0, 1))
+            left, top = min(old_bbox[0], bbox[0]), min(old_bbox[1], bbox[1])
+            right, bottom = max(old_bbox[0] + old_bbox[2], bbox[0] + bbox[2]), max(
+                old_bbox[1] + old_bbox[3], bbox[1] + bbox[3])
+            merged[match] = (center, max(old_diameter, diameter,
+                dist(old_point, point) + min(old_diameter, diameter)),
+                total_area, max(old_confidence, confidence),
+                (left, top, right - left, bottom - top))
+            new_cell = (floor(center[0] / cell_size), floor(center[1] / cell_size))
+            old_cell = instance_cells[match]
+            if new_cell != old_cell:
+                cells[old_cell].discard(match)
+                cells.setdefault(new_cell, set()).add(match)
+                instance_cells[match] = new_cell
+        return merged
+
+    @staticmethod
     def _template_descriptor_compatibility(bgr, bbox, descriptor, template_similarity):
         colour, shape, size = descriptor
         x, y, width, height = bbox
@@ -520,29 +566,7 @@ class Detector:
             candidates.append((tuple(map(float, centers[index])), max(w, h), area,
                                confidence, (x, y, w, h)))
         candidates.sort(key=lambda row: -row[2])
-        merged = []
-        for point, diameter, area, confidence, bbox in candidates:
-            match = next((index for index, prior in enumerate(merged)
-                if dist(point, prior[0]) <= kernel_size * 2 and
-                .15 <= diameter / max(1.0, prior[1]) <= 5.0 and
-                (bbox[0] < prior[4][0] + prior[4][2] and
-                 bbox[0] + bbox[2] > prior[4][0] and
-                 bbox[1] < prior[4][1] + prior[4][3] and
-                 bbox[1] + bbox[3] > prior[4][1])), None)
-            if match is None:
-                merged.append((point, diameter, area, confidence, bbox))
-                continue
-            old_point, old_diameter, old_area, old_confidence, old_bbox = merged[match]
-            total_area = old_area + area
-            center = tuple((old_point[axis] * old_area + point[axis] * area) /
-                max(1, total_area) for axis in (0, 1))
-            left, top = min(old_bbox[0], bbox[0]), min(old_bbox[1], bbox[1])
-            right = max(old_bbox[0] + old_bbox[2], bbox[0] + bbox[2])
-            bottom = max(old_bbox[1] + old_bbox[3], bbox[1] + bbox[3])
-            merged[match] = (center, max(old_diameter, diameter,
-                dist(old_point, point) + min(old_diameter, diameter)),
-                total_area, max(old_confidence, confidence),
-                (left, top, right - left, bottom - top))
+        merged = self._merge_components(candidates, kernel_size)
         descriptor = tuple(descriptor)
         candidates = self._template_candidates(bgr, descriptor, merged)
         states = self._states.setdefault(descriptor, {})

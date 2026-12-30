@@ -829,8 +829,12 @@ class BehaviourController:
         action_interval = None
         action_interval_recorded = False
         if previous_action_id is not None:
-            action_interval = self.action_intervals.pop(str(previous_action_id), None)
+            action_key = str(previous_action_id)
+            action_interval = self.action_intervals.get(action_key)
             action_interval_recorded = action_interval is not None
+            if action_interval_recorded and physical in {
+                    "completed", "failed", "cancelled", "unavailable"}:
+                self.action_intervals.pop(action_key, None)
             if action_interval is None and previous_step:
                 duration = max(.03, float(previous_step.get("duration_ms", 200)) / 1000.0)
                 action_interval = (max(0.0, float(now) - duration), float(now))

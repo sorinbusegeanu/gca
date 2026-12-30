@@ -3136,6 +3136,73 @@ def test_initial_exploration_motion_localization_uses_confirmed_displacement():
     assert controller.localization_source == "action_correlated"
 
 
+def test_initial_exploration_keeps_action_interval_until_execution_completes():
+    from agents._gcav4.behaviour import BehaviourController
+
+    controller = BehaviourController()
+    controller.bootstrap_movement_bindings = {"ArrowRight": "right"}
+    controller.now = 1.0
+    assert controller.dispatched(_step("ArrowRight"), (), action_id="explore-pending")
+    calls = []
+    controller._motion_player = lambda frame, keys, action_interval=None: (
+        calls.append((tuple(keys), action_interval)) or None)
+
+    controller.observe(_frame(), 1.2, previous_step=_step("ArrowRight"),
+        previous_action_id="explore-pending", physical="pending",
+        observation_id="obs-pending", localization_eligible=True)
+
+    assert controller.action_intervals["explore-pending"] == (1.0, 1.1)
+    assert calls[-1] == ((), None)
+
+    controller.observe(_frame(), 1.4, previous_step=_step("ArrowRight"),
+        previous_action_id="explore-pending", physical="completed",
+        observation_id="obs-completed", localization_eligible=True)
+
+    assert calls[-1] == (("ArrowRight",), (1.0, 1.1))
+    assert "explore-pending" not in controller.action_intervals
+
+
+def test_detector_spatial_component_merge_matches_pairwise_reference():
+    import math
+    from agents._gcav4.perception import Detector
+
+    candidates = [
+        ((5.8, 5.0), 10.0, 20, .9, (1, 1, 10, 10)),
+        ((11.4, 5.0), 9.0, 10, .8, (6, 1, 10, 10)),
+        ((17.0, 5.0), 8.0, 5, .7, (12, 1, 10, 10)),
+        ((80.0, 80.0), 10.0, 30, .95, (75, 75, 10, 10)),
+        ((80.0, 80.0), 10.0, 25, .85, (75, 75, 10, 10)),
+        ((5.0, 40.0), 80.0, 3, .7, (0, 35, 10, 10)),
+        ((11.0, 40.0), 10.0, 2, .6, (5, 35, 10, 10)),
+    ]
+    pairwise = []
+    for candidate in candidates:
+        point, diameter, area, confidence, bbox = candidate
+        match = next((index for index, prior in enumerate(pairwise)
+            if math.dist(point, prior[0]) <= 6 and
+            .15 <= diameter / max(1.0, prior[1]) <= 5.0 and
+            bbox[0] < prior[4][0] + prior[4][2] and
+            bbox[0] + bbox[2] > prior[4][0] and
+            bbox[1] < prior[4][1] + prior[4][3] and
+            bbox[1] + bbox[3] > prior[4][1]), None)
+        if match is None:
+            pairwise.append(candidate)
+            continue
+        old_point, old_diameter, old_area, old_confidence, old_bbox = pairwise[match]
+        total_area = old_area + area
+        center = tuple((old_point[axis] * old_area + point[axis] * area) /
+            max(1, total_area) for axis in (0, 1))
+        left, top = min(old_bbox[0], bbox[0]), min(old_bbox[1], bbox[1])
+        right, bottom = max(old_bbox[0] + old_bbox[2], bbox[0] + bbox[2]), max(
+            old_bbox[1] + old_bbox[3], bbox[1] + bbox[3])
+        pairwise[match] = (center, max(old_diameter, diameter,
+            math.dist(old_point, point) + min(old_diameter, diameter)),
+            total_area, max(old_confidence, confidence),
+            (left, top, right - left, bottom - top))
+
+    assert Detector._merge_components(candidates, 3) == pairwise
+
+
 def test_initial_exploration_keeps_motion_baseline_before_first_action():
     from agents._gcav4.behaviour import BehaviourController
 
@@ -8322,7 +8389,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.32-GCA-Starter"
+    assert label == "V4.5.34-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

@@ -9526,3 +9526,25 @@ _VERSION_EXECUTION_PROFILES["V4.5.32-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.32"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.33-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.32-GCA-Starter"],
+    "starter_version": "V4.5.33",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.32-GCA-Starter"]["profile_description"] +
+        "; V4.5.33 retains dispatched action intervals until terminal execution "
+        "feedback so initial motion localization can consume confirmed displacement"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.33"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.34-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.33-GCA-Starter"],
+    "starter_version": "V4.5.34",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.33-GCA-Starter"]["profile_description"] +
+        "; V4.5.34 uses spatial candidate lookup for colour-component merges "
+        "without changing merge order or geometry checks"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.34"}
