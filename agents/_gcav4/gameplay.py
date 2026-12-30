@@ -23,6 +23,20 @@ from agents._gcav4.behaviour import combine_scores
 from agents._gcav4.start_restart import StartRestart, _classify_lifecycle, _ground_ocr_button_labels_in_visual_rectangles
 
 
+_STEP3_OPERATION_TIMINGS = (
+    "screenshot_decode_ms", "camera_motion_ms", "descriptor_detection_ms",
+    "motion_detection_ms", "component_merge_ms", "candidate_association_ms",
+    "player_localization_ms", "object_deduplication_ms", "spatial_analysis_ms",
+    "behaviour_evaluation_ms",
+)
+
+
+def _record_operation_duration(timings, field, started_at):
+    if timings is not None and started_at is not None:
+        timings[field] = timings.get(field, 0.0) + (
+            time.perf_counter() - started_at) * 1000.0
+
+
 def _execution_completion_time_s(event, fallback_s: float) -> float:
     """Use the runtime-confirmed terminal frame in the episode clock when available."""
     if isinstance(event, Mapping):
@@ -303,6 +317,11 @@ class GcaV4GameplayMixin:
 
     async def _decide_native(self, observation):
         decision_started_at = time.perf_counter()
+        timing_enabled = bool(self.debug_dump_enabled or self._trace_writer is not None)
+        self._step3_operation_timings = (
+            {field: 0.0 for field in _STEP3_OPERATION_TIMINGS} if timing_enabled else None)
+        self._step3_timing_observation_id = str(
+            getattr(observation, "observation_id", "") or "")
         image = observation.image_bytes
         try:
             if image is None and observation.screenshot_path:
@@ -316,13 +335,19 @@ class GcaV4GameplayMixin:
                 not isinstance(getattr(observation, "image_bytes", None),
                     (bytes, bytearray))):
             self._capture_debug_observation(observation, image_bytes=image)
+        decode_started_at = (time.perf_counter()
+            if self._step3_operation_timings is not None else None)
         try:
             with Image.open(io.BytesIO(image)) as current_frame:
                 current_frame.load()
                 decoded_frame = current_frame.convert("RGB")
                 self._viewport = tuple(map(int, decoded_frame.size))
         except Exception:
+            _record_operation_duration(self._step3_operation_timings,
+                "screenshot_decode_ms", decode_started_at)
             return self._decision(None, "empty_observation")
+        _record_operation_duration(self._step3_operation_timings,
+            "screenshot_decode_ms", decode_started_at)
         self._game_info["width"], self._game_info["height"] = self._viewport
         self._harvest_lifecycle_ocr()
         self._submit_lifecycle_ocr(observation, image)
@@ -399,7 +424,8 @@ class GcaV4GameplayMixin:
             terminal_outcome = self.behaviour.observe(image, float(observation.t),
                 previous_step=previous.get("step"), previous_action_id=action_id,
                 physical=physical, observation_id=source_id,
-                diagnostics=self.debug_dump_enabled, localization_eligible=False)
+                diagnostics=self.debug_dump_enabled, localization_eligible=False,
+                operation_timings_ms=self._step3_operation_timings)
             self._emit_player_localization_diagnostics(observation, source_id, action_id)
             self._lifecycle_observed_action_ids.add(action_id)
             self._pending_lifecycle_evidence.extend(copy.deepcopy(row)
@@ -433,7 +459,8 @@ class GcaV4GameplayMixin:
                 previous_step=previous.get("step"),
                 previous_action_id=previous.get("attempt_id"), physical=physical,
                 observation_id=source_id, diagnostics=self.debug_dump_enabled,
-                localization_eligible=False)
+                localization_eligible=False,
+                operation_timings_ms=self._step3_operation_timings)
             self._emit_player_localization_diagnostics(observation, source_id,
                 previous.get("attempt_id"))
             transition_evidence = [row for row in self.behaviour.evidence
@@ -512,7 +539,8 @@ class GcaV4GameplayMixin:
                 previous_step=previous.get("step") if isinstance(previous, Mapping) else None,
                 previous_action_id=previous.get("attempt_id") if isinstance(previous, Mapping) else None,
                 physical=physical, observation_id=source_id,
-                diagnostics=self.debug_dump_enabled, localization_eligible=active)
+                diagnostics=self.debug_dump_enabled, localization_eligible=active,
+                operation_timings_ms=self._step3_operation_timings)
             self._emit_decision_stage_timing("visual_behaviour_observation", stage_started_at, source_id)
             self._emit_player_localization_diagnostics(observation, source_id,
                 previous.get("attempt_id") if isinstance(previous, Mapping) else None)
@@ -574,7 +602,8 @@ class GcaV4GameplayMixin:
                 physical=physical, observation_id=source_id,
                 previous_action_id=(previous.get("attempt_id")
                     if isinstance(previous, Mapping) else None),
-                diagnostics=self.debug_dump_enabled, relocalization_pass=True)
+                diagnostics=self.debug_dump_enabled, relocalization_pass=True,
+                operation_timings_ms=self._step3_operation_timings)
             self._emit_decision_stage_timing("visual_behaviour_relocalization",
                 stage_started_at, source_id)
             self._emit_player_localization_diagnostics(observation, source_id,
@@ -1060,14 +1089,22 @@ class GcaV4GameplayMixin:
             prediction_horizon = controller.expected_action_horizon(step)
             horizon_key = round(prediction_horizon, 3)
             if horizon_key not in navigation_by_horizon:
+                spatial_started_at = (time.perf_counter()
+                    if self._step3_operation_timings is not None else None)
                 navigation_by_horizon[horizon_key] = controller.navigation_decision(
                     targets, prediction_horizon)
                 spatial_by_horizon[horizon_key] = controller.spatial_cost_map(
                     targets, prediction_horizon)
+                _record_operation_duration(self._step3_operation_timings,
+                    "spatial_analysis_ms", spatial_started_at)
             navigation = navigation_by_horizon[horizon_key]
+            evaluation_started_at = (time.perf_counter()
+                if self._step3_operation_timings is not None else None)
             proposed, score, quality, kinds = controller.evaluate(step, targets,
                 navigation=navigation, prediction_horizon=prediction_horizon,
                 spatial_field=spatial_by_horizon[horizon_key])
+            _record_operation_duration(self._step3_operation_timings,
+                "behaviour_evaluation_ms", evaluation_started_at)
             behaviour_scores[arm] = score
             # Only objects that affected this precise proposal can receive its
             # later outcome. Empty means the target association is uncertain.
@@ -1116,6 +1153,14 @@ class GcaV4GameplayMixin:
 
     def _decision(self, action, note):
         from harnesses.actions import ActionPlan
+        operation_timings = getattr(self, "_step3_operation_timings", None)
+        if isinstance(operation_timings, dict):
+            self._emit_debug_event("gcav4.step3_operation_timings", {
+                **{field: round(float(operation_timings.get(field, 0.0)), 3)
+                    for field in _STEP3_OPERATION_TIMINGS},
+                "source_observation_id": getattr(
+                    self, "_step3_timing_observation_id", None)})
+            self._step3_operation_timings = None
         canonical_actions = []
         if action:
             if (action.get("action") == "mouse_move" and not action.get("keys") and

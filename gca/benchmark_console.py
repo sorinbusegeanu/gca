@@ -18,6 +18,102 @@ _V4_CONSOLE_METRIC_ROWS = (
     ("movement_away_outcomes", "Movement-away outcomes", "count"),
 )
 
+_STEP3_OPERATION_ROWS = (
+    ("P01", "Screenshot decoding", "screenshot_decode_ms"),
+    ("P02", "Camera motion estimation", "camera_motion_ms"),
+    ("P03", "Descriptor-based detection", "descriptor_detection_ms"),
+    ("P04", "Motion-based detection", "motion_detection_ms"),
+    ("P05", "Component merging", "component_merge_ms"),
+    ("P06", "Candidate association", "candidate_association_ms"),
+    ("P07", "Player localization", "player_localization_ms"),
+    ("P08", "Object deduplication", "object_deduplication_ms"),
+    ("P09", "Spatial analysis", "spatial_analysis_ms"),
+    ("P10", "Behaviour evaluation", "behaviour_evaluation_ms"),
+)
+
+
+def _percentile(values: list[float], fraction: float) -> float:
+    ordered = sorted(values)
+    position = (len(ordered) - 1) * fraction
+    lower = math.floor(position)
+    upper = math.ceil(position)
+    if lower == upper:
+        return ordered[lower]
+    weight = position - lower
+    return ordered[lower] * (1.0 - weight) + ordered[upper] * weight
+
+
+def write_step3_operation_timing_report(
+        output: Path, *, game_ids: list[str] | tuple[str, ...] | None = None,
+        game_titles: Mapping[str, str] | None = None) -> Path | None:
+    """Write per-game Step 3 operation averages and p50/p95 from V4 debug events."""
+    output = Path(output)
+    event_root = output / "gcav4_debug"
+    operation_values: dict[str, dict[str, list[float]]] = {}
+    for event_path in sorted(event_root.rglob("events.jsonl")) if event_root.is_dir() else ():
+        try:
+            with event_path.open(encoding="utf-8") as handle:
+                for line in handle:
+                    if not line.strip():
+                        continue
+                    try:
+                        event = json.loads(line)
+                    except (json.JSONDecodeError, TypeError):
+                        continue
+                    if (not isinstance(event, Mapping) or
+                            event.get("event_type") != "gcav4.step3_operation_timings"):
+                        continue
+                    payload = event.get("payload")
+                    if not isinstance(payload, Mapping):
+                        continue
+                    episode_id = str(event.get("episode_id") or "")
+                    game_id = episode_id.rsplit(":", 1)[-1] if episode_id else ""
+                    if not game_id:
+                        continue
+                    values = operation_values.setdefault(game_id, {})
+                    for _step_id, _label, field in _STEP3_OPERATION_ROWS:
+                        value = payload.get(field)
+                        if (isinstance(value, (int, float)) and
+                                not isinstance(value, bool) and math.isfinite(float(value))):
+                            values.setdefault(field, []).append(float(value))
+        except (OSError, UnicodeError):
+            continue
+
+    if not operation_values:
+        return None
+    ordered_game_ids = list(game_ids or ())
+    ordered_game_ids.extend(game_id for game_id in sorted(operation_values)
+        if game_id not in ordered_game_ids)
+    ordered_game_ids = [game_id for game_id in ordered_game_ids
+        if game_id in operation_values]
+
+    lines = [
+        "# Step 3 Operation Timings",
+        "",
+        "Durations are in milliseconds. Repeated episodes of the same game are pooled.",
+        "",
+    ]
+    for game_id in ordered_game_ids:
+        lines.extend([
+            f"## {(game_titles or {}).get(game_id, game_id)}",
+            "",
+            "| Step | Operation | P50 (ms) | P95 (ms) | Average (ms) |",
+            "|---|---|---:|---:|---:|",
+        ])
+        game_values = operation_values[game_id]
+        for step_id, label, field in _STEP3_OPERATION_ROWS:
+            samples = game_values.get(field)
+            if not samples:
+                continue
+            lines.append(
+                f"| {step_id} | {label} | {_percentile(samples, .50):.3f} | "
+                f"{_percentile(samples, .95):.3f} | "
+                f"{sum(samples) / len(samples):.3f} |")
+        lines.append("")
+    report_path = output / "step3-operation-timings.md"
+    report_path.write_text("\n".join(lines), encoding="utf-8")
+    return report_path
+
 
 def v4_trace_metrics(trace_path: Path) -> dict[str, float | int | None] | None:
     """Aggregate V4 console evidence from persisted, implementation-neutral trace events."""
@@ -145,4 +241,7 @@ def print_v4_console_summary(runs: list[Mapping[str, Any]], game_ids: list[str])
     print(format_v4_console_table(runs, game_ids), flush=True)
 
 
-__all__ = ["format_v4_console_table", "print_v4_console_summary", "v4_trace_metrics"]
+__all__ = [
+    "format_v4_console_table", "print_v4_console_summary",
+    "v4_trace_metrics", "write_step3_operation_timing_report",
+]

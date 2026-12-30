@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from agents._gcav4.perception import Detector
-from agents._gcav4.behaviour import combine_scores
+from agents._gcav4.behaviour import BehaviourController, combine_scores
 
 
 def test_detector_preserves_multiple_same_colour_tracks():
@@ -15,6 +15,224 @@ def test_detector_preserves_multiple_same_colour_tracks():
     second = detector.detect(frame, ("green", None, None))
     assert len(first) == 2
     assert {item.id for item in first} == {item.id for item in second}
+
+
+def test_detector_reuses_colour_components_without_changing_descriptor_results(monkeypatch):
+    frame = np.zeros((160, 220, 3), np.uint8)
+    cv2.circle(frame, (55, 70), 12, (0, 133, 255), -1)
+    cv2.rectangle(frame, (130, 60), (176, 78), (0, 133, 255), -1)
+    descriptors = (("orange", "round", "small"),
+        ("orange", "rectangular", "small"))
+    reference = Detector()
+    expected = [reference.detect(frame, descriptor, now=1.0)
+        for descriptor in descriptors]
+
+    shared = Detector()
+    original = Detector._connected_colour_components
+    calls = []
+
+    def counted(hsv, colour):
+        calls.append(colour)
+        return original(hsv, colour)
+
+    monkeypatch.setattr(Detector, "_connected_colour_components", staticmethod(counted))
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    cache = {}
+    actual = [shared.detect(frame, descriptor, hsv=hsv, now=1.0,
+        component_cache=cache) for descriptor in descriptors]
+
+    assert calls == ["orange"]
+    for expected_rows, actual_rows in zip(expected, actual):
+        assert [(obj.id, obj.point, obj.bbox, obj.confidence)
+            for obj in actual_rows] == [(obj.id, obj.point, obj.bbox, obj.confidence)
+                for obj in expected_rows]
+
+
+def test_detector_reuses_component_geometry_and_appearance_features(monkeypatch):
+    frame = np.zeros((160, 220, 3), np.uint8)
+    cv2.circle(frame, (90, 80), 12, (0, 133, 255), -1)
+    descriptors = (("orange", None, "small"), ("orange", None, "medium"))
+    reference = Detector()
+    expected = [reference.detect(frame, descriptor, now=1.0)
+        for descriptor in descriptors]
+    shared = Detector()
+    original_geometry = Detector._component_shape_features
+    original_appearance = Detector._appearance_features
+    geometry_calls = []
+    appearance_calls = []
+
+    def count_geometry(labels, index, stats_row):
+        geometry_calls.append(index)
+        return original_geometry(labels, index, stats_row)
+
+    def count_appearance(bgr, bbox):
+        appearance_calls.append(tuple(bbox))
+        return original_appearance(bgr, bbox)
+
+    monkeypatch.setattr(Detector, "_component_shape_features",
+        staticmethod(count_geometry))
+    monkeypatch.setattr(Detector, "_appearance_features",
+        staticmethod(count_appearance))
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    component_cache, appearance_cache = {}, {}
+    actual = [shared.detect(frame, descriptor, hsv=hsv, now=1.0,
+        component_cache=component_cache, appearance_cache=appearance_cache)
+        for descriptor in descriptors]
+
+    assert len(geometry_calls) == 1
+    assert len(appearance_calls) == 1
+    for expected_rows, actual_rows in zip(expected, actual):
+        assert [(obj.id, obj.point, obj.bbox, obj.confidence,
+            obj.appearance_signature) for obj in actual_rows] == [
+                (obj.id, obj.point, obj.bbox, obj.confidence,
+                    obj.appearance_signature) for obj in expected_rows]
+
+
+def test_visible_target_index_tracks_replaced_and_relocalized_groups():
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    descriptor = ("orange", None, "small")
+    first = Object(1, (20.0, 30.0), 10.0, .9, None)
+    second = Object(2, (40.0, 50.0), 10.0, .9, None)
+    controller.visible = [("collect", descriptor, [first], .7)]
+    assert controller._visible_objects_by_identity[("collect", descriptor, 1)] is first
+
+    # Same-frame relocalization replaces the current visible observations.
+    controller.visible = [("collect", descriptor, [second], .8)]
+    assert ("collect", descriptor, 1) not in controller._visible_objects_by_identity
+    assert controller._visible_objects_by_identity[("collect", descriptor, 2)] is second
+
+
+def test_observation_spatial_cache_reuses_prediction_distance_and_direction(monkeypatch):
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.viewport = (300, 200)
+    target = Object(7, (180.0, 90.0), 18.0, .9, None,
+        bbox=(170, 80, 20, 20))
+    calls = {"predict": 0, "measurements": 0, "vector": 0}
+    original_predict = controller._predict_target
+    original_measurements = controller._geometry_measurements
+    original_vector = controller._geometry_vector
+
+    def predict(*args):
+        calls["predict"] += 1
+        return original_predict(*args)
+
+    def measurements(*args):
+        calls["measurements"] += 1
+        return original_measurements(*args)
+
+    def vector(*args):
+        calls["vector"] += 1
+        return original_vector(*args)
+
+    monkeypatch.setattr(controller, "_predict_target", predict)
+    monkeypatch.setattr(controller, "_geometry_measurements", measurements)
+    monkeypatch.setattr(controller, "_geometry_vector", vector)
+    predicted = controller._predict_target_for_observation(target, .2)
+    assert controller._predict_target_for_observation(target, .2) is predicted
+    controller._geometry_distance_for_observation((100, 90), predicted, 6)
+    controller._geometry_distance_for_observation((100, 90), predicted, 4)
+    controller._geometry_vector_for_observation((100, 90), predicted)
+
+    assert calls == {"predict": 1, "measurements": 3, "vector": 1}
+    # The pair's raw geometry is computed once and reused across actor radii.
+
+
+def test_motion_pipeline_reuses_same_observation_colour_components(monkeypatch):
+    frame = np.zeros((180, 280, 3), np.uint8)
+    cv2.circle(frame, (140, 90), 9, (0, 255, 0), -1)
+    controller = BehaviourController()
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    caches = {"component_cache": {}, "template_mask_cache": {},
+        "template_gray_cache": {}, "appearance_cache": {}}
+    calls = []
+    original = Detector._connected_colour_components
+
+    def counted(frame_hsv, colour):
+        calls.append(colour)
+        return original(frame_hsv, colour)
+
+    monkeypatch.setattr(Detector, "_connected_colour_components", staticmethod(counted))
+    controller.detector.detect(frame, ("green", None, None), hsv=hsv, now=1.0,
+        **caches)
+    controller.now = 1.0
+    controller._motion_player_for_observation(frame, (), None, hsv=hsv, **caches)
+
+    assert calls.count("green") == 1
+    assert len(calls) == len(set(calls))
+
+
+def test_motion_pipeline_shared_detection_matches_independent_sequential_tracking():
+    reference = BehaviourController()
+    optimized = BehaviourController()
+    observations = (
+        (1.0, (110, 90), ()),
+        (1.1, (120, 90), ("ArrowRight",)),
+        (1.2, (120, 100), ("ArrowDown",)),
+    )
+    for now, point, keys in observations:
+        frame = np.zeros((180, 280, 3), np.uint8)
+        cv2.circle(frame, point, 9, (0, 255, 0), -1)
+        reference.now = optimized.now = now
+        reference_hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        optimized_hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+        reference_caches = {"component_cache": {}, "template_mask_cache": {},
+            "template_gray_cache": {}, "appearance_cache": {}}
+        optimized_caches = {"component_cache": {}, "template_mask_cache": {},
+            "template_gray_cache": {}, "appearance_cache": {}}
+        reference.detector.detect(frame, ("green", None, None), hsv=reference_hsv,
+            now=now, **reference_caches)
+        optimized.detector.detect(frame, ("green", None, None), hsv=optimized_hsv,
+            now=now, **optimized_caches)
+        interval = (now - .1, now) if keys else None
+        expected = reference._motion_player(frame, keys, interval)
+        actual = optimized._motion_player_for_observation(frame, keys, interval,
+            hsv=optimized_hsv, **optimized_caches)
+
+        def signature(item):
+            return None if item is None else (item.id, item.point, item.confidence,
+                item.displacement, item.bbox, item.detector_provenance)
+
+        assert signature(actual) == signature(expected)
+        assert optimized.motion_id == reference.motion_id
+        assert optimized.motion_votes == reference.motion_votes
+        assert {key: tuple(obj.id for obj in rows)
+            for key, rows in optimized.motion_detector.tracks.items()} == {
+                key: tuple(obj.id for obj in rows)
+                for key, rows in reference.motion_detector.tracks.items()}
+
+
+def test_motion_detector_skips_unused_appearance_features_without_changing_tracks(monkeypatch):
+    baseline, optimized = Detector(), Detector()
+    baseline_calls, optimized_calls = [], []
+    original_appearance = Detector._appearance_features
+
+    def counted(calls):
+        def record(bgr, bbox):
+            calls.append(tuple(bbox))
+            return original_appearance(bgr, bbox)
+        return record
+
+    monkeypatch.setattr(baseline, "_appearance_features", counted(baseline_calls))
+    monkeypatch.setattr(optimized, "_appearance_features", counted(optimized_calls))
+    for now, x in ((1.0, 75), (1.1, 83), (1.2, 91)):
+        frame = np.zeros((160, 220, 3), np.uint8)
+        cv2.circle(frame, (x, 80), 8, (0, 255, 0), -1)
+        expected = baseline.detect(frame, ("green", None, None), now=now)
+        actual = optimized.detect(frame, ("green", None, None), now=now,
+            include_appearance_signature=False)
+        assert [(obj.id, obj.point, obj.confidence, obj.displacement)
+            for obj in actual] == [(obj.id, obj.point, obj.confidence, obj.displacement)
+                for obj in expected]
+        assert all(obj.appearance_signature is None for obj in actual)
+
+    assert baseline_calls
+    assert optimized_calls == []
+    assert baseline._states[("green", None, None)]
+    assert optimized._states[("green", None, None)]
 
 
 def test_detector_uses_motion_prediction_to_keep_consistent_object_identities():
@@ -662,6 +880,34 @@ def test_global_assignment_prioritizes_cardinality_before_pair_cost():
     assert len(assignment) == 2
     assert set(assignment) == {0, 1}
     assert len(set(assignment.values())) == 2
+
+
+def test_component_assignment_preserves_global_cardinality_and_cost():
+    costs = np.array([
+        [1.0, 1.2, 0.0, 0.0, 0.0, 0.0],
+        [1.1, 0.0, 0.0, 0.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 2.0, 2.3, 0.0],
+        [0.0, 0.0, 0.0, 2.1, 0.0, 0.0],
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ])
+    eligible = np.array([
+        [1, 1, 0, 0, 0, 0],
+        [1, 0, 0, 0, 0, 0],
+        [0, 0, 0, 1, 1, 0],
+        [0, 0, 0, 1, 0, 0],
+        [0, 0, 0, 0, 0, 0],
+    ], dtype=bool)
+    edges = [[(track, float(costs[candidate, track]))
+        for track in np.flatnonzero(eligible[candidate])]
+        for candidate in range(costs.shape[0])]
+
+    expected = Detector._global_assignment(costs, eligible)
+    actual = Detector._component_assignment(edges, costs.shape[1])
+
+    assert len(actual) == len(expected) == 4
+    assert sum(costs[row, column] for row, column in actual.items()) == pytest.approx(
+        sum(costs[row, column] for row, column in expected.items()))
+    assert all(eligible[row, column] for row, column in actual.items())
 
 
 def test_resource_confirmation_uses_strategic_target_indicator_association():
@@ -8389,7 +8635,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.34-GCA-Starter"
+    assert label == "V4.5.41-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

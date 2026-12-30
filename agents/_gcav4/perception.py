@@ -3,11 +3,12 @@ from dataclasses import dataclass, replace
 from collections import deque
 from itertools import count
 from math import dist, exp, floor, hypot, pi, sqrt
-from time import monotonic
+from time import monotonic, perf_counter
 
 import cv2
 import numpy as np
 from scipy.optimize import linear_sum_assignment
+from scipy.spatial import cKDTree
 
 HUES = {
     "red": ((0, 9), (171, 179)), "orange": ((10, 23),),
@@ -354,7 +355,8 @@ class Detector:
         return merged
 
     @staticmethod
-    def _template_descriptor_compatibility(bgr, bbox, descriptor, template_similarity):
+    def _template_descriptor_compatibility(bgr, bbox, descriptor, template_similarity,
+            *, hsv=None, colour_mask=None):
         colour, shape, size = descriptor
         x, y, width, height = bbox
         image_height, image_width = bgr.shape[:2]
@@ -362,8 +364,9 @@ class Detector:
         x2, y2 = min(image_width, x + width), min(image_height, y + height)
         if x2 <= x1 or y2 <= y1:
             return None
-        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-        colour_mask = Detector._colour_mask(hsv, colour)
+        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV) if hsv is None else hsv
+        colour_mask = (Detector._colour_mask(hsv, colour)
+            if colour_mask is None else colour_mask)
         crop = colour_mask[y1:y2, x1:x2]
         colour_fit = float(np.count_nonzero(crop)) / max(1, crop.size)
         if colour_fit < .025 and template_similarity < .94:
@@ -409,11 +412,27 @@ class Detector:
                 deque(maxlen=MAX_APPEARANCE_EXAMPLES)).append(sample)
         return True
 
-    def _template_candidates(self, bgr, descriptor, candidates):
+    def _template_candidates(self, bgr, descriptor, candidates, *, hsv=None,
+                             colour_mask_cache=None, gray_cache=None):
         examples = self.appearance_templates.get(tuple(descriptor), ())
         if not examples:
             return candidates
-        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        if gray_cache is None:
+            gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        else:
+            gray_key = id(bgr)
+            gray = gray_cache.get(gray_key)
+            if gray is None:
+                gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+                gray_cache[gray_key] = gray
+        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV) if hsv is None else hsv
+        if colour_mask_cache is None:
+            colour_mask_cache = {}
+        mask_key = (id(hsv), descriptor[0])
+        colour_mask = colour_mask_cache.get(mask_key)
+        if colour_mask is None:
+            colour_mask = self._colour_mask(hsv, descriptor[0])
+            colour_mask_cache[mask_key] = colour_mask
         additions = []
         for example in examples:
             if (not example.get("template_valid", False) or
@@ -435,7 +454,8 @@ class Detector:
                 y = location[1] + int(example["offset"][1])
                 bbox = (x, y, box_width, box_height)
                 compatibility = self._template_descriptor_compatibility(
-                    bgr, bbox, descriptor, float(maximum))
+                    bgr, bbox, descriptor, float(maximum), hsv=hsv,
+                    colour_mask=colour_mask)
                 center = (x + box_width / 2.0, y + box_height / 2.0)
                 overlaps = any(abs(center[0] - row[0][0]) <= max(box_width, row[4][2]) * .65
                     and abs(center[1] - row[0][1]) <= max(box_height, row[4][3]) * .65
@@ -458,7 +478,7 @@ class Detector:
         return int(identifier) in self._states.get(tuple(descriptor), {})
 
     @staticmethod
-    def _global_assignment(pair_costs, eligible):
+    def _global_assignment(pair_costs, eligible, *, row_tiebreak=None):
         """Assign candidates by maximum eligible cardinality, then minimum cost."""
         pair_costs = np.asarray(pair_costs, dtype=float)
         eligible = np.asarray(eligible, dtype=bool)
@@ -472,42 +492,75 @@ class Detector:
         forbidden_cost = unmatched_cost * (rows + columns + 2)
         matrix = np.full((rows, columns + rows), forbidden_cost, dtype=float)
         matrix[:, :columns] = np.where(eligible, pair_costs, forbidden_cost)
+        row_tiebreak = (tuple(range(rows)) if row_tiebreak is None else
+            tuple(row_tiebreak))
+        if len(row_tiebreak) != rows:
+            raise ValueError("row tie-break values must match assignment rows")
         for index in range(rows):
-            matrix[index, columns + index] = unmatched_cost + index * 1e-9
+            matrix[index, columns + index] = unmatched_cost + row_tiebreak[index] * 1e-9
         assigned_rows, assigned_columns = linear_sum_assignment(matrix)
         return {int(row): int(column) for row, column in zip(assigned_rows, assigned_columns)
                 if column < columns and eligible[row, column]}
 
-    def detect(self, bgr, descriptor, *, hsv=None, now=None):
-        if (not isinstance(descriptor, (tuple, list)) or len(descriptor) != 3 or
-                descriptor[0] not in COLOURS or
-                descriptor[1] is not None and descriptor[1] not in SHAPES or
-                descriptor[2] is not None and descriptor[2] not in SIZES):
-            raise ValueError("invalid visual object descriptor")
-        colour, shape, size = descriptor
-        if now is None:
-            now = (self._last_timestamp + 1 / 30 if self._last_timestamp is not None
-                   else monotonic())
-        now = float(now)
-        self._last_timestamp = now
-        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV) if hsv is None else hsv
+    @classmethod
+    def _component_assignment(cls, candidate_edges, track_count):
+        """Solve each independent component of the eligible candidate/track graph."""
+        candidate_count = len(candidate_edges)
+        track_edges = [[] for _ in range(track_count)]
+        for candidate_index, edges in enumerate(candidate_edges):
+            for track_index, _cost in edges:
+                track_edges[track_index].append(candidate_index)
+
+        assignments = {}
+        visited_candidates = set()
+        for seed in range(candidate_count):
+            if seed in visited_candidates or not candidate_edges[seed]:
+                continue
+            component_candidates = set()
+            component_tracks = set()
+            pending_candidates = [seed]
+            while pending_candidates:
+                candidate_index = pending_candidates.pop()
+                if candidate_index in component_candidates:
+                    continue
+                component_candidates.add(candidate_index)
+                visited_candidates.add(candidate_index)
+                for track_index, _cost in candidate_edges[candidate_index]:
+                    if track_index in component_tracks:
+                        continue
+                    component_tracks.add(track_index)
+                    pending_candidates.extend(track_edges[track_index])
+
+            rows = sorted(component_candidates)
+            columns = sorted(component_tracks)
+            column_indexes = {track_index: index
+                for index, track_index in enumerate(columns)}
+            costs = np.zeros((len(rows), len(columns)), dtype=float)
+            eligible = np.zeros(costs.shape, dtype=bool)
+            for local_row, candidate_index in enumerate(rows):
+                for track_index, cost in candidate_edges[candidate_index]:
+                    local_column = column_indexes[track_index]
+                    costs[local_row, local_column] = cost
+                    eligible[local_row, local_column] = True
+            for local_row, local_column in cls._global_assignment(
+                    costs, eligible, row_tiebreak=rows).items():
+                assignments[rows[local_row]] = columns[local_column]
+        return assignments
+
+    @staticmethod
+    def _connected_colour_components(hsv, colour):
+        """Return the colour mask components shared by shape/size descriptors."""
         height, width = hsv.shape[:2]
         if colour == "red":
             mask = np.zeros((height, width), np.uint8)
             for low, high in HUES["red"]:
                 mask |= cv2.inRange(hsv, (low, 150, 100), (high, 255, 255))
         elif colour == "pink":
-            # Blarglike's pale magenta sprites sit near hue 174 and can wrap
-            # through hue zero after JPEG conversion. Saturation separates them
-            # from saturated red targets.
+            # Pale magenta sprites can wrap through hue zero after JPEG conversion.
             mask = cv2.inRange(hsv, (152, 55, 80), (179, 149, 255))
             mask |= cv2.inRange(hsv, (0, 55, 80), (5, 149, 255))
         elif colour in {"orange", "yellow"}:
-            hue_ranges = HUES[colour]
-            if colour == "orange":
-                hue_ranges = ((8, 23),)
-            else:
-                hue_ranges = ((24, 42),)
+            hue_ranges = ((8, 23),) if colour == "orange" else ((24, 42),)
             mask = np.zeros((height, width), np.uint8)
             saturation_min = 65 if colour == "orange" else 55
             for low, high in hue_ranges:
@@ -525,35 +578,84 @@ class Detector:
             for low, high in HUES[colour]:
                 v_min, v_max = (32, 155) if colour == "brown" else (55, 255)
                 mask |= cv2.inRange(hsv, (low, 75, v_min), (high, 255, v_max))
-            if colour == "pink":
-                for low, high in HUES["red"]:
-                    mask |= cv2.inRange(hsv, (low, 55, 150), (high, 180, 255))
         else:
-            saturation = 255 if colour == "black" else 72
-            v_min, v_max = {"black": (0, 47), "gray": (48, 178),
-                            "white": (179, 255)}[colour]
-            mask = cv2.inRange(hsv, (0, 0, v_min), (179, saturation, v_max))
-        # Pixel-art sprites are often outlines and small disjoint colour blocks.
-        # Close only tiny gaps so one sprite yields one colour component.
+            v_min, v_max = (0, 47) if colour == "black" else (48, 178)
+            mask = cv2.inRange(hsv, (0, 0, v_min), (179, 255, v_max))
+
         kernel_size = min(7, max(3, round(min(width, height) / 150) | 1))
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE,
-            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size)))
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE,
+            (kernel_size, kernel_size))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
         count_labels, labels, stats, centers = cv2.connectedComponentsWithStats(mask)
+        return kernel_size, count_labels, labels, stats, centers, mask, {}
+
+    @staticmethod
+    def _component_shape_features(labels, index, stats_row):
+        x, y, width, height, area = map(int, stats_row)
+        component = (labels[y:y + height, x:x + width] == index).astype(np.uint8)
+        contours, _ = cv2.findContours(component, cv2.RETR_EXTERNAL,
+                                        cv2.CHAIN_APPROX_SIMPLE)
+        contour = contours[0]
+        perimeter = cv2.arcLength(contour, True)
+        circularity = min(1.0, 4 * pi * cv2.contourArea(contour) /
+            max(1.0, perimeter ** 2))
+        corners = len(cv2.approxPolyDP(contour, .04 * perimeter, True))
+        fill = min(1.0, float(area) / max(1, width * height))
+        return circularity, corners, fill
+
+    def _appearance_data(self, bgr, bbox, cache):
+        """Reuse appearance features and signature for equal boxes in one frame."""
+        if cache is None:
+            cache = {}
+        key = (id(bgr), tuple(int(value) for value in bbox))
+        result = cache.get(key)
+        if result is None:
+            sample = self._appearance_features(bgr, bbox)
+            signature = (None if sample is None else tuple(float(value) for value in
+                np.concatenate((sample["histogram"].reshape(-1),
+                    cv2.resize(sample["template"], (8, 8)).reshape(-1) / 255.0))))
+            result = (sample, signature)
+            cache[key] = result
+        return result
+
+    def detect(self, bgr, descriptor, *, hsv=None, now=None,
+               operation_timings_ms=None, component_cache=None,
+               template_mask_cache=None, appearance_cache=None,
+               template_gray_cache=None, include_appearance_signature=True):
+        if (not isinstance(descriptor, (tuple, list)) or len(descriptor) != 3 or
+                descriptor[0] not in COLOURS or
+                descriptor[1] is not None and descriptor[1] not in SHAPES or
+                descriptor[2] is not None and descriptor[2] not in SIZES):
+            raise ValueError("invalid visual object descriptor")
+        colour, shape, size = descriptor
+        if now is None:
+            now = (self._last_timestamp + 1 / 30 if self._last_timestamp is not None
+                   else monotonic())
+        now = float(now)
+        self._last_timestamp = now
+        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV) if hsv is None else hsv
+        height, width = hsv.shape[:2]
+        cache_key = (id(hsv), colour, tuple(hsv.shape), hsv.dtype.str)
+        components = (component_cache.get(cache_key)
+            if component_cache is not None else None)
+        if components is None:
+            components = self._connected_colour_components(hsv, colour)
+            if component_cache is not None:
+                component_cache[cache_key] = components
+        (kernel_size, count_labels, labels, stats, centers, _mask,
+            component_geometry) = components
         minimum = max(7, int(width * height * .000008))
         candidates = []
         for index in range(1, count_labels):
             x, y, w, h, area = map(int, stats[index])
             if area < minimum or area / (width * height) > .24:
                 continue
-            component = (labels[y:y+h, x:x+w] == index).astype(np.uint8)
-            contours, _ = cv2.findContours(component, cv2.RETR_EXTERNAL,
-                                            cv2.CHAIN_APPROX_SIMPLE)
-            contour = contours[0]
-            perimeter = cv2.arcLength(contour, True)
-            circularity = min(1.0, 4 * pi * cv2.contourArea(contour) /
-                max(1.0, perimeter ** 2))
-            corners = len(cv2.approxPolyDP(contour, .04 * perimeter, True))
-            fill = min(1.0, float(area) / max(1, w * h))
+            geometry = component_geometry.get(index)
+            if geometry is None:
+                geometry = self._component_shape_features(labels, index,
+                    stats[index])
+                component_geometry[index] = geometry
+            circularity, corners, fill = geometry
             shape_fit = self._shape_fit(shape, w, h, fill, circularity, corners)
             if not self._shape_compatible(shape, shape_fit, w, h, circularity, corners):
                 continue
@@ -566,9 +668,19 @@ class Detector:
             candidates.append((tuple(map(float, centers[index])), max(w, h), area,
                                confidence, (x, y, w, h)))
         candidates.sort(key=lambda row: -row[2])
+        component_merge_started_at = (perf_counter()
+            if operation_timings_ms is not None else None)
         merged = self._merge_components(candidates, kernel_size)
+        if component_merge_started_at is not None:
+            operation_timings_ms["component_merge_ms"] = (
+                operation_timings_ms.get("component_merge_ms", 0.0) +
+                (perf_counter() - component_merge_started_at) * 1000.0)
         descriptor = tuple(descriptor)
-        candidates = self._template_candidates(bgr, descriptor, merged)
+        candidates = self._template_candidates(bgr, descriptor, merged,
+            hsv=hsv, colour_mask_cache=template_mask_cache,
+            gray_cache=template_gray_cache)
+        association_started_at = (perf_counter()
+            if operation_timings_ms is not None else None)
         states = self._states.setdefault(descriptor, {})
         for identifier, state in tuple(states.items()):
             if now - state.last_observed_at > self.max_dormant_seconds:
@@ -578,37 +690,69 @@ class Detector:
                 state.predict(now)
         previous = tuple(states.values())
         limit = .09 * max(width, height)
-        pair_costs = np.zeros((len(candidates), len(previous)), dtype=float)
-        eligible = np.zeros(pair_costs.shape, dtype=bool)
-        appearance_features = [self._appearance_features(bgr, row[4]) for row in candidates]
-        appearance_scores = [self._appearance_similarity(sample,
-            self.appearance_templates.get(descriptor, ()))
-            for sample in appearance_features]
-        for index, (point, diameter, _area, _confidence, _bbox) in enumerate(candidates):
-            for track_index, state in enumerate(previous):
-                predicted = tuple(float(value) for value in state.state[:2, 0])
-                distance = dist(point, predicted)
-                size_ratio = diameter / max(1.0, state.size)
-                local_limit = max(14.0, min(limit,
-                    1.5 * (diameter + state.size) + 12.0))
-                prediction_slack = min(16.0, state.missed * 4.0 +
-                    .15 * hypot(*state.state[2:, 0]))
-                if distance > local_limit + prediction_slack or not .30 <= size_ratio <= 3.0:
-                    continue
-                size_error = abs(np.log(max(1e-6, size_ratio)))
-                appearance = self._appearance_similarity(appearance_features[index],
-                    self.track_appearance_templates.get((descriptor, state.identifier),
-                        self.appearance_templates.get(descriptor, ())))
-                # The predicted-position residual already incorporates the
-                # Kalman velocity estimate. Appearance augments size and distance
-                # without replacing geometric gating.
-                appearance_penalty = (1.0 - appearance) * 30.0 if appearance is not None else 0.0
-                pair_costs[index, track_index] = (distance + 100.0 * size_error +
-                    appearance_penalty + state.identifier * 1e-9 + index * 1e-10)
-                eligible[index, track_index] = True
+        candidate_edges = [[] for _ in candidates]
+        if appearance_cache is None:
+            appearance_cache = {}
+        appearance_data = [None] * len(candidates)
+        appearance_ready = [False] * len(candidates)
+
+        def appearance_for(index):
+            if not appearance_ready[index]:
+                appearance_data[index] = self._appearance_data(
+                    bgr, candidates[index][4], appearance_cache)
+                appearance_ready[index] = True
+            return appearance_data[index]
+
+        descriptor_examples = self.appearance_templates.get(descriptor, ())
+        appearance_scores = [self._appearance_similarity(
+            appearance_for(index)[0], descriptor_examples)
+            for index in range(len(candidates))] if descriptor_examples else [
+                None] * len(candidates)
+        if candidates and previous:
+            predicted_points = [tuple(float(value) for value in state.state[:2, 0])
+                for state in previous]
+            spatial_index = cKDTree(predicted_points)
+            maximum_track_size = max(state.size for state in previous)
+            maximum_prediction_slack = max(min(16.0, state.missed * 4.0 +
+                .15 * hypot(*state.state[2:, 0])) for state in previous)
+            for index, (point, diameter, _area, _confidence, _bbox) in enumerate(candidates):
+                # This upper bound covers every track-specific radius from the
+                # original gate; exact state-specific eligibility is checked below.
+                query_radius = max(14.0, min(limit,
+                    1.5 * (diameter + maximum_track_size) + 12.0)) + maximum_prediction_slack
+                nearby_tracks = spatial_index.query_ball_point(point, query_radius)
+                for track_index in nearby_tracks:
+                    state = previous[track_index]
+                    predicted = predicted_points[track_index]
+                    distance = dist(point, predicted)
+                    size_ratio = diameter / max(1.0, state.size)
+                    local_limit = max(14.0, min(limit,
+                        1.5 * (diameter + state.size) + 12.0))
+                    prediction_slack = min(16.0, state.missed * 4.0 +
+                        .15 * hypot(*state.state[2:, 0]))
+                    if distance > local_limit + prediction_slack or not .30 <= size_ratio <= 3.0:
+                        continue
+                    size_error = abs(np.log(max(1e-6, size_ratio)))
+                    track_examples = self.track_appearance_templates.get(
+                        (descriptor, state.identifier), descriptor_examples)
+                    appearance = self._appearance_similarity(
+                        appearance_for(index)[0] if track_examples else None,
+                        track_examples)
+                    # The predicted-position residual already incorporates the
+                    # Kalman velocity estimate. Appearance augments size and distance
+                    # without replacing geometric gating.
+                    appearance_penalty = ((1.0 - appearance) * 30.0
+                        if appearance is not None else 0.0)
+                    cost = (distance + 100.0 * size_error + appearance_penalty +
+                        state.identifier * 1e-9 + index * 1e-10)
+                    candidate_edges[index].append((track_index, cost))
+        if include_appearance_signature:
+            for index in range(len(candidates)):
+                appearance_for(index)
         associated = {}
         matched = set()
-        for index, track_index in self._global_assignment(pair_costs, eligible).items():
+        for index, track_index in self._component_assignment(
+                candidate_edges, len(previous)).items():
             state = previous[track_index]
             associated[index] = state
             matched.add(state.identifier)
@@ -638,10 +782,8 @@ class Detector:
                 state.update(point, diameter,
                     min(.99, confidence + (.04 if area >= 12 else 0.0)), now, bbox)
                 displacement_end_at = now
-            sample = appearance_features[index]
-            signature = None if sample is None else tuple(float(value) for value in
-                np.concatenate((sample["histogram"].reshape(-1),
-                    cv2.resize(sample["template"], (8, 8)).reshape(-1) / 255.0)))
+            signature = (appearance_data[index][1]
+                if include_appearance_signature else None)
             current.append(replace(state.as_object(delta, measured_point=point,
                 appearance_similarity=similarity,
                 displacement_start_at=displacement_start_at,
@@ -660,4 +802,8 @@ class Detector:
                 states.pop(identifier, None)
         self.tracks[descriptor] = current
         self.dormant[descriptor] = dormant
+        if association_started_at is not None:
+            operation_timings_ms["candidate_association_ms"] = (
+                operation_timings_ms.get("candidate_association_ms", 0.0) +
+                (perf_counter() - association_started_at) * 1000.0)
         return current

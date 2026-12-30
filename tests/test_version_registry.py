@@ -37,11 +37,11 @@ def test_registered_version_resolution_preserves_explicit_version():
 
 
 
-def test_gcastarter_v458_is_the_active_default_benchmark_profile():
+def test_gcastarter_latest_profile_is_the_active_default_benchmark_profile():
     from gca.gga_benchmark import (_version_execution_profile,
         latest_registered_version, resolve_registered_version)
 
-    assert latest_registered_version("gcastarter") == "V4.5.34-GCA-Starter"
+    assert latest_registered_version("gcastarter") == "V4.5.41-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.3") == "V4.0.3-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.4") == "V4.0.4-GCA-Starter"

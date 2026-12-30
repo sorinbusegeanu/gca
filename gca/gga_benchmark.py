@@ -65,7 +65,8 @@ LOGGER = logging.getLogger(__name__)
 
 from .benchmark import DEFAULT_MODEL, _model_profile, _slug
 from .benchmark_console import (format_v4_console_table as _format_v4_console_table,
-    print_v4_console_summary, v4_trace_metrics as _v4_trace_metrics)
+    print_v4_console_summary, v4_trace_metrics as _v4_trace_metrics,
+    write_step3_operation_timing_report)
 from .benchmark_results import aggregate_gga_metrics, append_gga_run_result_row
 from .gga import (
     GGA_DECISION_INTERVAL_S,
@@ -8006,6 +8007,10 @@ async def run_gga_benchmark(args) -> int:
         results["hybrid_metrics"]["tactical_vlm"]["gpu_telemetry_available"] = gpu_telemetry is not None
     results = _json_compatible(results)
     _attach_postmortem_analysis(results, output)
+    step3_timing_report = write_step3_operation_timing_report(
+        output, game_ids=selected_ids,
+        game_titles={game_id: (games[game_id].title or game_id)
+            for game_id in selected_ids})
     (output / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     lines = [
         "# GGA Practice Benchmark Results", "",
@@ -8036,6 +8041,8 @@ async def run_gga_benchmark(args) -> int:
         f"`{results['metrics']['decision_timeouts']}`",
         "",
     ]
+    if step3_timing_report is not None:
+        lines.append(f"- Step 3 operation timings: `{step3_timing_report.name}`")
     tactical_report = config.get("tactical_vlm") or {}
     if tactical_report.get("enabled"):
         lines.extend([
@@ -8229,6 +8236,8 @@ async def run_gga_benchmark(args) -> int:
                   file=sys.stderr)
     if target_v4:
         print_v4_console_summary(all_runs, selected_ids)
+        if step3_timing_report is not None:
+            print(f"Step 3 operation timing report: {step3_timing_report}", flush=True)
     print(json.dumps({"status": results["status"], "output": str(output)}, indent=2))
     return 0 if results["status"] == "complete" else 2
 
@@ -9548,3 +9557,78 @@ _VERSION_EXECUTION_PROFILES["V4.5.34-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.34"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.35-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.34-GCA-Starter"],
+    "starter_version": "V4.5.35",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.34-GCA-Starter"]["profile_description"] +
+        "; V4.5.35 records per-observation elapsed timings for the ten Step 3 "
+        "visual processing and behaviour operations"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.35"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.36-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.35-GCA-Starter"],
+    "starter_version": "V4.5.36",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.35-GCA-Starter"]["profile_description"] +
+        "; V4.5.36 writes a per-game Step 3 operation timing report with average, "
+        "p50 and p95 durations after benchmark completion"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.36"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.37-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.36-GCA-Starter"],
+    "starter_version": "V4.5.37",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.36-GCA-Starter"]["profile_description"] +
+        "; V4.5.37 reuses same-colour detection intermediates per observation and "
+        "indexes visible targets by behaviour, descriptor and track ID"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.37"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.38-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.37-GCA-Starter"],
+    "starter_version": "V4.5.38",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.37-GCA-Starter"]["profile_description"] +
+        "; V4.5.38 uses spatially eligible candidate/track pairs and independent "
+        "global assignments for disconnected association components"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.38"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.39-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.38-GCA-Starter"],
+    "starter_version": "V4.5.39",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.38-GCA-Starter"]["profile_description"] +
+        "; V4.5.39 enables NVIDIA GPU WebGL rendering by default for browser games"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.39"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.40-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.39-GCA-Starter"],
+    "starter_version": "V4.5.40",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.39-GCA-Starter"]["profile_description"] +
+        "; V4.5.40 selects the NVIDIA EGL vendor for official headless GGA Chromium"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.40"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.41-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.40-GCA-Starter"],
+    "starter_version": "V4.5.41",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.40-GCA-Starter"]["profile_description"] +
+        "; V4.5.41 reuses CPU visual processing intermediates and per-observation "
+        "spatial measurements across descriptor, motion and behaviour evaluation"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.41"}

@@ -903,9 +903,8 @@ class BrowserConfig:
     # Some native introductions take longer than the default readiness budget.
     readiness_timeout_s: float | None = None
     # Render WebGL on an NVIDIA GPU instead of the CPU (Linux; see gpu_webgl_env).
-    # A 3D game then takes well under a core instead of several. Off unless
-    # $GAMEENV_WEBGL_GPU is set.
-    gpu_webgl: bool = field(default_factory=lambda: _webgl_gpu() is not None)
+    # GPU rendering is enabled for every browser by default.
+    gpu_webgl: bool = True
     # The card, by PCI bus id as nvidia-smi prints it; None lets the driver choose.
     gpu_device: str | None = field(
         default_factory=lambda: None if _webgl_gpu() in (None, "any") else _webgl_gpu())

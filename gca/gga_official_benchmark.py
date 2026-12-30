@@ -488,7 +488,9 @@ def run_official_gga_benchmark(
     duration_s: float, selected_ids: tuple[str, ...], repeat_same_seed: bool,
 ) -> int:
     """Run every selected game through the pinned GGA runner and shared adapter."""
-    from .benchmark_console import print_v4_console_summary, v4_trace_metrics
+    from .benchmark_console import (
+        print_v4_console_summary, v4_trace_metrics,
+        write_step3_operation_timing_report)
 
     runtime = discover_official_gga_runtime().activate()
     ds_games = load_ds01_games()
@@ -565,6 +567,7 @@ def run_official_gga_benchmark(
                 "GCA_GGA_TRACE_ROOT": str(output), "GCA_GGA_RUN_ID": job_id,
                 "GCA_GGA_ARTIFACT_PROFILE": str(config.get("artifact_profile", "lean")),
                 "GGA_HEADLESS": "1", "GGA_SEED": str(seed),
+                "__EGL_VENDOR_LIBRARY_FILENAMES": "/usr/share/glvnd/egl_vendor.d/10_nvidia.json",
                 "PYTHONPATH": os.pathsep.join((str(evaluator_bootstrap), str(python_packages), str(overlay),
                     str(adapter_path.parents[1]), env.get("PYTHONPATH", ""))).rstrip(os.pathsep),
             })
@@ -727,6 +730,8 @@ def run_official_gga_benchmark(
     results["postmortem_analysis"] = postmortem
     (output / "results.json").write_text(json.dumps(results, indent=2, allow_nan=False) + "\n",
                                         encoding="utf-8")
+    step3_timing_report = write_step3_operation_timing_report(
+        output, game_ids=selected_ids, game_titles=titles)
     report = ["# Official GGA Benchmark Results", "", f"- Execution status: `{results['status']}`",
               f"- Runtime: `{runtime.harness_describe}` (protocol API {runtime.protocol_api_version})",
               f"- Scoring status: `{score_status}`",
@@ -743,8 +748,12 @@ def run_official_gga_benchmark(
         report.append("Post-game analysis skipped by request.")
     else:
         report.append(f"Post-mortem analysis: `{postmortem['status']}`; report: `{postmortem['report']}`.")
+    if step3_timing_report is not None:
+        report.append(f"Step 3 operation timings: `{step3_timing_report.name}`.")
     report.append("")
     (output / "results.md").write_text("\n".join(report), encoding="utf-8")
+    if step3_timing_report is not None:
+        print(f"Step 3 operation timing report: {step3_timing_report}", flush=True)
     if _should_publish_standard_result(config, results, selected_ids, duration_s):
         append_gga_run_result_row(results, str(config["benchmark_version"]),
                                   protocol="300s" if duration_s == 300 else "600s")
