@@ -751,23 +751,34 @@ class BehaviourController:
             (int(width / scale), int(height / scale)), interpolation=cv2.INTER_AREA))
         hsv = (context["hsv"] if reuse_observation else
             cv2.cvtColor(small, cv2.COLOR_BGR2HSV))
-        detector_timing_kwargs = (
-            {"operation_timings_ms": operation_timings_ms}
-            if operation_timings_ms is not None else {})
         component_cache = (context["component_cache"] if reuse_observation else {})
         template_mask_cache = (context["template_mask_cache"] if reuse_observation else {})
         template_gray_cache = (context["template_gray_cache"] if reuse_observation else {})
         appearance_cache = (context["appearance_cache"] if reuse_observation else {})
-        candidates = [item if item.detector_provenance == (colour, None, None)
-            else replace(item, detector_provenance=(colour, None, None))
-            for colour in COLOURS for item in self.motion_detector.detect(small,
-                (colour, None, None), hsv=hsv, now=self.now,
-                component_cache=component_cache,
-                template_mask_cache=template_mask_cache,
-                template_gray_cache=template_gray_cache,
-                appearance_cache=appearance_cache,
-                include_appearance_signature=False,
-                **detector_timing_kwargs)]
+        pipeline_profile = (context.get("pipeline_profile")
+            if context is not None else None)
+        candidates = []
+        for colour in COLOURS:
+            colour_started_at = time.perf_counter() if pipeline_profile is not None else None
+            call_kwargs = {"operation_timings_ms": operation_timings_ms,
+                "component_cache": component_cache,
+                "template_mask_cache": template_mask_cache,
+                "template_gray_cache": template_gray_cache,
+                "appearance_cache": appearance_cache,
+                "include_appearance_signature": False}
+            if pipeline_profile is not None:
+                call_kwargs.update(pipeline_profile=pipeline_profile,
+                    profile_stage="p04")
+            detected = self.motion_detector.detect(small, (colour, None, None),
+                hsv=hsv, now=self.now, **call_kwargs)
+            candidates.extend(item if item.detector_provenance == (colour, None, None)
+                else replace(item, detector_provenance=(colour, None, None))
+                for item in detected)
+            if colour_started_at is not None:
+                pipeline_profile.setdefault("p04_color_calls", []).append({
+                    "colour": colour,
+                    "duration_ms": (time.perf_counter() - colour_started_at) * 1000.0,
+                    "candidate_count": len(detected)})
         if not keys:
             self.motion_votes = {identity: (score * .87, history)
                 for identity, (score, history) in self.motion_votes.items()}
@@ -806,6 +817,8 @@ class BehaviourController:
                                 runner.id)][0] >= .55)):
                         self.motion_id = identity
         if self._localization_diagnostics_enabled:
+            diagnostics_started_at = (time.perf_counter()
+                if pipeline_profile is not None else None)
             for item in candidates:
                 identity = (item.detector_provenance, item.id)
                 score, history = self.motion_votes.get(identity,
@@ -831,6 +844,10 @@ class BehaviourController:
                     "temporal_correlation_checked": action_interval is not None})
                 self._localization_candidate_details[
                     f"motion:{item.detector_provenance}:{item.id}"] = details
+            if diagnostics_started_at is not None:
+                pipeline_profile["p04_diagnostic_payload_ms"] = (
+                    pipeline_profile.get("p04_diagnostic_payload_ms", 0.0) +
+                    (time.perf_counter() - diagnostics_started_at) * 1000.0)
         candidate = next((item for item in candidates if
             (item.detector_provenance, item.id) == self.motion_id or
             item.id == self.motion_id), None)
@@ -860,14 +877,15 @@ class BehaviourController:
 
     def _motion_player_for_observation(self, frame, keys, action_interval, *, hsv,
             component_cache, template_mask_cache, template_gray_cache, appearance_cache,
-            operation_timings_ms=None):
+            operation_timings_ms=None, pipeline_profile=None):
         """Run motion detection with this observation's reusable image work."""
         self._motion_preprocess_context = {
             "frame": frame, "hsv": hsv,
             "component_cache": component_cache,
             "template_mask_cache": template_mask_cache,
             "template_gray_cache": template_gray_cache,
-            "appearance_cache": appearance_cache}
+            "appearance_cache": appearance_cache,
+            "pipeline_profile": pipeline_profile}
         try:
             if operation_timings_ms is None:
                 return self._motion_player(frame, keys, action_interval)
@@ -876,16 +894,45 @@ class BehaviourController:
         finally:
             self._motion_preprocess_context = None
 
+    def _estimate_camera_motion(self, frame, *, profile=None):
+        """Estimate inter-frame camera displacement using phase-ready grayscale."""
+        conversion_started_at = time.perf_counter() if profile is not None else None
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        phase_gray = gray.astype(np.float32)
+        if conversion_started_at is not None:
+            profile["frame_conversion_ms"] = (time.perf_counter() -
+                conversion_started_at) * 1000.0
+        phase_started_at = time.perf_counter() if profile is not None else None
+        if self.previous_gray is not None and self.previous_gray.shape == phase_gray.shape:
+            shift, response = cv2.phaseCorrelate(self.previous_gray, phase_gray)
+            if np.all(np.isfinite(shift)) and np.isfinite(response):
+                self.environment_displacement = (-float(shift[0]), -float(shift[1]))
+                self.environment_motion_confidence = max(0.0, min(1.0, float(response)))
+            else:
+                self.environment_displacement = None
+                self.environment_motion_confidence = 0.0
+        else:
+            self.environment_displacement = None
+            self.environment_motion_confidence = 0.0
+        if phase_started_at is not None:
+            profile["phase_correlation_ms"] = (time.perf_counter() -
+                phase_started_at) * 1000.0
+        # Store exactly the float32 phase input for the next frame. No view of
+        # the decoded frame is retained or mutated by phase correlation.
+        self.previous_gray = phase_gray
+        return gray
+
     def observe(self, image, now, *, previous_step=None, previous_action_id=None,
                 physical=None, observation_id=None, diagnostics=False,
                 localization_eligible=True, relocalization_pass=False,
-                operation_timings_ms=None):
+                operation_timings_ms=None, pipeline_profile=None):
         def record_operation(field, started_at):
             if operation_timings_ms is not None and started_at is not None:
                 operation_timings_ms[field] = operation_timings_ms.get(field, 0.0) + (
                     time.perf_counter() - started_at) * 1000.0
 
         tracking_identity_before = self.track_id
+        reacquisition_pending_before = self.reacquisition_pending
         self._localization_diagnostics_enabled = bool(diagnostics)
         self._localization_candidate_details = {}
         self._localization_rejection_reason = None
@@ -968,30 +1015,16 @@ class BehaviourController:
         self.viewport = width, height
         camera_started_at = (time.perf_counter()
             if operation_timings_ms is not None else None)
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        if self.previous_gray is not None and self.previous_gray.shape == gray.shape:
-            shift, response = cv2.phaseCorrelate(
-                self.previous_gray.astype(np.float32), gray.astype(np.float32))
-            # A fixed-camera player remains at its anchor while the world moves
-            # in the opposite direction. This signal is used only for movement
-            # validation, never for object detection.
-            if (np.all(np.isfinite(shift)) and np.isfinite(response)):
-                self.environment_displacement = (-float(shift[0]), -float(shift[1]))
-                self.environment_motion_confidence = max(0.0, min(1.0, float(response)))
-            else:
-                self.environment_displacement = None
-                self.environment_motion_confidence = 0.0
-        else:
-            self.environment_displacement = None
-            self.environment_motion_confidence = 0.0
-        self.previous_gray = gray
+        p02_profile = (pipeline_profile.setdefault("p02", {})
+            if pipeline_profile is not None else None)
+        gray = self._estimate_camera_motion(frame, profile=p02_profile)
         record_operation("camera_motion_ms", camera_started_at)
         descriptor_started_at = (time.perf_counter()
             if operation_timings_ms is not None else None)
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
         component_cache = {}
         template_mask_cache = {}
-        template_gray_cache = {}
+        template_gray_cache = {id(frame): gray}
         appearance_cache = {}
         record_operation("descriptor_detection_ms", descriptor_started_at)
         if self.strategy is None:
@@ -1001,16 +1034,35 @@ class BehaviourController:
                 physical == "completed" and previous_step and action_interval_recorded)
             keys = self.movement_keys(previous_step or {}) if confirmed else ()
             motion_started_at = (time.perf_counter()
-                if operation_timings_ms is not None else None)
+                if operation_timings_ms is not None or pipeline_profile is not None else None)
             motion_player = self._motion_player_for_observation(frame, keys,
                 action_interval if confirmed else None,
                 hsv=hsv, component_cache=component_cache,
                 template_mask_cache=template_mask_cache,
                 template_gray_cache=template_gray_cache,
                 appearance_cache=appearance_cache,
+                pipeline_profile=pipeline_profile,
                 **({"operation_timings_ms": operation_timings_ms}
                     if operation_timings_ms is not None else {}))
             record_operation("motion_detection_ms", motion_started_at)
+            if pipeline_profile is not None:
+                p04_profile = pipeline_profile.setdefault("p04", {})
+                p04_profile["motion_detection_ms"] = p04_profile.get(
+                    "motion_detection_ms", 0.0) + (time.perf_counter() -
+                        motion_started_at) * 1000.0
+                p04_profile.update({
+                    "descriptor_localization_succeeded": False,
+                    "motion_candidate_found": motion_player is not None,
+                    "motion_changed_localization": motion_player is not None,
+                    "motion_confirmed_existing_identity": False,
+                    "motion_action_correlated_evidence": bool(confirmed and
+                        motion_player is not None and motion_player.displacement is not None),
+                    "reacquisition_pending_before": reacquisition_pending_before,
+                    "reacquisition_pending_after": self.reacquisition_pending,
+                    "reacquisition_triggered": (not reacquisition_pending_before and
+                        self.reacquisition_pending),
+                    "reacquisition_completed": (reacquisition_pending_before and
+                        not self.reacquisition_pending and motion_player is not None)})
             if motion_player is not None:
                 self.player = motion_player
                 self.last_player_point = motion_player.point
@@ -1060,12 +1112,16 @@ class BehaviourController:
             identity = _descriptor(descriptor)
             if identity not in detections:
                 detection_started_at = time.perf_counter()
+                detect_kwargs = {"now": now, "component_cache": component_cache,
+                    "template_mask_cache": template_mask_cache,
+                    "template_gray_cache": template_gray_cache,
+                    "appearance_cache": appearance_cache,
+                    **detector_timing_kwargs}
+                if pipeline_profile is not None:
+                    detect_kwargs.update(pipeline_profile=pipeline_profile,
+                        profile_stage="p03")
                 detections[identity] = self.detector.detect(frame, identity, hsv=hsv,
-                    now=now, component_cache=component_cache,
-                    template_mask_cache=template_mask_cache,
-                    template_gray_cache=template_gray_cache,
-                    appearance_cache=appearance_cache,
-                    **detector_timing_kwargs)
+                    **detect_kwargs)
                 detector_duration_ms += (time.perf_counter() - detection_started_at) * 1000
                 record_operation("descriptor_detection_ms", detection_started_at)
             return detections[identity]
@@ -1081,18 +1137,42 @@ class BehaviourController:
             keys = self.movement_keys(previous_step or {}) if action_confirmed else ()
             candidate = self._player(detect(player["identity"]), keys,
                 action_interval if action_confirmed else None)
+            descriptor_candidate = candidate
             descriptor_action_alignment = self.last_descriptor_action_alignment
             motion_started_at = (time.perf_counter()
-                if operation_timings_ms is not None else None)
+                if operation_timings_ms is not None or pipeline_profile is not None else None)
             motion_player = self._motion_player_for_observation(frame, keys,
                 action_interval if action_confirmed else None,
                 hsv=hsv, component_cache=component_cache,
                 template_mask_cache=template_mask_cache,
                 template_gray_cache=template_gray_cache,
                 appearance_cache=appearance_cache,
+                pipeline_profile=pipeline_profile,
                 **({"operation_timings_ms": operation_timings_ms}
                     if operation_timings_ms is not None else {}))
             record_operation("motion_detection_ms", motion_started_at)
+            motion_agrees = bool(motion_player is not None and
+                descriptor_candidate is not None and
+                dist(motion_player.point, descriptor_candidate.point) <= max(13.0,
+                    .5 * (motion_player.size + descriptor_candidate.size)))
+            if pipeline_profile is not None:
+                p04_profile = pipeline_profile.setdefault("p04", {})
+                p04_profile["motion_detection_ms"] = p04_profile.get(
+                    "motion_detection_ms", 0.0) + (time.perf_counter() -
+                        motion_started_at) * 1000.0
+                motion_vote = (self.motion_votes.get((motion_player.detector_provenance,
+                    motion_player.id), (0.0, frozenset()))[0]
+                    if motion_player is not None else 0.0)
+                p04_profile.update({
+                    "descriptor_localization_succeeded": descriptor_candidate is not None,
+                    "motion_candidate_found": motion_player is not None,
+                    "motion_changed_localization": False,
+                    "motion_confirmed_existing_identity": motion_agrees,
+                    "motion_action_correlated_evidence": bool(action_confirmed and
+                        action_interval is not None and motion_player is not None and
+                        motion_vote > 0.0 and self._displacement_matches_interval(
+                            motion_player, action_interval)),
+                    "reacquisition_pending_before": reacquisition_pending_before})
             action_correlated_descriptor = (candidate is not None and
                 descriptor_action_alignment >= .45)
             descriptor_evidence = (self.track_votes.get(candidate.id, 0.0)
@@ -1106,6 +1186,9 @@ class BehaviourController:
                 motion_selected = True
             else:
                 motion_selected = False
+            if pipeline_profile is not None:
+                pipeline_profile["p04"]["motion_changed_localization"] = bool(
+                    motion_selected and (descriptor_candidate is None or not motion_agrees))
             movement_validated = False
             if candidate is not None and action_confirmed and keys:
                 expected = self._expected_direction(keys)
@@ -1181,6 +1264,16 @@ class BehaviourController:
                         if "descriptor" in candidate_sources else
                     "motion_candidates_below_confidence_threshold"
                         if "motion" in candidate_sources else "no_visual_candidates")
+            if pipeline_profile is not None:
+                pipeline_profile["p04"].update({
+                    "motion_changed_localization": bool(
+                        self._selected_localization_source == "motion" and
+                        (descriptor_candidate is None or not motion_agrees)),
+                    "reacquisition_pending_after": self.reacquisition_pending,
+                    "reacquisition_triggered": (not reacquisition_pending_before and
+                        self.reacquisition_pending),
+                    "reacquisition_completed": (reacquisition_pending_before and
+                        not self.reacquisition_pending and self.player is not None)})
         elif localization_eligible:
             anchor = self.cursor if player["mode"] == "cursor" else player["anchor"]
             if anchor is not None:

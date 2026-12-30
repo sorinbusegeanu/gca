@@ -398,10 +398,68 @@ def test_benchmark_defaults_to_gga_starter_and_exposes_other_suites() -> None:
     assert defaults.llm_img == 4
     from gca.gga_benchmark import resolve_registered_version
     assert resolve_registered_version(defaults.agent, defaults.benchmark_version) == \
-        "V4.5.41-GCA-Starter"
+        "V4.5.42-GCA-Starter"
     args = parser().parse_args(["--suite", "gga-practice", "--duration-s", "5", "--runs", "2"])
     assert args.duration_s == 5
     assert args.runs == 2
+
+
+def test_step3_timing_report_includes_internal_pipeline_measurements(tmp_path):
+    import json
+
+    from gca.benchmark_console import write_step3_operation_timing_report
+
+    event_dir = tmp_path / "gcav4_debug" / "episode"
+    event_dir.mkdir(parents=True)
+    events = [
+        {"event_type": "gcav4.step3_operation_timings", "episode_id": "ep:blarglike",
+            "payload": {"screenshot_decode_ms": 1.0,
+                "camera_motion_ms": 3.0, "descriptor_detection_ms": 4.0,
+                "motion_detection_ms": 5.0, "component_merge_ms": 0.0,
+                "candidate_association_ms": 6.0, "player_localization_ms": 0.0,
+                "object_deduplication_ms": 0.0, "spatial_analysis_ms": 0.0,
+                "behaviour_evaluation_ms": 0.0}},
+        {"event_type": "gcav4.visual_pipeline_profile", "episode_id": "ep:blarglike",
+            "payload": {"p02": {"frame_conversion_ms": 1.0,
+                "phase_correlation_ms": 2.0},
+                "p03_calls": [{"descriptor": ["green", None, None],
+                    "candidate_count": 3, "colour_segmentation_ms": 1.1,
+                    "component_extraction_ms": .2, "descriptor_filter_ms": .3,
+                    "shape_size_validation_ms": .1, "appearance_feature_ms": .4,
+                    "appearance_template_ms": .5, "template_matching_ms": .2,
+                    "appearance_similarity_ms": .1, "association_ms": 1.0}],
+                "p06_calls": [{"candidate_count": 3, "track_count": 2,
+                    "eligible_pair_count": 4, "component_count": 1,
+                    "spatial_query_ms": .6, "graph_construction_ms": .1,
+                    "matrix_construction_ms": .2, "hungarian_ms": .3,
+                    "components": [{"candidate_count": 3, "track_count": 2,
+                        "assignment_matrix_rows": 3,
+                        "assignment_matrix_columns": 5}]}],
+                "p04": {"motion_detection_ms": 5.0,
+                    "descriptor_localization_succeeded": True,
+                    "motion_candidate_found": True,
+                    "motion_changed_localization": False,
+                    "motion_confirmed_existing_identity": True,
+                    "motion_action_correlated_evidence": True,
+                    "reacquisition_triggered": False,
+                    "reacquisition_completed": False},
+                "p04_color_calls": [{"colour": "cyan", "duration_ms": 2.0,
+                    "candidate_count": 7}],
+                "p04_diagnostic_payload_ms": .25}},
+    ]
+    (event_dir / "events.jsonl").write_text("\n".join(
+        json.dumps(event) for event in events) + "\n", encoding="utf-8")
+
+    report = write_step3_operation_timing_report(tmp_path,
+        game_ids=["blarglike"], game_titles={"blarglike": "Blarglike"})
+
+    text = report.read_text(encoding="utf-8")
+    assert "| P06 spatial query | 0.600 | 0.600 | 0.600 |" in text
+    assert "| P03 colour segmentation | 1.100 | 1.100 | 1.100 |" in text
+    assert "| P04 diagnostic construction | 0.250 | 0.250 | 0.250 |" in text
+    assert "| P02 phase correlation | 2.000 | 2.000 | 2.000 |" in text
+    assert "| cyan | 1 | 7.00 | 2.000 | 2.000 |" in text
+    assert "`[\"green\",null,null]`" in text
     args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V1.1"])
     assert args.benchmark_version == "V1.1"
 

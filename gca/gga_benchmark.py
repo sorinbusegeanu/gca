@@ -9632,3 +9632,14 @@ _VERSION_EXECUTION_PROFILES["V4.5.41-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.41"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.42-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.41-GCA-Starter"],
+    "starter_version": "V4.5.42",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.41-GCA-Starter"]["profile_description"] +
+        "; V4.5.42 adds internal P03/P06/P04/P02 visual-pipeline measurements and "
+        "reuses phase-ready grayscale frames for camera motion and appearance matching"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.42"}

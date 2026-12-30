@@ -413,7 +413,7 @@ class Detector:
         return True
 
     def _template_candidates(self, bgr, descriptor, candidates, *, hsv=None,
-                             colour_mask_cache=None, gray_cache=None):
+                             colour_mask_cache=None, gray_cache=None, profile=None):
         examples = self.appearance_templates.get(tuple(descriptor), ())
         if not examples:
             return candidates
@@ -441,7 +441,11 @@ class Detector:
             template = example["template_raw"]
             if gray.shape[0] < template.shape[0] or gray.shape[1] < template.shape[1]:
                 continue
+            match_started_at = perf_counter() if profile is not None else None
             response = cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED)
+            if match_started_at is not None:
+                profile["template_matching_ms"] = profile.get(
+                    "template_matching_ms", 0.0) + (perf_counter() - match_started_at) * 1000.0
             for _ in range(8):
                 _minimum, maximum, _min_location, location = cv2.minMaxLoc(response)
                 if maximum < .82:
@@ -478,7 +482,8 @@ class Detector:
         return int(identifier) in self._states.get(tuple(descriptor), {})
 
     @staticmethod
-    def _global_assignment(pair_costs, eligible, *, row_tiebreak=None):
+    def _global_assignment(pair_costs, eligible, *, row_tiebreak=None,
+                           profile=None, component_record=None):
         """Assign candidates by maximum eligible cardinality, then minimum cost."""
         pair_costs = np.asarray(pair_costs, dtype=float)
         eligible = np.asarray(eligible, dtype=bool)
@@ -490,6 +495,7 @@ class Detector:
         largest = float(np.max(pair_costs[eligible])) if np.any(eligible) else 1.0
         unmatched_cost = (rows + 1) * max(1.0, largest) + 1.0
         forbidden_cost = unmatched_cost * (rows + columns + 2)
+        matrix_started_at = perf_counter() if profile is not None else None
         matrix = np.full((rows, columns + rows), forbidden_cost, dtype=float)
         matrix[:, :columns] = np.where(eligible, pair_costs, forbidden_cost)
         row_tiebreak = (tuple(range(rows)) if row_tiebreak is None else
@@ -498,24 +504,43 @@ class Detector:
             raise ValueError("row tie-break values must match assignment rows")
         for index in range(rows):
             matrix[index, columns + index] = unmatched_cost + row_tiebreak[index] * 1e-9
+        if matrix_started_at is not None:
+            profile["matrix_construction_ms"] = profile.get(
+                "matrix_construction_ms", 0.0) + (perf_counter() - matrix_started_at) * 1000.0
+            if component_record is not None:
+                component_record["assignment_matrix_rows"] = int(rows)
+                component_record["assignment_matrix_columns"] = int(columns + rows)
+        assignment_started_at = perf_counter() if profile is not None else None
         assigned_rows, assigned_columns = linear_sum_assignment(matrix)
+        if assignment_started_at is not None:
+            elapsed_ms = (perf_counter() - assignment_started_at) * 1000.0
+            profile["hungarian_ms"] = profile.get("hungarian_ms", 0.0) + elapsed_ms
+            if component_record is not None:
+                component_record["hungarian_ms"] = elapsed_ms
         return {int(row): int(column) for row, column in zip(assigned_rows, assigned_columns)
                 if column < columns and eligible[row, column]}
 
     @classmethod
-    def _component_assignment(cls, candidate_edges, track_count):
+    def _component_assignment(cls, candidate_edges, track_count, *, profile=None,
+                              component_records=None):
         """Solve each independent component of the eligible candidate/track graph."""
         candidate_count = len(candidate_edges)
+        graph_started_at = perf_counter() if profile is not None else None
         track_edges = [[] for _ in range(track_count)]
         for candidate_index, edges in enumerate(candidate_edges):
             for track_index, _cost in edges:
                 track_edges[track_index].append(candidate_index)
+
+        if graph_started_at is not None:
+            profile["graph_construction_ms"] = profile.get(
+                "graph_construction_ms", 0.0) + (perf_counter() - graph_started_at) * 1000.0
 
         assignments = {}
         visited_candidates = set()
         for seed in range(candidate_count):
             if seed in visited_candidates or not candidate_edges[seed]:
                 continue
+            graph_started_at = perf_counter() if profile is not None else None
             component_candidates = set()
             component_tracks = set()
             pending_candidates = [seed]
@@ -531,10 +556,14 @@ class Detector:
                     component_tracks.add(track_index)
                     pending_candidates.extend(track_edges[track_index])
 
+            if graph_started_at is not None:
+                profile["graph_construction_ms"] = profile.get(
+                    "graph_construction_ms", 0.0) + (perf_counter() - graph_started_at) * 1000.0
             rows = sorted(component_candidates)
             columns = sorted(component_tracks)
             column_indexes = {track_index: index
                 for index, track_index in enumerate(columns)}
+            matrix_started_at = perf_counter() if profile is not None else None
             costs = np.zeros((len(rows), len(columns)), dtype=float)
             eligible = np.zeros(costs.shape, dtype=bool)
             for local_row, candidate_index in enumerate(rows):
@@ -542,15 +571,26 @@ class Detector:
                     local_column = column_indexes[track_index]
                     costs[local_row, local_column] = cost
                     eligible[local_row, local_column] = True
+            component_record = None
+            if component_records is not None:
+                component_record = {"candidate_count": len(rows),
+                    "track_count": len(columns), "pair_matrix_rows": len(rows),
+                    "pair_matrix_columns": len(columns)}
+                component_records.append(component_record)
+            if matrix_started_at is not None:
+                profile["matrix_construction_ms"] = profile.get(
+                    "matrix_construction_ms", 0.0) + (perf_counter() - matrix_started_at) * 1000.0
             for local_row, local_column in cls._global_assignment(
-                    costs, eligible, row_tiebreak=rows).items():
+                    costs, eligible, row_tiebreak=rows, profile=profile,
+                    component_record=component_record).items():
                 assignments[rows[local_row]] = columns[local_column]
         return assignments
 
     @staticmethod
-    def _connected_colour_components(hsv, colour):
+    def _connected_colour_components(hsv, colour, *, profile=None):
         """Return the colour mask components shared by shape/size descriptors."""
         height, width = hsv.shape[:2]
+        segmentation_started_at = perf_counter() if profile is not None else None
         if colour == "red":
             mask = np.zeros((height, width), np.uint8)
             for low, high in HUES["red"]:
@@ -586,7 +626,15 @@ class Detector:
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE,
             (kernel_size, kernel_size))
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        if segmentation_started_at is not None:
+            profile["colour_segmentation_ms"] = (perf_counter() -
+                segmentation_started_at) * 1000.0
+        components_started_at = perf_counter() if profile is not None else None
         count_labels, labels, stats, centers = cv2.connectedComponentsWithStats(mask)
+        if components_started_at is not None:
+            profile["component_extraction_ms"] = (perf_counter() -
+                components_started_at) * 1000.0
+            profile["component_label_count"] = max(0, int(count_labels) - 1)
         return kernel_size, count_labels, labels, stats, centers, mask, {}
 
     @staticmethod
@@ -603,25 +651,30 @@ class Detector:
         fill = min(1.0, float(area) / max(1, width * height))
         return circularity, corners, fill
 
-    def _appearance_data(self, bgr, bbox, cache):
+    def _appearance_data(self, bgr, bbox, cache, *, profile=None):
         """Reuse appearance features and signature for equal boxes in one frame."""
         if cache is None:
             cache = {}
         key = (id(bgr), tuple(int(value) for value in bbox))
         result = cache.get(key)
         if result is None:
+            started_at = perf_counter() if profile is not None else None
             sample = self._appearance_features(bgr, bbox)
             signature = (None if sample is None else tuple(float(value) for value in
                 np.concatenate((sample["histogram"].reshape(-1),
                     cv2.resize(sample["template"], (8, 8)).reshape(-1) / 255.0))))
             result = (sample, signature)
             cache[key] = result
+            if started_at is not None:
+                profile["appearance_feature_ms"] = profile.get(
+                    "appearance_feature_ms", 0.0) + (perf_counter() - started_at) * 1000.0
         return result
 
     def detect(self, bgr, descriptor, *, hsv=None, now=None,
                operation_timings_ms=None, component_cache=None,
                template_mask_cache=None, appearance_cache=None,
-               template_gray_cache=None, include_appearance_signature=True):
+               template_gray_cache=None, include_appearance_signature=True,
+               pipeline_profile=None, profile_stage="p03"):
         if (not isinstance(descriptor, (tuple, list)) or len(descriptor) != 3 or
                 descriptor[0] not in COLOURS or
                 descriptor[1] is not None and descriptor[1] not in SHAPES or
@@ -633,19 +686,41 @@ class Detector:
                    else monotonic())
         now = float(now)
         self._last_timestamp = now
+        detector_started_at = perf_counter() if pipeline_profile is not None else None
+        detector_profile = ({"descriptor": list(descriptor), "colour": colour,
+            "component_cache_hit": False, "component_label_count": 0,
+            "candidate_count_before_template": 0, "candidate_count": 0,
+            "total_duration_ms": 0.0,
+            "colour_segmentation_ms": 0.0, "component_extraction_ms": 0.0,
+            "descriptor_filter_ms": 0.0, "shape_size_validation_ms": 0.0,
+            "appearance_feature_ms": 0.0, "appearance_similarity_ms": 0.0,
+            "template_matching_ms": 0.0, "appearance_template_ms": 0.0,
+            "association_ms": 0.0} if pipeline_profile is not None else None)
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV) if hsv is None else hsv
         height, width = hsv.shape[:2]
         cache_key = (id(hsv), colour, tuple(hsv.shape), hsv.dtype.str)
         components = (component_cache.get(cache_key)
             if component_cache is not None else None)
         if components is None:
-            components = self._connected_colour_components(hsv, colour)
+            if detector_profile is None:
+                components = self._connected_colour_components(hsv, colour)
+            else:
+                component_profile = {}
+                components = self._connected_colour_components(hsv, colour,
+                    profile=component_profile)
+                detector_profile.update(component_profile)
             if component_cache is not None:
                 component_cache[cache_key] = components
+        elif detector_profile is not None:
+            detector_profile["component_cache_hit"] = True
+            detector_profile["component_label_count"] = max(
+                0, int(components[1]) - 1)
         (kernel_size, count_labels, labels, stats, centers, _mask,
             component_geometry) = components
         minimum = max(7, int(width * height * .000008))
         candidates = []
+        descriptor_filter_started_at = perf_counter() if detector_profile is not None else None
+        shape_size_validation_ms = 0.0
         for index in range(1, count_labels):
             x, y, w, h, area = map(int, stats[index])
             if area < minimum or area / (width * height) > .24:
@@ -656,10 +731,18 @@ class Detector:
                     stats[index])
                 component_geometry[index] = geometry
             circularity, corners, fill = geometry
+            shape_started_at = perf_counter() if detector_profile is not None else None
             shape_fit = self._shape_fit(shape, w, h, fill, circularity, corners)
-            if not self._shape_compatible(shape, shape_fit, w, h, circularity, corners):
+            compatible = self._shape_compatible(shape, shape_fit, w, h,
+                circularity, corners)
+            if compatible:
+                size_fit = self._size_fit(size, w, h, width, height, shape)
+            else:
+                size_fit = 0.0
+            if shape_started_at is not None:
+                shape_size_validation_ms += (perf_counter() - shape_started_at) * 1000.0
+            if not compatible:
                 continue
-            size_fit = self._size_fit(size, w, h, width, height, shape)
             # Colour establishes the candidate. Shape and size adjust confidence
             # without acting as brittle gates for animated or irregular sprites.
             confidence = .65 + .30 * (.15 + .25 * shape_fit + .60 * size_fit)
@@ -667,6 +750,11 @@ class Detector:
                 continue
             candidates.append((tuple(map(float, centers[index])), max(w, h), area,
                                confidence, (x, y, w, h)))
+        if descriptor_filter_started_at is not None:
+            detector_profile["descriptor_filter_ms"] = (perf_counter() -
+                descriptor_filter_started_at) * 1000.0
+            detector_profile["shape_size_validation_ms"] = shape_size_validation_ms
+            detector_profile["candidate_count_before_template"] = len(candidates)
         candidates.sort(key=lambda row: -row[2])
         component_merge_started_at = (perf_counter()
             if operation_timings_ms is not None else None)
@@ -676,11 +764,17 @@ class Detector:
                 operation_timings_ms.get("component_merge_ms", 0.0) +
                 (perf_counter() - component_merge_started_at) * 1000.0)
         descriptor = tuple(descriptor)
+        template_started_at = perf_counter() if detector_profile is not None else None
         candidates = self._template_candidates(bgr, descriptor, merged,
             hsv=hsv, colour_mask_cache=template_mask_cache,
-            gray_cache=template_gray_cache)
+            gray_cache=template_gray_cache, profile=detector_profile)
+        if template_started_at is not None:
+            detector_profile["appearance_template_ms"] = (perf_counter() -
+                template_started_at) * 1000.0
+        if detector_profile is not None:
+            detector_profile["candidate_count"] = len(candidates)
         association_started_at = (perf_counter()
-            if operation_timings_ms is not None else None)
+            if operation_timings_ms is not None or detector_profile is not None else None)
         states = self._states.setdefault(descriptor, {})
         for identifier, state in tuple(states.items()):
             if now - state.last_observed_at > self.max_dormant_seconds:
@@ -698,17 +792,27 @@ class Detector:
 
         def appearance_for(index):
             if not appearance_ready[index]:
-                appearance_data[index] = self._appearance_data(
-                    bgr, candidates[index][4], appearance_cache)
+                if detector_profile is None:
+                    appearance_data[index] = self._appearance_data(
+                        bgr, candidates[index][4], appearance_cache)
+                else:
+                    appearance_data[index] = self._appearance_data(
+                        bgr, candidates[index][4], appearance_cache,
+                        profile=detector_profile)
                 appearance_ready[index] = True
             return appearance_data[index]
 
         descriptor_examples = self.appearance_templates.get(descriptor, ())
+        appearance_started_at = perf_counter() if detector_profile is not None else None
         appearance_scores = [self._appearance_similarity(
             appearance_for(index)[0], descriptor_examples)
             for index in range(len(candidates))] if descriptor_examples else [
                 None] * len(candidates)
+        if appearance_started_at is not None:
+            detector_profile["appearance_similarity_ms"] += (perf_counter() -
+                appearance_started_at) * 1000.0
         if candidates and previous:
+            spatial_query_started_at = perf_counter() if detector_profile is not None else None
             predicted_points = [tuple(float(value) for value in state.state[:2, 0])
                 for state in previous]
             spatial_index = cKDTree(predicted_points)
@@ -735,9 +839,14 @@ class Detector:
                     size_error = abs(np.log(max(1e-6, size_ratio)))
                     track_examples = self.track_appearance_templates.get(
                         (descriptor, state.identifier), descriptor_examples)
+                    similarity_started_at = (perf_counter()
+                        if detector_profile is not None else None)
                     appearance = self._appearance_similarity(
                         appearance_for(index)[0] if track_examples else None,
                         track_examples)
+                    if similarity_started_at is not None:
+                        detector_profile["appearance_similarity_ms"] += (
+                            perf_counter() - similarity_started_at) * 1000.0
                     # The predicted-position residual already incorporates the
                     # Kalman velocity estimate. Appearance augments size and distance
                     # without replacing geometric gating.
@@ -746,13 +855,24 @@ class Detector:
                     cost = (distance + 100.0 * size_error + appearance_penalty +
                         state.identifier * 1e-9 + index * 1e-10)
                     candidate_edges[index].append((track_index, cost))
+            if spatial_query_started_at is not None:
+                detector_profile["spatial_query_ms"] = (perf_counter() -
+                    spatial_query_started_at) * 1000.0
+        elif detector_profile is not None:
+            detector_profile["spatial_query_ms"] = 0.0
         if include_appearance_signature:
             for index in range(len(candidates)):
                 appearance_for(index)
         associated = {}
         matched = set()
+        p06_profile = ({"spatial_query_ms": float(detector_profile.get(
+            "spatial_query_ms", 0.0)), "graph_construction_ms": 0.0,
+            "matrix_construction_ms": 0.0, "hungarian_ms": 0.0}
+            if detector_profile is not None else None)
+        component_records = [] if detector_profile is not None else None
         for index, track_index in self._component_assignment(
-                candidate_edges, len(previous)).items():
+                candidate_edges, len(previous), profile=p06_profile,
+                component_records=component_records).items():
             state = previous[track_index]
             associated[index] = state
             matched.add(state.identifier)
@@ -802,8 +922,20 @@ class Detector:
                 states.pop(identifier, None)
         self.tracks[descriptor] = current
         self.dormant[descriptor] = dormant
-        if association_started_at is not None:
+        if association_started_at is not None and operation_timings_ms is not None:
             operation_timings_ms["candidate_association_ms"] = (
                 operation_timings_ms.get("candidate_association_ms", 0.0) +
                 (perf_counter() - association_started_at) * 1000.0)
+        if detector_profile is not None:
+            detector_profile["association_ms"] = (perf_counter() -
+                association_started_at) * 1000.0 if association_started_at is not None else 0.0
+            detector_profile["total_duration_ms"] = (perf_counter() -
+                detector_started_at) * 1000.0
+            p06_profile.update({"descriptor": list(descriptor),
+                "candidate_count": len(candidates), "track_count": len(previous),
+                "eligible_pair_count": sum(len(edges) for edges in candidate_edges),
+                "component_count": len(component_records),
+                "components": component_records})
+            pipeline_profile.setdefault("p06_calls", []).append(p06_profile)
+            pipeline_profile.setdefault(f"{profile_stage}_calls", []).append(detector_profile)
         return current

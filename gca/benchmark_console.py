@@ -50,6 +50,36 @@ def write_step3_operation_timing_report(
     output = Path(output)
     event_root = output / "gcav4_debug"
     operation_values: dict[str, dict[str, list[float]]] = {}
+    internal_names = (
+        ("p06_spatial_query_ms", "P06 spatial query"),
+        ("p06_graph_construction_ms", "P06 graph construction"),
+        ("p06_matrix_construction_ms", "P06 matrix construction"),
+        ("p06_hungarian_ms", "P06 Hungarian assignment"),
+        ("p03_colour_segmentation_ms", "P03 colour segmentation"),
+        ("p03_component_extraction_ms", "P03 connected-component extraction"),
+        ("p03_descriptor_filter_ms", "P03 descriptor filtering"),
+        ("p03_shape_size_validation_ms", "P03 shape and size validation"),
+        ("p03_appearance_feature_ms", "P03 appearance feature extraction"),
+        ("p03_appearance_template_ms", "P03 appearance-template matching"),
+        ("p03_template_matching_ms", "P03 full-frame template matching"),
+        ("p03_appearance_similarity_ms", "P03 appearance similarity"),
+        ("p03_association_ms", "P03 detector association"),
+        ("p04_motion_detection_ms", "P04 motion detection"),
+        ("p04_diagnostic_payload_ms", "P04 diagnostic construction"),
+        ("p02_frame_conversion_ms", "P02 frame conversion"),
+        ("p02_phase_correlation_ms", "P02 phase correlation"),
+    )
+    internal_values: dict[str, dict[str, list[float]]] = {}
+    p06_workloads: dict[str, list[dict[str, float]]] = {}
+    p03_descriptors: dict[str, dict[str, list[dict[str, float]]]] = {}
+    p04_colours: dict[str, dict[str, list[dict[str, float]]]] = {}
+    p04_effectiveness: dict[str, dict[str, int]] = {}
+
+    def append_internal(game_id: str, key: str, value: Any) -> None:
+        if (isinstance(value, (int, float)) and not isinstance(value, bool) and
+                math.isfinite(float(value))):
+            internal_values.setdefault(game_id, {}).setdefault(key, []).append(float(value))
+
     for event_path in sorted(event_root.rglob("events.jsonl")) if event_root.is_dir() else ():
         try:
             with event_path.open(encoding="utf-8") as handle:
@@ -60,8 +90,7 @@ def write_step3_operation_timing_report(
                         event = json.loads(line)
                     except (json.JSONDecodeError, TypeError):
                         continue
-                    if (not isinstance(event, Mapping) or
-                            event.get("event_type") != "gcav4.step3_operation_timings"):
+                    if not isinstance(event, Mapping):
                         continue
                     payload = event.get("payload")
                     if not isinstance(payload, Mapping):
@@ -70,12 +99,98 @@ def write_step3_operation_timing_report(
                     game_id = episode_id.rsplit(":", 1)[-1] if episode_id else ""
                     if not game_id:
                         continue
-                    values = operation_values.setdefault(game_id, {})
-                    for _step_id, _label, field in _STEP3_OPERATION_ROWS:
-                        value = payload.get(field)
-                        if (isinstance(value, (int, float)) and
-                                not isinstance(value, bool) and math.isfinite(float(value))):
-                            values.setdefault(field, []).append(float(value))
+                    if event.get("event_type") == "gcav4.step3_operation_timings":
+                        values = operation_values.setdefault(game_id, {})
+                        for _step_id, _label, field in _STEP3_OPERATION_ROWS:
+                            value = payload.get(field)
+                            if (isinstance(value, (int, float)) and
+                                    not isinstance(value, bool) and math.isfinite(float(value))):
+                                values.setdefault(field, []).append(float(value))
+                        continue
+                    if event.get("event_type") != "gcav4.visual_pipeline_profile":
+                        continue
+
+                    p06_calls = payload.get("p06_calls")
+                    p03_calls = payload.get("p03_calls")
+                    p04 = payload.get("p04")
+                    p02 = payload.get("p02")
+                    p06_calls = p06_calls if isinstance(p06_calls, list) else []
+                    p03_calls = p03_calls if isinstance(p03_calls, list) else []
+                    p04 = p04 if isinstance(p04, Mapping) else {}
+                    p02 = p02 if isinstance(p02, Mapping) else {}
+                    for field in ("spatial_query_ms", "graph_construction_ms",
+                            "matrix_construction_ms", "hungarian_ms"):
+                        append_internal(game_id, f"p06_{field}", sum(
+                            float(row.get(field, 0.0)) for row in p06_calls
+                            if isinstance(row, Mapping)))
+                    call_workload = {"candidate_count": sum(float(row.get(
+                        "candidate_count", 0.0)) for row in p06_calls
+                        if isinstance(row, Mapping)),
+                        "track_count": sum(float(row.get("track_count", 0.0))
+                            for row in p06_calls if isinstance(row, Mapping)),
+                        "eligible_pair_count": sum(float(row.get(
+                            "eligible_pair_count", 0.0)) for row in p06_calls
+                            if isinstance(row, Mapping)),
+                        "component_count": sum(float(row.get("component_count", 0.0))
+                            for row in p06_calls if isinstance(row, Mapping))}
+                    for row in p06_calls:
+                        if not isinstance(row, Mapping):
+                            continue
+                        for component in row.get("components", ()):
+                            if isinstance(component, Mapping):
+                                call_workload["max_component_candidates"] = max(
+                                    call_workload.get("max_component_candidates", 0.0),
+                                    float(component.get("candidate_count", 0.0)))
+                                call_workload["max_component_tracks"] = max(
+                                    call_workload.get("max_component_tracks", 0.0),
+                                    float(component.get("track_count", 0.0)))
+                                call_workload["max_assignment_rows"] = max(
+                                    call_workload.get("max_assignment_rows", 0.0),
+                                    float(component.get("assignment_matrix_rows", 0.0)))
+                                call_workload["max_assignment_columns"] = max(
+                                    call_workload.get("max_assignment_columns", 0.0),
+                                    float(component.get("assignment_matrix_columns", 0.0)))
+                    p06_workloads.setdefault(game_id, []).append(call_workload)
+
+                    p03_fields = ("colour_segmentation_ms", "component_extraction_ms",
+                        "descriptor_filter_ms", "shape_size_validation_ms",
+                        "appearance_feature_ms", "appearance_template_ms",
+                        "template_matching_ms", "appearance_similarity_ms", "association_ms")
+                    for field in p03_fields:
+                        append_internal(game_id, f"p03_{field}", sum(
+                            float(row.get(field, 0.0)) for row in p03_calls
+                            if isinstance(row, Mapping)))
+                    for row in p03_calls:
+                        if not isinstance(row, Mapping):
+                            continue
+                        descriptor = json.dumps(row.get("descriptor"),
+                            ensure_ascii=False, separators=(",", ":"))
+                        p03_descriptors.setdefault(game_id, {}).setdefault(
+                            descriptor, []).append({
+                                "duration_ms": float(row.get("total_duration_ms", 0.0)),
+                                "candidate_count": float(row.get("candidate_count", 0.0))})
+                    append_internal(game_id, "p04_motion_detection_ms",
+                        p04.get("motion_detection_ms", 0.0))
+                    append_internal(game_id, "p04_diagnostic_payload_ms",
+                        payload.get("p04_diagnostic_payload_ms", 0.0))
+                    append_internal(game_id, "p02_frame_conversion_ms",
+                        p02.get("frame_conversion_ms", 0.0))
+                    append_internal(game_id, "p02_phase_correlation_ms",
+                        p02.get("phase_correlation_ms", 0.0))
+                    for row in payload.get("p04_color_calls", ()):
+                        if isinstance(row, Mapping):
+                            p04_colours.setdefault(game_id, {}).setdefault(
+                                str(row.get("colour") or "unknown"), []).append({
+                                    "duration_ms": float(row.get("duration_ms", 0.0)),
+                                    "candidate_count": float(row.get("candidate_count", 0.0))})
+                    effectiveness = p04_effectiveness.setdefault(game_id, {})
+                    for field in ("descriptor_localization_succeeded",
+                            "motion_candidate_found", "motion_changed_localization",
+                            "motion_confirmed_existing_identity",
+                            "motion_action_correlated_evidence", "reacquisition_triggered",
+                            "reacquisition_completed"):
+                        effectiveness[field] = effectiveness.get(field, 0) + int(
+                            p04.get(field) is True)
         except (OSError, UnicodeError):
             continue
 
@@ -110,6 +225,82 @@ def write_step3_operation_timing_report(
                 f"{_percentile(samples, .95):.3f} | "
                 f"{sum(samples) / len(samples):.3f} |")
         lines.append("")
+    internal_game_ids = [game_id for game_id in ordered_game_ids
+        if game_id in internal_values]
+    if internal_game_ids:
+        lines.extend(["## Internal visual pipeline measurements", "",
+            "Durations are milliseconds per observation. Nested measurements overlap; "
+            "P03/P04 detector association is also included in P06.", ""])
+        for game_id in internal_game_ids:
+            lines.extend([f"### {(game_titles or {}).get(game_id, game_id)}", "",
+                "| Operation | Mean (ms) | P50 (ms) | P95 (ms) |",
+                "|---|---:|---:|---:|"])
+            for key, label in internal_names:
+                samples = internal_values.get(game_id, {}).get(key)
+                if samples:
+                    lines.append(f"| {label} | {sum(samples) / len(samples):.3f} | "
+                        f"{_percentile(samples, .50):.3f} | {_percentile(samples, .95):.3f} |")
+            lines.append("")
+            workloads = p06_workloads.get(game_id, ())
+            if workloads:
+                sums = {field: sum(row.get(field, 0.0) for row in workloads) /
+                    len(workloads) for field in ("candidate_count", "track_count",
+                        "eligible_pair_count", "component_count")}
+                maxima = {field: max((row.get(field, 0.0) for row in workloads),
+                    default=0.0) for field in ("max_component_candidates",
+                        "max_component_tracks", "max_assignment_rows",
+                        "max_assignment_columns")}
+                lines.extend(["| P06 workload | Mean per observation | Maximum observed |",
+                    "|---|---:|---:|"])
+                for field, label in (("candidate_count", "Candidates across detector calls"),
+                        ("track_count", "Tracks across detector calls"),
+                        ("eligible_pair_count", "Eligible pairs"),
+                        ("component_count", "Connected components")):
+                    lines.append(f"| {label} | {sums[field]:.2f} | "
+                        f"{max((row.get(field, 0.0) for row in workloads), default=0.0):.0f} |")
+                for field, label in (("max_component_candidates", "Candidates in one component"),
+                        ("max_component_tracks", "Tracks in one component"),
+                        ("max_assignment_rows", "Assignment matrix rows"),
+                        ("max_assignment_columns", "Assignment matrix columns")):
+                    lines.append(f"| {label} | N/A | {maxima[field]:.0f} |")
+                lines.append("")
+            descriptors = p03_descriptors.get(game_id, {})
+            if descriptors:
+                lines.extend(["| P03 descriptor | Calls | Mean candidates | Mean total detector ms | "
+                    "P95 total detector ms |", "|---|---:|---:|---:|---:|"])
+                for descriptor, rows in sorted(descriptors.items()):
+                    durations = [row["duration_ms"] for row in rows]
+                    mean_candidates = sum(row["candidate_count"] for row in rows) / len(rows)
+                    lines.append(f"| `{descriptor}` | {len(rows)} | {mean_candidates:.2f} | "
+                        f"{sum(durations) / len(durations):.3f} | "
+                        f"{_percentile(durations, .95):.3f} |")
+                lines.append("")
+            colours = p04_colours.get(game_id, {})
+            if colours:
+                lines.extend(["| P04 colour | Calls | Mean candidates | Mean duration (ms) | "
+                    "P50 duration (ms) | P95 duration (ms) |",
+                    "|---|---:|---:|---:|---:|---:|"])
+                for colour, rows in sorted(colours.items()):
+                    durations = [row["duration_ms"] for row in rows]
+                    mean_candidates = sum(row["candidate_count"] for row in rows) / len(rows)
+                    lines.append(f"| {colour} | {len(rows)} | {mean_candidates:.2f} | "
+                        f"{sum(durations) / len(durations):.3f} | "
+                        f"{_percentile(durations, .50):.3f} | "
+                        f"{_percentile(durations, .95):.3f} |")
+                lines.append("")
+            effectiveness = p04_effectiveness.get(game_id, {})
+            if effectiveness:
+                lines.extend(["| P04 effectiveness evidence | Observations |",
+                    "|---|---:|"])
+                for field, label in (("descriptor_localization_succeeded", "Descriptor localized"),
+                        ("motion_candidate_found", "Motion candidate found"),
+                        ("motion_changed_localization", "Motion changed localization"),
+                        ("motion_confirmed_existing_identity", "Motion agreed with descriptor identity"),
+                        ("motion_action_correlated_evidence", "Action-correlated motion evidence"),
+                        ("reacquisition_triggered", "Reacquisition triggered"),
+                        ("reacquisition_completed", "Reacquisition completed")):
+                    lines.append(f"| {label} | {effectiveness.get(field, 0)} |")
+                lines.append("")
     report_path = output / "step3-operation-timings.md"
     report_path.write_text("\n".join(lines), encoding="utf-8")
     return report_path

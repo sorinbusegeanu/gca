@@ -2,7 +2,7 @@ import cv2
 import numpy as np
 import pytest
 
-from agents._gcav4.perception import Detector
+from agents._gcav4.perception import COLOURS, Detector
 from agents._gcav4.behaviour import BehaviourController, combine_scores
 
 
@@ -86,6 +86,136 @@ def test_detector_reuses_component_geometry_and_appearance_features(monkeypatch)
             obj.appearance_signature) for obj in actual_rows] == [
                 (obj.id, obj.point, obj.bbox, obj.confidence,
                     obj.appearance_signature) for obj in expected_rows]
+
+
+def test_detector_pipeline_profile_records_descriptor_and_assignment_work():
+    frame = np.zeros((120, 160, 3), np.uint8)
+    cv2.circle(frame, (50, 50), 9, (0, 165, 255), -1)
+    cv2.circle(frame, (105, 75), 7, (0, 165, 255), -1)
+    detector = Detector()
+    profile = {"p03_calls": [], "p06_calls": []}
+    component_cache, appearance_cache = {}, {}
+    first = detector.detect(frame, ("orange", None, None), now=1.0,
+        component_cache=component_cache, appearance_cache=appearance_cache,
+        pipeline_profile=profile, profile_stage="p03")
+    second = detector.detect(frame, ("orange", "round", "small"), now=1.1,
+        component_cache=component_cache, appearance_cache=appearance_cache,
+        pipeline_profile=profile, profile_stage="p03")
+
+    assert len(first) == len(second) == 2
+    assert [row["descriptor"] for row in profile["p03_calls"]] == [
+        ["orange", None, None], ["orange", "round", "small"]]
+    assert all(row["candidate_count"] == 2 for row in profile["p03_calls"])
+    assert profile["p03_calls"][0]["component_extraction_ms"] >= 0
+    assert profile["p03_calls"][1]["component_extraction_ms"] == 0
+    assert len(profile["p06_calls"]) == 2
+    assert profile["p06_calls"][0]["candidate_count"] == 2
+    assert profile["p06_calls"][0]["eligible_pair_count"] == 0
+    assert profile["p06_calls"][0]["component_count"] == 0
+
+
+def test_component_assignment_profile_reports_dense_dimensions_and_phase_times():
+    components = []
+    profile = {"graph_construction_ms": 0.0,
+        "matrix_construction_ms": 0.0, "hungarian_ms": 0.0}
+    assignment = Detector._component_assignment(
+        [[(0, 1.0), (1, 2.0)], [(0, 1.5)], []], 2,
+        profile=profile, component_records=components)
+
+    assert assignment == {0: 1, 1: 0}
+    assert profile["graph_construction_ms"] >= 0
+    assert profile["matrix_construction_ms"] >= 0
+    assert profile["hungarian_ms"] >= 0
+    assert len(components) == 1
+    assert {key: components[0][key] for key in (
+            "candidate_count", "track_count", "pair_matrix_rows",
+            "pair_matrix_columns", "assignment_matrix_rows",
+            "assignment_matrix_columns")} == {
+        "candidate_count": 2, "track_count": 2, "pair_matrix_rows": 2,
+        "pair_matrix_columns": 2, "assignment_matrix_rows": 2,
+        "assignment_matrix_columns": 4}
+
+
+def test_motion_pipeline_profile_records_color_calls_and_localization_effects():
+    controller = BehaviourController()
+    frame = np.zeros((80, 120, 3), np.uint8)
+    profile = {"p04_color_calls": [], "p04_diagnostic_payload_ms": 0.0}
+    controller._localization_diagnostics_enabled = True
+    controller._motion_preprocess_context = {"frame": frame, "hsv": cv2.cvtColor(
+        frame, cv2.COLOR_BGR2HSV), "component_cache": {},
+        "template_mask_cache": {}, "template_gray_cache": {},
+        "appearance_cache": {}, "pipeline_profile": profile}
+
+    assert controller._motion_player(frame, (), None) is None
+    assert len(profile["p04_color_calls"]) == 12
+    assert {row["colour"] for row in profile["p04_color_calls"]} == {
+        "red", "orange", "yellow", "green", "cyan", "blue", "purple",
+        "pink", "brown", "white", "gray", "black"}
+    assert all(row["duration_ms"] >= 0 and row["candidate_count"] == 0
+        for row in profile["p04_color_calls"])
+    assert profile["p04_diagnostic_payload_ms"] >= 0
+
+
+def test_phase_correlation_reuses_float_frame_and_matches_uint8_reference():
+    first = np.zeros((96, 128, 3), np.uint8)
+    cv2.rectangle(first, (17, 22), (45, 54), (255, 255, 255), -1)
+    cv2.circle(first, (83, 60), 11, (120, 200, 70), -1)
+    transform = np.float32(((1, 0, 3), (0, 1, -2)))
+    second = cv2.warpAffine(first, transform, (128, 96),
+        flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+    previous_gray = cv2.cvtColor(first, cv2.COLOR_BGR2GRAY)
+    current_gray = cv2.cvtColor(second, cv2.COLOR_BGR2GRAY)
+    expected_shift, expected_response = cv2.phaseCorrelate(
+        previous_gray.astype(np.float32), current_gray.astype(np.float32))
+
+    controller = BehaviourController()
+    controller.previous_gray = previous_gray.astype(np.float32)
+    profile = {}
+    controller._estimate_camera_motion(second, profile=profile)
+
+    assert controller.previous_gray.dtype == np.float32
+    assert np.allclose(controller.environment_displacement,
+        (-expected_shift[0], -expected_shift[1]), atol=1e-7)
+    assert controller.environment_motion_confidence == pytest.approx(
+        min(1.0, max(0.0, expected_response)), abs=1e-7)
+    assert profile["frame_conversion_ms"] >= 0
+    assert profile["phase_correlation_ms"] >= 0
+    assert not np.shares_memory(controller.previous_gray, second)
+
+
+def test_phase_correlation_matches_legacy_estimates_on_retained_screenshots():
+    from pathlib import Path
+
+    screenshot_root = Path("data/experiments/V4.5.41-GCA-Starter/20261230T101502Z/episodes")
+    paths = sorted(screenshot_root.glob("*/screenshots/frame-*.jpg"))[:8]
+    if len(paths) < 2:
+        pytest.skip("retained V4.5.41 screenshots are unavailable")
+
+    controller = BehaviourController()
+    previous_gray = None
+    for path in paths:
+        frame = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        assert frame is not None
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        if previous_gray is not None and previous_gray.shape == gray.shape:
+            expected_shift, expected_response = cv2.phaseCorrelate(
+                previous_gray.astype(np.float32), gray.astype(np.float32))
+            expected_displacement = (-float(expected_shift[0]),
+                -float(expected_shift[1]))
+            expected_confidence = min(1.0, max(0.0, float(expected_response)))
+        else:
+            expected_displacement, expected_confidence = None, 0.0
+
+        controller._estimate_camera_motion(frame)
+
+        if expected_displacement is None:
+            assert controller.environment_displacement is None
+        else:
+            assert np.allclose(controller.environment_displacement,
+                expected_displacement, atol=1e-7)
+        assert controller.environment_motion_confidence == pytest.approx(
+            expected_confidence, abs=1e-7)
+        previous_gray = gray
 
 
 def test_visible_target_index_tracks_replaced_and_relocalized_groups():
@@ -189,8 +319,11 @@ def test_motion_pipeline_shared_detection_matches_independent_sequential_trackin
             now=now, **optimized_caches)
         interval = (now - .1, now) if keys else None
         expected = reference._motion_player(frame, keys, interval)
+        pipeline_profile = {"p04_color_calls": [],
+            "p04_diagnostic_payload_ms": 0.0, "p03_calls": [], "p06_calls": []}
         actual = optimized._motion_player_for_observation(frame, keys, interval,
-            hsv=optimized_hsv, **optimized_caches)
+            hsv=optimized_hsv, pipeline_profile=pipeline_profile,
+            **optimized_caches)
 
         def signature(item):
             return None if item is None else (item.id, item.point, item.confidence,
@@ -199,6 +332,7 @@ def test_motion_pipeline_shared_detection_matches_independent_sequential_trackin
         assert signature(actual) == signature(expected)
         assert optimized.motion_id == reference.motion_id
         assert optimized.motion_votes == reference.motion_votes
+        assert len(pipeline_profile["p04_color_calls"]) == len(COLOURS)
         assert {key: tuple(obj.id for obj in rows)
             for key, rows in optimized.motion_detector.tracks.items()} == {
                 key: tuple(obj.id for obj in rows)
@@ -4027,6 +4161,25 @@ def _frame(player=(150, 100), *, collection=True):
     if collection:
         cv2.circle(frame, (175, 100), 7, (0, 133, 255), -1)
     return cv2.imencode(".png", frame)[1].tobytes()
+
+
+def test_visual_pipeline_profile_records_motion_effectiveness_and_reacquisition():
+    controller = BehaviourController()
+    controller.install(_strategy())
+    profile = {"p02": {}, "p03_calls": [], "p04": {},
+        "p04_color_calls": [], "p04_diagnostic_payload_ms": 0.0,
+        "p06_calls": []}
+
+    controller.observe(_frame(), 1.0, diagnostics=True, pipeline_profile=profile)
+
+    assert profile["p04"]["descriptor_localization_succeeded"] is True
+    assert profile["p04"]["motion_candidate_found"] is False
+    assert profile["p04"]["motion_changed_localization"] is False
+    assert profile["p04"]["motion_confirmed_existing_identity"] is False
+    assert profile["p04"]["motion_action_correlated_evidence"] is False
+    assert profile["p04"]["reacquisition_pending_before"] is False
+    assert profile["p04"]["reacquisition_pending_after"] is False
+    assert len(profile["p04_color_calls"]) == 12
 
 
 def _step(key):
@@ -8635,7 +8788,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.41-GCA-Starter"
+    assert label == "V4.5.42-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

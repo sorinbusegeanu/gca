@@ -320,6 +320,9 @@ class GcaV4GameplayMixin:
         timing_enabled = bool(self.debug_dump_enabled or self._trace_writer is not None)
         self._step3_operation_timings = (
             {field: 0.0 for field in _STEP3_OPERATION_TIMINGS} if timing_enabled else None)
+        self._step3_pipeline_profile = ({"p02": {}, "p03_calls": [],
+            "p04": {}, "p04_color_calls": [], "p04_diagnostic_payload_ms": 0.0,
+            "p06_calls": []} if timing_enabled else None)
         self._step3_timing_observation_id = str(
             getattr(observation, "observation_id", "") or "")
         image = observation.image_bytes
@@ -425,7 +428,8 @@ class GcaV4GameplayMixin:
                 previous_step=previous.get("step"), previous_action_id=action_id,
                 physical=physical, observation_id=source_id,
                 diagnostics=self.debug_dump_enabled, localization_eligible=False,
-                operation_timings_ms=self._step3_operation_timings)
+                operation_timings_ms=self._step3_operation_timings,
+                pipeline_profile=self._step3_pipeline_profile)
             self._emit_player_localization_diagnostics(observation, source_id, action_id)
             self._lifecycle_observed_action_ids.add(action_id)
             self._pending_lifecycle_evidence.extend(copy.deepcopy(row)
@@ -460,7 +464,8 @@ class GcaV4GameplayMixin:
                 previous_action_id=previous.get("attempt_id"), physical=physical,
                 observation_id=source_id, diagnostics=self.debug_dump_enabled,
                 localization_eligible=False,
-                operation_timings_ms=self._step3_operation_timings)
+                operation_timings_ms=self._step3_operation_timings,
+                pipeline_profile=self._step3_pipeline_profile)
             self._emit_player_localization_diagnostics(observation, source_id,
                 previous.get("attempt_id"))
             transition_evidence = [row for row in self.behaviour.evidence
@@ -540,7 +545,8 @@ class GcaV4GameplayMixin:
                 previous_action_id=previous.get("attempt_id") if isinstance(previous, Mapping) else None,
                 physical=physical, observation_id=source_id,
                 diagnostics=self.debug_dump_enabled, localization_eligible=active,
-                operation_timings_ms=self._step3_operation_timings)
+                operation_timings_ms=self._step3_operation_timings,
+                pipeline_profile=self._step3_pipeline_profile)
             self._emit_decision_stage_timing("visual_behaviour_observation", stage_started_at, source_id)
             self._emit_player_localization_diagnostics(observation, source_id,
                 previous.get("attempt_id") if isinstance(previous, Mapping) else None)
@@ -603,7 +609,8 @@ class GcaV4GameplayMixin:
                 previous_action_id=(previous.get("attempt_id")
                     if isinstance(previous, Mapping) else None),
                 diagnostics=self.debug_dump_enabled, relocalization_pass=True,
-                operation_timings_ms=self._step3_operation_timings)
+                operation_timings_ms=self._step3_operation_timings,
+                pipeline_profile=self._step3_pipeline_profile)
             self._emit_decision_stage_timing("visual_behaviour_relocalization",
                 stage_started_at, source_id)
             self._emit_player_localization_diagnostics(observation, source_id,
@@ -1084,26 +1091,27 @@ class GcaV4GameplayMixin:
         region_departure_arms = set()
         navigation_by_horizon = {}
         spatial_by_horizon = {}
+        operation_timings = getattr(self, "_step3_operation_timings", None)
         for arm in scores:
             step = steps[arm]
             prediction_horizon = controller.expected_action_horizon(step)
             horizon_key = round(prediction_horizon, 3)
             if horizon_key not in navigation_by_horizon:
                 spatial_started_at = (time.perf_counter()
-                    if self._step3_operation_timings is not None else None)
+                    if operation_timings is not None else None)
                 navigation_by_horizon[horizon_key] = controller.navigation_decision(
                     targets, prediction_horizon)
                 spatial_by_horizon[horizon_key] = controller.spatial_cost_map(
                     targets, prediction_horizon)
-                _record_operation_duration(self._step3_operation_timings,
+                _record_operation_duration(operation_timings,
                     "spatial_analysis_ms", spatial_started_at)
             navigation = navigation_by_horizon[horizon_key]
             evaluation_started_at = (time.perf_counter()
-                if self._step3_operation_timings is not None else None)
+                if operation_timings is not None else None)
             proposed, score, quality, kinds = controller.evaluate(step, targets,
                 navigation=navigation, prediction_horizon=prediction_horizon,
                 spatial_field=spatial_by_horizon[horizon_key])
-            _record_operation_duration(self._step3_operation_timings,
+            _record_operation_duration(operation_timings,
                 "behaviour_evaluation_ms", evaluation_started_at)
             behaviour_scores[arm] = score
             # Only objects that affected this precise proposal can receive its
@@ -1161,6 +1169,12 @@ class GcaV4GameplayMixin:
                 "source_observation_id": getattr(
                     self, "_step3_timing_observation_id", None)})
             self._step3_operation_timings = None
+            pipeline_profile = getattr(self, "_step3_pipeline_profile", None)
+            if isinstance(pipeline_profile, dict):
+                self._emit_debug_event("gcav4.visual_pipeline_profile", {
+                    **pipeline_profile, "source_observation_id": getattr(
+                        self, "_step3_timing_observation_id", None)})
+                self._step3_pipeline_profile = None
         canonical_actions = []
         if action:
             if (action.get("action") == "mouse_move" and not action.get("keys") and
