@@ -64,6 +64,10 @@ def write_step3_operation_timing_report(
         ("p03_template_matching_ms", "P03 full-frame template matching"),
         ("p03_appearance_similarity_ms", "P03 appearance similarity"),
         ("p03_association_ms", "P03 detector association"),
+        ("p03_eligibility_check_ms", "P03 association eligibility checks"),
+        ("p03_track_history_lookup_ms", "P03 track-history lookup"),
+        ("p03_cost_calculation_ms", "P03 association cost calculation"),
+        ("p03_assignment_preparation_ms", "P03 assignment preparation"),
         ("p04_motion_detection_ms", "P04 motion detection"),
         ("p04_diagnostic_payload_ms", "P04 diagnostic construction"),
         ("p02_frame_conversion_ms", "P02 frame conversion"),
@@ -72,6 +76,7 @@ def write_step3_operation_timing_report(
     internal_values: dict[str, dict[str, list[float]]] = {}
     p06_workloads: dict[str, list[dict[str, float]]] = {}
     p03_descriptors: dict[str, dict[str, list[dict[str, float]]]] = {}
+    p03_association_workloads: dict[str, list[dict[str, float]]] = {}
     p04_colours: dict[str, dict[str, list[dict[str, float]]]] = {}
     p04_effectiveness: dict[str, dict[str, int]] = {}
     p04_execution: dict[str, dict[tuple[str, str], int]] = {}
@@ -132,6 +137,12 @@ def write_step3_operation_timing_report(
                         "eligible_pair_count": sum(float(row.get(
                             "eligible_pair_count", 0.0)) for row in p06_calls
                             if isinstance(row, Mapping)),
+                        "spatial_query_result_count": sum(float(row.get(
+                            "spatial_query_result_count", 0.0)) for row in p06_calls
+                            if isinstance(row, Mapping)),
+                        "spatial_query_group_count": sum(float(row.get(
+                            "spatial_query_group_count", 0.0)) for row in p06_calls
+                            if isinstance(row, Mapping)),
                         "component_count": sum(float(row.get("component_count", 0.0))
                             for row in p06_calls if isinstance(row, Mapping))}
                     for row in p06_calls:
@@ -156,7 +167,9 @@ def write_step3_operation_timing_report(
                     p03_fields = ("colour_segmentation_ms", "component_extraction_ms",
                         "descriptor_filter_ms", "shape_size_validation_ms",
                         "appearance_feature_ms", "appearance_template_ms",
-                        "template_matching_ms", "appearance_similarity_ms", "association_ms")
+                        "template_matching_ms", "appearance_similarity_ms", "association_ms",
+                        "eligibility_check_ms", "track_history_lookup_ms",
+                        "cost_calculation_ms", "assignment_preparation_ms")
                     for field in p03_fields:
                         append_internal(game_id, f"p03_{field}", sum(
                             float(row.get(field, 0.0)) for row in p03_calls
@@ -170,6 +183,15 @@ def write_step3_operation_timing_report(
                             descriptor, []).append({
                                 "duration_ms": float(row.get("total_duration_ms", 0.0)),
                                 "candidate_count": float(row.get("candidate_count", 0.0))})
+                    p03_association_workloads.setdefault(game_id, []).append({
+                        field: sum(float(row.get(field, 0.0)) for row in p03_calls
+                            if isinstance(row, Mapping))
+                        for field in ("candidate_track_comparison_count",
+                            "potential_candidate_track_pair_count",
+                            "spatial_query_result_count", "eligibility_check_count",
+                            "track_history_lookup_count",
+                            "track_history_lookup_avoided_count",
+                            "cost_calculation_count")})
                     append_internal(game_id, "p04_motion_detection_ms",
                         p04.get("motion_detection_ms", 0.0))
                     append_internal(game_id, "p04_diagnostic_payload_ms",
@@ -193,9 +215,11 @@ def write_step3_operation_timing_report(
                         effectiveness[field] = effectiveness.get(field, 0) + int(
                             p04.get(field) is True)
                     run_state = p04.get("motion_detection_ran")
-                    run_label = ("ran" if run_state is True else "skipped"
-                        if run_state is False else "unclassified")
-                    reason = str(p04.get("motion_detection_reason") or "unclassified")
+                    reason = str(p04.get("motion_detection_reason") or
+                        "not_invoked_for_decision_path")
+                    run_label = ("ran" if run_state is True else
+                        "not invoked" if reason == "not_invoked_for_decision_path" else
+                        "skipped" if run_state is False else "unclassified")
                     reason_counts = p04_execution.setdefault(game_id, {})
                     key = (run_label, reason)
                     reason_counts[key] = reason_counts.get(key, 0) + 1
@@ -253,6 +277,7 @@ def write_step3_operation_timing_report(
             if workloads:
                 sums = {field: sum(row.get(field, 0.0) for row in workloads) /
                     len(workloads) for field in ("candidate_count", "track_count",
+                        "spatial_query_result_count", "spatial_query_group_count",
                         "eligible_pair_count", "component_count")}
                 maxima = {field: max((row.get(field, 0.0) for row in workloads),
                     default=0.0) for field in ("max_component_candidates",
@@ -262,6 +287,8 @@ def write_step3_operation_timing_report(
                     "|---|---:|---:|"])
                 for field, label in (("candidate_count", "Candidates across detector calls"),
                         ("track_count", "Tracks across detector calls"),
+                        ("spatial_query_result_count", "Spatial-query results"),
+                        ("spatial_query_group_count", "Spatial-query groups"),
                         ("eligible_pair_count", "Eligible pairs"),
                         ("component_count", "Connected components")):
                     lines.append(f"| {label} | {sums[field]:.2f} | "
@@ -271,6 +298,23 @@ def write_step3_operation_timing_report(
                         ("max_assignment_rows", "Assignment matrix rows"),
                         ("max_assignment_columns", "Assignment matrix columns")):
                     lines.append(f"| {label} | N/A | {maxima[field]:.0f} |")
+                lines.append("")
+            association_rows = p03_association_workloads.get(game_id, ())
+            if association_rows:
+                association_measures = (
+                    ("candidate_track_comparison_count", "Candidate-track comparisons"),
+                    ("potential_candidate_track_pair_count", "Potential candidate-track pairs"),
+                    ("spatial_query_result_count", "Spatial-query results"),
+                    ("eligibility_check_count", "Eligibility checks"),
+                    ("track_history_lookup_count", "Track-history lookups"),
+                    ("track_history_lookup_avoided_count", "Repeated track-history lookups avoided"),
+                    ("cost_calculation_count", "Cost calculations"))
+                lines.extend(["| P03 association work | Mean per observation | Maximum per observation |",
+                    "|---|---:|---:|"])
+                for field, label in association_measures:
+                    values = [row.get(field, 0.0) for row in association_rows]
+                    lines.append(f"| {label} | {sum(values) / len(values):.2f} | "
+                        f"{max(values, default=0.0):.0f} |")
                 lines.append("")
             descriptors = p03_descriptors.get(game_id, {})
             if descriptors:

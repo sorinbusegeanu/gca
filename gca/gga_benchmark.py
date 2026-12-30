@@ -9654,3 +9654,25 @@ _VERSION_EXECUTION_PROFILES["V4.5.43-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.43"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.44-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.43-GCA-Starter"],
+    "starter_version": "V4.5.44",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.43-GCA-Starter"]["profile_description"] +
+        "; V4.5.44 caches P03 track association inputs, batches P06 spatial queries, "
+        "and pauses P04 reacquisition discovery until action evidence is available"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.44"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.45-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.44-GCA-Starter"],
+    "starter_version": "V4.5.45",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.44-GCA-Starter"]["profile_description"] +
+        "; V4.5.45 filters colour components below the 18 px/relative-area floor "
+        "and tracks persistent component identities across observations"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.45"}

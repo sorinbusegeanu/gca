@@ -27,6 +27,144 @@ MAX_APPEARANCE_DESCRIPTORS = 12
 MAX_APPEARANCE_EXAMPLES = 4
 MIN_SHAPE_COMPATIBILITY = {"round": .28, "rectangular": .65, "elongated": .58}
 MIN_TEMPLATE_VARIANCE = 4.0
+MIN_COMPONENT_AREA_PX = 18
+MIN_COMPONENT_AREA_FRACTION = .000008
+
+
+@dataclass
+class ComponentRecord:
+    """Persistent identity and lifecycle for one colour-segmented component."""
+    identifier: int
+    bbox: tuple[int, int, int, int]
+    centre: tuple[float, float]
+    colour: str
+    shape: str
+    width: int
+    height: int
+    area: int
+    confidence: float
+    first_seen_observation: object
+    last_seen_observation: object
+    miss_count: int = 0
+    lifecycle_status: str = "provisional"
+    seen_count: int = 1
+
+
+class ComponentRegistry:
+    """Small deterministic, colour-scoped registry for consecutive observations."""
+
+    def __init__(self, *, removal_misses=3):
+        self.removal_misses = max(1, int(removal_misses))
+        self.records = {}
+        self._next_identifier = 1
+        self._last_observation_by_colour = {}
+        self._last_ids_by_colour = {}
+
+    @staticmethod
+    def _overlap(a, b):
+        ax, ay, aw, ah = a
+        bx, by, bw, bh = b
+        left, top = max(ax, bx), max(ay, by)
+        right, bottom = min(ax + aw, bx + bw), min(ay + ah, by + bh)
+        intersection = max(0, right - left) * max(0, bottom - top)
+        union = aw * ah + bw * bh - intersection
+        return intersection / union if union else 0.0
+
+    @staticmethod
+    def _match_cost(record, component):
+        bbox = tuple(int(value) for value in component["bbox"])
+        centre = tuple(float(value) for value in component["centre"])
+        width, height, area = (int(component[name]) for name in
+            ("width", "height", "area"))
+        if record.colour != component["colour"]:
+            return None
+        if (record.shape not in ("unknown", component["shape"]) and
+                component["shape"] != "unknown"):
+            return None
+        size_ratios = (width / max(1, record.width),
+            height / max(1, record.height), area / max(1, record.area))
+        if not (.25 <= size_ratios[0] <= 4.0 and
+                .25 <= size_ratios[1] <= 4.0 and
+                .20 <= size_ratios[2] <= 5.0):
+            return None
+        overlap = ComponentRegistry._overlap(record.bbox, bbox)
+        distance = hypot(centre[0] - record.centre[0],
+            centre[1] - record.centre[1])
+        diagonal = hypot(max(record.width, width), max(record.height, height))
+        radius = max(12.0, diagonal * .75 + record.miss_count * 8.0)
+        if distance > radius and overlap <= .05:
+            return None
+        shape_penalty = (0.0 if record.shape in ("unknown", component["shape"])
+            or component["shape"] == "unknown" else .5)
+        size_error = sum(abs(np.log(max(1e-6, ratio)))
+            for ratio in size_ratios)
+        return (distance / radius + (1.0 - overlap) * .65 +
+            size_error * .12 + shape_penalty)
+
+    def update(self, components, *, colour, observation_id):
+        """Return component IDs aligned with input order; repeats are idempotent."""
+        observation_id = observation_id if observation_id is not None else 0
+        if self._last_observation_by_colour.get(colour) == observation_id:
+            return self._last_ids_by_colour[colour]
+        components = tuple(components)
+        eligible_records = [record for record in self.records.values()
+            if record.colour == colour and record.lifecycle_status != "removed"]
+        possible = []
+        for component_index, component in enumerate(components):
+            for record in eligible_records:
+                cost = self._match_cost(record, component)
+                if cost is not None:
+                    possible.append((cost, record.identifier, component_index))
+        possible.sort()
+        matched_records, matched_components = set(), set()
+        assignments = {}
+        for _cost, identifier, component_index in possible:
+            if identifier in matched_records or component_index in matched_components:
+                continue
+            matched_records.add(identifier)
+            matched_components.add(component_index)
+            assignments[component_index] = identifier
+
+        for record in eligible_records:
+            if record.identifier in matched_records:
+                continue
+            record.miss_count += 1
+            record.lifecycle_status = ("removed" if record.miss_count >=
+                self.removal_misses else "inactive")
+
+        result = []
+        for component_index, component in enumerate(components):
+            identifier = assignments.get(component_index)
+            bbox = tuple(int(value) for value in component["bbox"])
+            centre = tuple(float(value) for value in component["centre"])
+            width, height, area = (int(component[name]) for name in
+                ("width", "height", "area"))
+            if identifier is None:
+                identifier = self._next_identifier
+                self._next_identifier += 1
+                record = ComponentRecord(identifier, bbox, centre, colour,
+                    component.get("shape", "unknown"), width, height, area,
+                    float(component.get("confidence", 1.0)), observation_id,
+                    observation_id)
+                self.records[identifier] = record
+            else:
+                record = self.records[identifier]
+                record.bbox = bbox
+                record.centre = centre
+                record.width, record.height, record.area = width, height, area
+                record.confidence = float(component.get("confidence", 1.0))
+                record.last_seen_observation = observation_id
+                record.miss_count = 0
+                record.seen_count += 1
+                if record.shape == "unknown" and component.get("shape", "unknown") != "unknown":
+                    record.shape = component["shape"]
+                record.lifecycle_status = ("confirmed" if record.seen_count >= 2
+                    else "provisional")
+            result.append(identifier)
+        result = tuple(result)
+        self._last_observation_by_colour[colour] = observation_id
+        self._last_ids_by_colour[colour] = result
+        return result
 
 
 @dataclass(frozen=True)
@@ -55,6 +193,7 @@ class Object:
     appearance_signature: tuple[float, ...] | None = None
     displacement_start_at: float | None = None
     displacement_end_at: float | None = None
+    component_id: int | None = None
 
     def predicted_point(self, seconds):
         seconds = max(0.0, float(seconds))
@@ -171,6 +310,7 @@ class Detector:
         self.appearance_templates = {}
         self.track_appearance_templates = {}
         self._last_identifier = 0
+        self.component_registry = ComponentRegistry()
 
     def __deepcopy__(self, memo):
         """Copy episode-local tracker state while rebuilding its ID counter."""
@@ -180,7 +320,7 @@ class Detector:
         for name in ("tracks", "dormant", "_states", "_last_timestamp",
                      "max_missed_observations", "max_dormant_seconds",
                      "appearance_templates", "track_appearance_templates",
-                     "_last_identifier"):
+                     "_last_identifier", "component_registry"):
             setattr(clone, name, copy.deepcopy(getattr(self, name), memo))
         clone.ids = count(clone._last_identifier + 1)
         return clone
@@ -718,7 +858,14 @@ class Detector:
             "descriptor_filter_ms": 0.0, "shape_size_validation_ms": 0.0,
             "appearance_feature_ms": 0.0, "appearance_similarity_ms": 0.0,
             "template_matching_ms": 0.0, "appearance_template_ms": 0.0,
-            "association_ms": 0.0} if pipeline_profile is not None else None)
+            "association_ms": 0.0, "candidate_track_comparison_count": 0,
+            "potential_candidate_track_pair_count": 0,
+            "eligibility_check_count": 0, "track_history_lookup_count": 0,
+            "track_history_lookup_avoided_count": 0,
+            "cost_calculation_count": 0, "eligibility_check_ms": 0.0,
+            "track_history_lookup_ms": 0.0, "cost_calculation_ms": 0.0,
+            "assignment_preparation_ms": 0.0}
+            if pipeline_profile is not None else None)
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV) if hsv is None else hsv
         height, width = hsv.shape[:2]
         cache_key = (id(hsv), colour, tuple(hsv.shape), hsv.dtype.str)
@@ -740,7 +887,33 @@ class Detector:
                 0, int(components[1]) - 1)
         (kernel_size, count_labels, labels, stats, centers, _mask,
             component_geometry) = components
-        minimum = max(7, int(width * height * .000008))
+        minimum = max(MIN_COMPONENT_AREA_PX,
+            int(width * height * MIN_COMPONENT_AREA_FRACTION))
+        registry_cache_key = (cache_key, "persistent_component_ids")
+        component_ids_by_label = (component_cache.get(registry_cache_key)
+            if component_cache is not None else None)
+        if component_ids_by_label is None:
+            component_observations = []
+            component_labels = []
+            for component_index in range(1, count_labels):
+                x, y, box_width, box_height, area = map(int, stats[component_index])
+                if area < minimum or area / (width * height) > .24:
+                    continue
+                component_observations.append({
+                    "bbox": (x, y, box_width, box_height),
+                    "centre": tuple(map(float, centers[component_index])),
+                    "width": box_width, "height": box_height, "area": area,
+                    "colour": colour, "shape": "unknown", "confidence": 1.0})
+                component_labels.append(component_index)
+            persistent_ids = self.component_registry.update(component_observations,
+                colour=colour, observation_id=now)
+            component_ids_by_label = dict(zip(component_labels, persistent_ids))
+            if component_cache is not None:
+                component_cache[registry_cache_key] = component_ids_by_label
+        component_bbox_ids = {}
+        for component_index, identifier in component_ids_by_label.items():
+            x, y, box_width, box_height, area = map(int, stats[component_index])
+            component_bbox_ids[(x, y, box_width, box_height)] = (area, identifier)
         candidates = []
         descriptor_filter_started_at = perf_counter() if detector_profile is not None else None
         shape_size_validation_ms = 0.0
@@ -810,6 +983,8 @@ class Detector:
             else:
                 state.predict(now)
         previous = tuple(states.values())
+        if detector_profile is not None:
+            detector_profile["track_count"] = len(previous)
         limit = .09 * max(width, height)
         candidate_edges = [[] for _ in candidates]
         if appearance_cache is None:
@@ -817,8 +992,14 @@ class Detector:
         appearance_data = [None] * len(candidates)
         appearance_ready = [False] * len(candidates)
         descriptor_examples = self.appearance_templates.get(descriptor, ())
-        has_track_examples = any(self.track_appearance_templates.get(
-            (descriptor, state.identifier), descriptor_examples) for state in previous)
+        history_started_at = perf_counter() if detector_profile is not None else None
+        track_examples_by_index = [self.track_appearance_templates.get(
+            (descriptor, state.identifier), descriptor_examples) for state in previous]
+        has_track_examples = any(track_examples_by_index)
+        if history_started_at is not None:
+            detector_profile["track_history_lookup_ms"] += (
+                perf_counter() - history_started_at) * 1000.0
+            detector_profile["track_history_lookup_count"] = len(previous)
 
         def appearance_for(index):
             if not appearance_ready[index]:
@@ -846,45 +1027,67 @@ class Detector:
             spatial_query_started_at = perf_counter() if detector_profile is not None else None
             predicted_points = [tuple(float(value) for value in state.state[:2, 0])
                 for state in previous]
+            track_slacks = [min(16.0, state.missed * 4.0 +
+                .15 * hypot(*state.state[2:, 0])) for state in previous]
             group_count = min(8, max(1, (len(previous) + 127) // 128))
             ordered_tracks = sorted(range(len(previous)), key=lambda track_index: (
                 previous[track_index].size,
-                min(16.0, previous[track_index].missed * 4.0 +
-                    .15 * hypot(*previous[track_index].state[2:, 0])), track_index))
+                track_slacks[track_index], track_index))
             group_width = max(1, (len(ordered_tracks) + group_count - 1) // group_count)
             spatial_groups = []
             for start in range(0, len(ordered_tracks), group_width):
                 track_indices = ordered_tracks[start:start + group_width]
                 maximum_track_size = max(previous[i].size for i in track_indices)
-                maximum_prediction_slack = max(min(16.0, previous[i].missed * 4.0 +
-                    .15 * hypot(*previous[i].state[2:, 0])) for i in track_indices)
+                maximum_prediction_slack = max(track_slacks[i] for i in track_indices)
                 spatial_groups.append((track_indices,
                     cKDTree([predicted_points[i] for i in track_indices]),
                     maximum_track_size, maximum_prediction_slack))
             spatial_query_results = 0
-            for index, (point, diameter, _area, _confidence, _bbox) in enumerate(candidates):
-                for track_indices, spatial_index, maximum_track_size, maximum_prediction_slack in spatial_groups:
-                    # The group radius is an upper bound; the original per-track
-                    # radius and size-ratio checks below still define eligibility.
-                    query_radius = max(14.0, min(limit,
-                        1.5 * (diameter + maximum_track_size) + 12.0)) + maximum_prediction_slack
-                    nearby_tracks = spatial_index.query_ball_point(point, query_radius)
+            candidate_points = np.asarray([row[0] for row in candidates], dtype=float)
+            candidate_diameters = [row[1] for row in candidates]
+            comparisons = 0
+            eligibility_checks = 0
+            cost_calculations = 0
+            for track_indices, spatial_index, maximum_track_size, maximum_prediction_slack in spatial_groups:
+                # Batch each group's candidate queries. The per-candidate radius
+                # remains a conservative upper bound; exact track gates below
+                # still define the eligible graph.
+                radii = np.asarray([max(14.0, min(limit,
+                    1.5 * (diameter + maximum_track_size) + 12.0)) +
+                    maximum_prediction_slack for diameter in candidate_diameters],
+                    dtype=float)
+                nearby_by_candidate = spatial_index.query_ball_point(
+                    candidate_points, radii)
+                for index, nearby_tracks in enumerate(nearby_by_candidate):
                     spatial_query_results += len(nearby_tracks)
+                    comparisons += len(nearby_tracks)
+                    point = candidates[index][0]
+                    diameter = candidate_diameters[index]
                     for local_track_index in nearby_tracks:
+                        eligibility_started_at = (perf_counter()
+                            if detector_profile is not None else None)
+                        eligibility_checks += 1
                         track_index = track_indices[local_track_index]
                         state = previous[track_index]
                         predicted = predicted_points[track_index]
-                        distance = dist(point, predicted)
+                        delta_x = point[0] - predicted[0]
+                        delta_y = point[1] - predicted[1]
                         size_ratio = diameter / max(1.0, state.size)
                         local_limit = max(14.0, min(limit,
                             1.5 * (diameter + state.size) + 12.0))
-                        prediction_slack = min(16.0, state.missed * 4.0 +
-                            .15 * hypot(*state.state[2:, 0]))
-                        if distance > local_limit + prediction_slack or not .30 <= size_ratio <= 3.0:
+                        exact_radius = local_limit + track_slacks[track_index]
+                        eligible = (delta_x * delta_x + delta_y * delta_y <=
+                            exact_radius * exact_radius and .30 <= size_ratio <= 3.0)
+                        if eligibility_started_at is not None:
+                            detector_profile["eligibility_check_ms"] += (
+                                perf_counter() - eligibility_started_at) * 1000.0
+                        if not eligible:
                             continue
+                        cost_started_at = (perf_counter()
+                            if detector_profile is not None else None)
+                        distance = hypot(delta_x, delta_y)
                         size_error = abs(np.log(max(1e-6, size_ratio)))
-                        track_examples = self.track_appearance_templates.get(
-                            (descriptor, state.identifier), descriptor_examples)
+                        track_examples = track_examples_by_index[track_index]
                         similarity_started_at = (perf_counter()
                             if detector_profile is not None else None)
                         appearance = self._appearance_similarity(
@@ -898,6 +1101,18 @@ class Detector:
                         cost = (distance + 100.0 * size_error + appearance_penalty +
                             state.identifier * 1e-9 + index * 1e-10)
                         candidate_edges[index].append((track_index, cost))
+                        cost_calculations += 1
+                        if cost_started_at is not None:
+                            detector_profile["cost_calculation_ms"] += (
+                                perf_counter() - cost_started_at) * 1000.0
+            if detector_profile is not None:
+                detector_profile["candidate_track_comparison_count"] = comparisons
+                detector_profile["potential_candidate_track_pair_count"] = (
+                    len(candidates) * len(previous))
+                detector_profile["eligibility_check_count"] = eligibility_checks
+                detector_profile["cost_calculation_count"] = cost_calculations
+                detector_profile["track_history_lookup_avoided_count"] = max(
+                    0, cost_calculations - len(previous))
             if spatial_query_started_at is not None:
                 detector_profile["spatial_query_ms"] = (perf_counter() -
                     spatial_query_started_at) * 1000.0
@@ -925,6 +1140,12 @@ class Detector:
             state = previous[track_index]
             associated[index] = state
             matched.add(state.identifier)
+        if detector_profile is not None:
+            detector_profile["spatial_query_result_count"] = int(p06_profile.get(
+                "spatial_query_result_count", 0))
+            detector_profile["assignment_preparation_ms"] = (
+                float(p06_profile.get("graph_construction_ms", 0.0)) +
+                float(p06_profile.get("matrix_construction_ms", 0.0)))
         current = []
         for index, (point, diameter, area, confidence, bbox) in enumerate(candidates):
             state = associated.get(index)
@@ -953,11 +1174,27 @@ class Detector:
                 displacement_end_at = now
             signature = (appearance_data[index][1]
                 if include_appearance_signature else None)
+            component_match = component_bbox_ids.get(tuple(bbox))
+            component_id = component_match[1] if component_match is not None else None
+            if component_id is None:
+                best_component = None
+                for component_bbox, (component_area, persistent_id) in component_bbox_ids.items():
+                    overlap = ComponentRegistry._overlap(bbox, component_bbox)
+                    if overlap > 0 and (best_component is None or
+                            (overlap, component_area, -persistent_id) > best_component[:3]):
+                        best_component = (overlap, component_area, -persistent_id,
+                            persistent_id)
+                if best_component is not None:
+                    component_id = best_component[3]
+            if component_id is not None and shape is not None:
+                record = self.component_registry.records[component_id]
+                if record.shape == "unknown":
+                    record.shape = shape
             current.append(replace(state.as_object(delta, measured_point=point,
                 appearance_similarity=similarity,
                 displacement_start_at=displacement_start_at,
                 displacement_end_at=displacement_end_at), detector_provenance=descriptor,
-                appearance_signature=signature))
+                appearance_signature=signature, component_id=component_id))
         dormant = {}
         for identifier, state in tuple(states.items()):
             if identifier not in matched and state.missed < self.max_missed_observations:
@@ -976,6 +1213,8 @@ class Detector:
                 operation_timings_ms.get("candidate_association_ms", 0.0) +
                 (perf_counter() - association_started_at) * 1000.0)
         if detector_profile is not None:
+            detector_profile["eligible_pair_count"] = sum(
+                len(edges) for edges in candidate_edges)
             detector_profile["association_ms"] = (perf_counter() -
                 association_started_at) * 1000.0 if association_started_at is not None else 0.0
             detector_profile["total_duration_ms"] = (perf_counter() -

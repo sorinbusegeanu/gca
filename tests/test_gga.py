@@ -398,7 +398,7 @@ def test_benchmark_defaults_to_gga_starter_and_exposes_other_suites() -> None:
     assert defaults.llm_img == 4
     from gca.gga_benchmark import resolve_registered_version
     assert resolve_registered_version(defaults.agent, defaults.benchmark_version) == \
-        "V4.5.43-GCA-Starter"
+        "V4.5.45-GCA-Starter"
     args = parser().parse_args(["--suite", "gga-practice", "--duration-s", "5", "--runs", "2"])
     assert args.duration_s == 5
     assert args.runs == 2
@@ -427,9 +427,22 @@ def test_step3_timing_report_includes_internal_pipeline_measurements(tmp_path):
                     "component_extraction_ms": .2, "descriptor_filter_ms": .3,
                     "shape_size_validation_ms": .1, "appearance_feature_ms": .4,
                     "appearance_template_ms": .5, "template_matching_ms": .2,
-                    "appearance_similarity_ms": .1, "association_ms": 1.0}],
+                    "appearance_similarity_ms": .1, "association_ms": 1.0,
+                    "candidate_track_comparison_count": 6,
+                    "potential_candidate_track_pair_count": 6,
+                    "spatial_query_result_count": 6,
+                    "eligibility_check_count": 6,
+                    "track_history_lookup_count": 2,
+                    "track_history_lookup_avoided_count": 2,
+                    "cost_calculation_count": 4,
+                    "eligibility_check_ms": .15,
+                    "track_history_lookup_ms": .08,
+                    "cost_calculation_ms": .11,
+                    "assignment_preparation_ms": .3}],
                 "p06_calls": [{"candidate_count": 3, "track_count": 2,
                     "eligible_pair_count": 4, "component_count": 1,
+                    "spatial_query_result_count": 6,
+                    "spatial_query_group_count": 2,
                     "spatial_query_ms": .6, "graph_construction_ms": .1,
                     "matrix_construction_ms": .2, "hungarian_ms": .3,
                     "components": [{"candidate_count": 3, "track_count": 2,
@@ -448,7 +461,12 @@ def test_step3_timing_report_includes_internal_pipeline_measurements(tmp_path):
                 "p04_color_calls": [{"colour": "cyan", "duration_ms": 2.0,
                     "candidate_count": 7}],
                 "p04_diagnostic_payload_ms": .25}},
+        {"event_type": "gcav4.visual_pipeline_profile", "episode_id": "ep:blarglike",
+            "payload": {"p04": {}}},
     ]
+    events[-1]["payload"] = {key: events[1]["payload"][key]
+        for key in ("p02", "p03_calls", "p06_calls")}
+    events[-1]["payload"]["p04"] = {}
     (event_dir / "events.jsonl").write_text("\n".join(
         json.dumps(event) for event in events) + "\n", encoding="utf-8")
 
@@ -457,12 +475,16 @@ def test_step3_timing_report_includes_internal_pipeline_measurements(tmp_path):
 
     text = report.read_text(encoding="utf-8")
     assert "| P06 spatial query | 0.600 | 0.600 | 0.600 |" in text
+    assert "| P03 association eligibility checks | 0.150 | 0.150 | 0.150 |" in text
     assert "| P03 colour segmentation | 1.100 | 1.100 | 1.100 |" in text
-    assert "| P04 diagnostic construction | 0.250 | 0.250 | 0.250 |" in text
+    assert "| P04 diagnostic construction | 0.125 | 0.125 | 0.237 |" in text
     assert "| P02 phase correlation | 2.000 | 2.000 | 2.000 |" in text
     assert "| cyan | 1 | 7.00 | 2.000 | 2.000 |" in text
     assert "`[\"green\",null,null]`" in text
     assert "| ran | `tracking_uncertain` | 1 |" in text
+    assert "| not invoked | `not_invoked_for_decision_path` | 1 |" in text
+    assert "| Candidate-track comparisons | 6.00 | 6 |" in text
+    assert "| Spatial-query results | 6.00 | 6 |" in text
     args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V1.1"])
     assert args.benchmark_version == "V1.1"
 

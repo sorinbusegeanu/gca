@@ -2,8 +2,126 @@ import cv2
 import numpy as np
 import pytest
 
-from agents._gcav4.perception import COLOURS, Detector
+from agents._gcav4.perception import (COLOURS, ComponentRegistry, Detector,
+    MIN_COMPONENT_AREA_FRACTION, MIN_COMPONENT_AREA_PX)
 from agents._gcav4.behaviour import BehaviourController, combine_scores
+
+
+def _component(x, y, *, colour="green", shape="round", width=8, height=8,
+               area=64):
+    return {"bbox": (x, y, width, height),
+        "centre": (x + width / 2, y + height / 2), "colour": colour,
+        "shape": shape, "width": width, "height": height, "area": area,
+        "confidence": .9}
+
+
+def test_component_registry_preserves_identity_across_stable_and_moved_frames():
+    registry = ComponentRegistry()
+    first = registry.update([_component(20, 30)], colour="green", observation_id=1)
+    repeated = registry.update([_component(20, 30)], colour="green", observation_id=1)
+    second = registry.update([_component(24, 31)], colour="green", observation_id=2)
+
+    assert repeated == first
+    assert second == first
+    record = registry.records[first[0]]
+    assert record.lifecycle_status == "confirmed"
+    assert record.first_seen_observation == 1
+    assert record.last_seen_observation == 2
+    assert record.centre == (28.0, 35.0)
+
+
+def test_component_registry_keeps_separated_similar_components_distinct():
+    registry = ComponentRegistry()
+    identifiers = registry.update([_component(10, 20), _component(180, 20)],
+        colour="green", observation_id=1)
+    moved = registry.update([_component(14, 20), _component(176, 20)],
+        colour="green", observation_id=2)
+
+    assert len(set(identifiers)) == 2
+    assert moved == identifiers
+
+
+def test_component_registry_allocates_ids_and_retains_identity_through_misses():
+    registry = ComponentRegistry(removal_misses=3)
+    initial = registry.update([_component(10, 10)], colour="green", observation_id=1)
+    registry.update([_component(10, 10), _component(120, 10)],
+        colour="green", observation_id=2)
+    new_id = max(registry.records)
+    assert new_id != initial[0]
+
+    registry.update([], colour="green", observation_id=3)
+    assert registry.records[initial[0]].lifecycle_status == "inactive"
+    returned = registry.update([_component(12, 10), _component(120, 10)],
+        colour="green", observation_id=4)
+    assert returned[0] == initial[0]
+    assert registry.records[initial[0]].lifecycle_status == "confirmed"
+    registry.update([], colour="green", observation_id=5)
+    registry.update([], colour="green", observation_id=6)
+    registry.update([], colour="green", observation_id=7)
+    assert registry.records[initial[0]].lifecycle_status == "removed"
+
+
+def test_component_registry_requires_matching_colour_and_shape():
+    registry = ComponentRegistry()
+    first = registry.update([_component(30, 30)], colour="green", observation_id=1)
+    other_colour = registry.update([_component(30, 30, colour="orange")],
+        colour="orange", observation_id=2)
+    other_shape = registry.update([_component(30, 30, shape="rectangular")],
+        colour="green", observation_id=3)
+
+    assert first[0] != other_colour[0]
+    assert first[0] != other_shape[0]
+
+
+def test_detector_records_shape_from_accepted_descriptor_candidate():
+    frame = np.zeros((120, 160, 3), np.uint8)
+    cv2.circle(frame, (70, 60), 9, (0, 255, 0), -1)
+    detector = Detector()
+
+    detected = detector.detect(frame, ("green", "round", "small"), now=1.0)
+
+    assert len(detected) == 1
+    assert detector.component_registry.records[detected[0].component_id].shape == "round"
+
+
+def test_detector_applies_absolute_and_relative_component_area_thresholds():
+    assert MIN_COMPONENT_AREA_PX == 18
+    assert MIN_COMPONENT_AREA_FRACTION == .000008
+    frame = np.zeros((100, 100, 3), np.uint8)
+    cv2.rectangle(frame, (10, 10), (14, 13), (0, 255, 0), -1)  # 20 px
+    cv2.rectangle(frame, (40, 10), (42, 15), (0, 255, 0), -1)  # 18 px
+    cv2.rectangle(frame, (70, 10), (74, 12), (0, 255, 0), -1)  # 15 px
+    components = Detector._connected_colour_components(
+        cv2.cvtColor(frame, cv2.COLOR_BGR2HSV), "green")
+    areas = [int(components[3][index, cv2.CC_STAT_AREA])
+        for index in range(1, components[1])]
+    assert sorted(areas) == [15, 18, 20]
+    detected = Detector().detect(frame, ("green", None, None), now=1.0)
+    assert [item.bbox for item in detected] == [(10, 10, 5, 4), (40, 10, 3, 6)]
+
+    larger_frame = np.zeros((1700, 1700, 3), np.uint8)
+    cv2.rectangle(larger_frame, (10, 10), (14, 13), (0, 255, 0), -1)
+    relative_floor = int(1700 * 1700 * MIN_COMPONENT_AREA_FRACTION)
+    assert relative_floor == 23
+    assert Detector().detect(larger_frame, ("green", None, None), now=1.0) == []
+
+
+def test_retained_blarglike_panel_uses_18_pixel_area_floor():
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "data/experiments/V4.5.43-GCA-Starter/20261230T122344Z/green-round-tiny-diagnostic-438/threshold-sweep-input-original-panel.png"
+    frame = cv2.imread(str(path))
+    assert frame is not None and frame.shape == (480, 800, 3)
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    components = Detector._connected_colour_components(hsv, "green")
+    areas = [int(components[3][index, cv2.CC_STAT_AREA])
+        for index in range(1, components[1])]
+    before = sum(area >= 7 for area in areas)
+    after = sum(area >= 18 for area in areas)
+
+    assert before == 233
+    assert after == 0
+    assert Detector().detect(frame, ("green", "round", "tiny"), now=1.0) == []
 
 
 def test_detector_preserves_multiple_same_colour_tracks():
@@ -15,6 +133,30 @@ def test_detector_preserves_multiple_same_colour_tracks():
     second = detector.detect(frame, ("green", None, None))
     assert len(first) == 2
     assert {item.id for item in first} == {item.id for item in second}
+    assert {item.component_id for item in first} == {
+        item.component_id for item in second}
+    assert all(item.component_id is not None for item in first)
+
+
+def test_component_ids_and_descriptor_outputs_are_repeatable():
+    frames = []
+    for offset in (0, 4):
+        frame = np.zeros((180, 260, 3), np.uint8)
+        cv2.circle(frame, (60 + offset, 60), 9, (0, 255, 0), -1)
+        cv2.rectangle(frame, (160 + offset, 80), (185 + offset, 94),
+            (0, 255, 0), -1)
+        frames.append(frame)
+    descriptor = ("green", None, None)
+    outputs = []
+    for _ in range(2):
+        detector = Detector()
+        observations = [detector.detect(frame, descriptor, now=timestamp)
+            for frame, timestamp in zip(frames, (1.0, 1.1))]
+        outputs.append([[(item.id, item.component_id, item.point, item.bbox,
+            item.confidence) for item in row] for row in observations])
+    assert outputs[0] == outputs[1]
+    assert [item[1] for item in outputs[0][0]] == [
+        item[1] for item in outputs[0][1]]
 
 
 def test_detector_reuses_colour_components_without_changing_descriptor_results(monkeypatch):
@@ -114,6 +256,65 @@ def test_detector_pipeline_profile_records_descriptor_and_assignment_work():
     assert profile["p06_calls"][0]["component_count"] == 0
 
 
+def test_detector_association_profile_separates_pair_work_and_cost_stages():
+    frame_a = np.zeros((180, 240, 3), np.uint8)
+    frame_b = np.zeros_like(frame_a)
+    for x, y in ((45, 55), (115, 90), (185, 130)):
+        cv2.circle(frame_a, (x, y), 9, (0, 255, 0), -1)
+        cv2.circle(frame_b, (x + 2, y - 1), 9, (0, 255, 0), -1)
+    detector = Detector()
+    descriptor = ("green", "round", "tiny")
+    detector.detect(frame_a, descriptor, now=1.0)
+    profile = {"p03_calls": [], "p06_calls": []}
+
+    detector.detect(frame_b, descriptor, now=1.1, pipeline_profile=profile)
+
+    row = profile["p03_calls"][0]
+    assert row["candidate_track_comparison_count"] >= \
+        profile["p06_calls"][0]["eligible_pair_count"]
+    assert row["spatial_query_result_count"] == row["candidate_track_comparison_count"]
+    assert row["eligibility_check_count"] == row["candidate_track_comparison_count"]
+    assert row["track_history_lookup_count"] == row["track_count"]
+    assert row["cost_calculation_count"] == profile["p06_calls"][0]["eligible_pair_count"]
+    assert row["eligibility_check_ms"] >= 0
+    assert row["track_history_lookup_ms"] >= 0
+    assert row["cost_calculation_ms"] >= 0
+    assert row["assignment_preparation_ms"] >= 0
+
+
+def test_p06_batches_candidate_queries_per_spatial_group(monkeypatch):
+    from agents._gcav4 import perception
+
+    frame_a = np.zeros((360, 520, 3), np.uint8)
+    frame_b = np.zeros_like(frame_a)
+    for index in range(150):
+        x = 8 + (index % 25) * 20
+        y = 8 + (index // 25) * 55
+        cv2.circle(frame_a, (x, y), 4, (0, 255, 0), -1)
+        cv2.circle(frame_b, (x + (4 if index % 2 else -3), y), 4,
+            (0, 255, 0), -1)
+
+    exact = perception.cKDTree
+    query_shapes = []
+    class RecordingTree:
+        def __init__(self, points):
+            self.tree = exact(points)
+        def query_ball_point(self, points, radii):
+            query_shapes.append((np.asarray(points).ndim, len(points)))
+            return self.tree.query_ball_point(points, radii)
+
+    detector = Detector()
+    descriptor = ("green", "round", "tiny")
+    detector.detect(frame_a, descriptor, now=1.0)
+    monkeypatch.setattr(perception, "cKDTree", RecordingTree)
+
+    detector.detect(frame_b, descriptor, now=1.1)
+
+    assert query_shapes
+    assert all(ndim == 2 for ndim, _count in query_shapes)
+    assert max(count for _ndim, count in query_shapes) > 1
+
+
 def test_p06_grouped_spatial_queries_keep_all_exactly_eligible_associations(monkeypatch):
     from agents._gcav4 import perception
 
@@ -130,8 +331,8 @@ def test_p06_grouped_spatial_queries_keep_all_exactly_eligible_associations(monk
     class AllTrackTree:
         def __init__(self, points):
             self.count = len(points)
-        def query_ball_point(self, _point, _radius):
-            return list(range(self.count))
+        def query_ball_point(self, points, _radius):
+            return [list(range(self.count)) for _point in points]
 
     reference = Detector()
     optimized = Detector()
@@ -177,6 +378,65 @@ def test_p04_conditional_motion_runs_for_uncertain_identity_and_skips_stable_tra
         action_confirmed=True, keys=("ArrowRight",),
         descriptor_action_alignment=0.1, reacquisition_pending=False)
     assert run and reason == "tracking_uncertain"
+
+
+def test_p04_waits_for_action_evidence_during_unestablished_reacquisition():
+    from agents._gcav4.perception import Object
+    controller = BehaviourController()
+    candidate = Object(2, (80, 60), 12, .95, None)
+
+    run, reason = controller._motion_detection_decision(candidate,
+        action_confirmed=False, keys=(), descriptor_action_alignment=0.0,
+        reacquisition_pending=True, action_interval_available=False)
+
+    assert run is False
+    assert reason == "reacquisition_waiting_for_action_evidence"
+
+    run, reason = controller._motion_detection_decision(candidate,
+        action_confirmed=True, keys=("ArrowRight",), descriptor_action_alignment=0.0,
+        reacquisition_pending=True, action_interval_available=True)
+
+    assert run is True
+    assert reason == "reacquisition"
+
+    controller.motion_id = (("green", None, None), 17)
+    run, reason = controller._motion_detection_decision(candidate,
+        action_confirmed=False, keys=(), descriptor_action_alignment=0.0,
+        reacquisition_pending=True, action_interval_available=False)
+    assert run is True
+    assert reason == "reacquisition"
+
+
+def test_p04_profile_classifies_observations_without_visual_discovery():
+    from agents._gcav4.behaviour import BehaviourController
+
+    controller = BehaviourController()
+    controller.install(_strategy(mode="fixed"))
+    profile = {"p04": {}}
+
+    controller.observe(_frame(), 1.0, localization_eligible=False,
+        pipeline_profile=profile)
+
+    assert profile["p04"]["motion_detection_ran"] is False
+    assert profile["p04"]["motion_detection_reason"] == "lifecycle_ineligible"
+
+
+def test_p04_reacquisition_waits_without_action_interval_in_observe():
+    from agents._gcav4.behaviour import BehaviourController
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    controller.reacquisition_pending = True
+    profile = {"p04_color_calls": [], "p04_diagnostic_payload_ms": 0.0}
+
+    controller.observe(_frame(), 1.0, previous_step=_step("ArrowRight"),
+        previous_action_id="not-yet-executed", physical="pending",
+        pipeline_profile=profile)
+
+    assert profile["p04"]["motion_detection_ran"] is False
+    assert profile["p04"]["motion_detection_reason"] == \
+        "reacquisition_waiting_for_action_evidence"
+    assert profile["p04_color_calls"] == []
 
 
 def test_component_assignment_profile_reports_dense_dimensions_and_phase_times():
@@ -1823,7 +2083,7 @@ def test_target_selection_preserves_distinct_nested_object_inside_player_region(
 
     frame = np.zeros((200, 300, 3), np.uint8)
     cv2.circle(frame, (100, 100), 12, (0, 255, 255), -1)
-    cv2.circle(frame, (100, 100), 2, (230, 230, 230), -1)
+    cv2.circle(frame, (100, 100), 3, (230, 230, 230), -1)
     cv2.rectangle(frame, (200, 140), (226, 166), (230, 230, 230), 2)
     strategy = _strategy()
     strategy["guidance"] = [{"behaviour": "approach",
@@ -8856,7 +9116,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.43-GCA-Starter"
+    assert label == "V4.5.45-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

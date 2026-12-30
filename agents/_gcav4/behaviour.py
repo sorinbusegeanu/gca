@@ -896,9 +896,13 @@ class BehaviourController:
 
     def _motion_detection_decision(self, descriptor_candidate, *,
             action_confirmed, keys, descriptor_action_alignment,
-            reacquisition_pending, previous_localization_source=None):
+            reacquisition_pending, previous_localization_source=None,
+            action_interval_available=False):
         """Keep full discovery for uncertain identity or unverified movement."""
         if reacquisition_pending:
+            if (self.motion_id is None and not (action_confirmed and keys and
+                    action_interval_available)):
+                return False, "reacquisition_waiting_for_action_evidence"
             return True, "reacquisition"
         if descriptor_candidate is None:
             return True, "descriptor_missing_or_ambiguous"
@@ -956,6 +960,11 @@ class BehaviourController:
         self._localization_rejection_reason = None
         self._selected_localization_source = None
         self.last_localization_diagnostics = None
+        p04_profile = (pipeline_profile.setdefault("p04", {})
+            if pipeline_profile is not None else None)
+        if p04_profile is not None:
+            p04_profile.setdefault("motion_detection_ran", False)
+            p04_profile.setdefault("motion_detection_reason", None)
         self.now = now
         self._predicted_target_cache.clear()
         self._spatial_pair_cache.clear()
@@ -1001,6 +1010,8 @@ class BehaviourController:
         if physical == "completed" and previous_step and previous_step.get("mouse_position"):
             self.cursor = tuple(previous_step["mouse_position"])
         if not image:
+            if p04_profile is not None:
+                p04_profile["motion_detection_reason"] = "missing_screenshot"
             if self._localization_diagnostics_enabled:
                 self.last_localization_diagnostics = {
                     "source_observation_id": self.observation_id,
@@ -1017,6 +1028,8 @@ class BehaviourController:
         frame = cv2.imdecode(np.frombuffer(image, np.uint8), cv2.IMREAD_COLOR)
         record_operation("screenshot_decode_ms", decode_started_at)
         if frame is None:
+            if p04_profile is not None:
+                p04_profile["motion_detection_reason"] = "screenshot_decode_failed"
             if self._localization_diagnostics_enabled:
                 self.last_localization_diagnostics = {
                     "source_observation_id": self.observation_id,
@@ -1051,11 +1064,18 @@ class BehaviourController:
             confirmed = bool(localization_eligible and previous_action_id and
                 physical == "completed" and previous_step and action_interval_recorded)
             keys = self.movement_keys(previous_step or {}) if confirmed else ()
+            if reacquisition_pending_before:
+                run_motion, motion_run_reason = self._motion_detection_decision(
+                    None, action_confirmed=confirmed, keys=keys,
+                    descriptor_action_alignment=0.0,
+                    reacquisition_pending=True,
+                    action_interval_available=action_interval is not None)
+            else:
+                run_motion, motion_run_reason = True, "initial_localization"
             motion_started_at = (time.perf_counter()
-                if operation_timings_ms is not None or pipeline_profile is not None else None)
-            motion_run_reason = ("initial_localization" if not reacquisition_pending_before
-                else "reacquisition")
-            motion_player = self._motion_player_for_observation(frame, keys,
+                if run_motion and (operation_timings_ms is not None or
+                    pipeline_profile is not None) else None)
+            motion_player = (self._motion_player_for_observation(frame, keys,
                 action_interval if confirmed else None,
                 hsv=hsv, component_cache=component_cache,
                 template_mask_cache=template_mask_cache,
@@ -1063,15 +1083,15 @@ class BehaviourController:
                 appearance_cache=appearance_cache,
                 pipeline_profile=pipeline_profile,
                 **({"operation_timings_ms": operation_timings_ms}
-                    if operation_timings_ms is not None else {}))
+                    if operation_timings_ms is not None else {})) if run_motion else None)
             record_operation("motion_detection_ms", motion_started_at)
             if pipeline_profile is not None:
                 p04_profile = pipeline_profile.setdefault("p04", {})
                 p04_profile["motion_detection_ms"] = p04_profile.get(
-                    "motion_detection_ms", 0.0) + (time.perf_counter() -
-                        motion_started_at) * 1000.0
+                    "motion_detection_ms", 0.0) + ((time.perf_counter() -
+                        motion_started_at) * 1000.0 if motion_started_at is not None else 0.0)
                 p04_profile.update({
-                    "motion_detection_ran": True,
+                    "motion_detection_ran": bool(run_motion),
                     "motion_detection_reason": motion_run_reason,
                     "descriptor_localization_succeeded": False,
                     "motion_candidate_found": motion_player is not None,
@@ -1165,7 +1185,8 @@ class BehaviourController:
                 descriptor_candidate, action_confirmed=action_confirmed, keys=keys,
                 descriptor_action_alignment=descriptor_action_alignment,
                 reacquisition_pending=reacquisition_pending_before,
-                previous_localization_source=previous_localization_source)
+                previous_localization_source=previous_localization_source,
+                action_interval_available=action_interval is not None)
             motion_started_at = (time.perf_counter()
                 if run_motion and (operation_timings_ms is not None or
                     pipeline_profile is not None) else None)
@@ -1314,6 +1335,13 @@ class BehaviourController:
                 self._localization_rejection_reason = "missing_localization_anchor"
         elif self._localization_diagnostics_enabled:
             self._localization_rejection_reason = "lifecycle_not_active"
+        if p04_profile is not None and p04_profile.get("motion_detection_reason") is None:
+            p04_profile["motion_detection_ran"] = False
+            p04_profile["motion_detection_reason"] = (
+                "lifecycle_ineligible" if not localization_eligible else
+                "non_visual_localization_mode" if self.strategy is not None and
+                    self.strategy.get("player", {}).get("mode") != "visual" else
+                "localization_not_attempted")
         if self.player is not None:
             self.last_player_point = self.player.point
         if self.player is not None and self.player.confidence >= .65:
