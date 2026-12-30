@@ -16,19 +16,22 @@ def test_component_memory_uses_detector_identity_and_descriptor_association():
 
     assert len(detected) == 1
     component = detected[0]
-    memory = detector.component_memory[component.id]
-    assert component.component_id == component.id
-    assert memory == {"component_id": component.id, "bbox": component.bbox,
-        "colour": "green", "descriptor": ("green", "round", "small"),
-        "descriptors": (("green", "round", "small"),),
-        "last_seen_observation": 1.0}
+    memory = detector.component_memory[component.component_id]
+    assert component.component_id != component.id
+    assert memory["component_id"] == component.component_id
+    assert memory["bbox"] == component.bbox
+    assert memory["colour"] == "green"
+    assert memory["descriptor"] == ("green", "round", "small")
+    assert memory["descriptors"] == (("green", "round", "small"),)
+    assert memory["last_seen_observation"] == 1.0
 
     moved = np.zeros_like(frame)
     cv2.circle(moved, (73, 60), 9, (0, 255, 0), -1)
     updated = detector.detect(moved, ("green", "round", "small"), now=1.1)
     assert updated[0].id == component.id
-    assert detector.component_memory[component.id]["bbox"] == updated[0].bbox
-    assert detector.component_memory[component.id]["last_seen_observation"] == 1.1
+    assert updated[0].component_id == component.component_id
+    assert detector.component_memory[component.component_id]["bbox"] == updated[0].bbox
+    assert detector.component_memory[component.component_id]["last_seen_observation"] == 1.1
 
 
 def test_detector_applies_absolute_and_relative_component_area_thresholds():
@@ -121,6 +124,87 @@ def test_component_memory_shares_identity_across_matching_descriptors():
     assert memory["descriptors"] == (("green", None, None),
         ("green", "round", "small"))
     assert len({row.component_id for row in broad}) == len(broad)
+
+
+def test_component_identity_is_unique_and_persistent_across_descriptor_updates():
+    first = np.zeros((180, 260, 3), np.uint8)
+    cv2.circle(first, (60, 60), 9, (0, 255, 0), -1)
+    cv2.circle(first, (190, 120), 9, (0, 255, 0), -1)
+    moved = np.zeros_like(first)
+    cv2.circle(moved, (64, 61), 9, (0, 255, 0), -1)
+    cv2.circle(moved, (186, 118), 9, (0, 255, 0), -1)
+    detector = Detector()
+    descriptor = ("green", "round", "small")
+
+    first_view = detector.detect(first, descriptor, now=1.0,
+        observation_id="o1")
+    broad_view = detector.detect(first, ("green", None, None), now=1.0,
+        observation_id="o1")
+    second_view = detector.detect(moved, descriptor, now=1.1,
+        observation_id="o2")
+    second_broad = detector.detect(moved, ("green", None, None), now=1.1,
+        observation_id="o2")
+
+    by_x = lambda rows: sorted(rows, key=lambda row: row.point[0])
+    assert [row.component_id for row in by_x(first_view)] == [
+        row.component_id for row in by_x(broad_view)]
+    assert [row.component_id for row in by_x(first_view)] == [
+        row.component_id for row in by_x(second_view)]
+    assert [row.component_id for row in by_x(second_view)] == [
+        row.component_id for row in by_x(second_broad)]
+    assert len({row.component_id for row in second_view}) == 2
+
+
+def test_descriptor_change_inherits_the_shared_colour_track_identity():
+    first = np.zeros((140, 180, 3), np.uint8)
+    cv2.circle(first, (70, 60), 9, (0, 255, 0), -1)
+    second = np.zeros_like(first)
+    cv2.circle(second, (73, 62), 9, (0, 255, 0), -1)
+    detector = Detector()
+
+    detector.observe_components(first, now=1.0, observation_id="o1",
+        colours=("green",))
+    original = detector.detect(first, ("green", "round", "small"), now=1.0,
+        observation_id="o1")[0]
+    detector.observe_components(second, now=1.1, observation_id="o2",
+        colours=("green",))
+    updated = detector.detect(second, ("green", None, "small"), now=1.1,
+        observation_id="o2")[0]
+
+    assert updated.component_id == original.component_id
+
+
+def test_unchanged_component_preserves_detection_origin_and_stationary_interval():
+    frame = np.zeros((120, 160, 3), np.uint8)
+    cv2.circle(frame, (70, 60), 9, (0, 255, 0), -1)
+    detector = Detector()
+    descriptor = ("green", "round", "small")
+    first = detector.detect(frame, descriptor, now=1.0,
+        observation_id="observation-1")[0]
+    second = detector.detect(frame.copy(), descriptor, now=1.1,
+        observation_id="observation-2")[0]
+
+    assert second.component_id == first.component_id
+    assert second.reused_unchanged
+    assert second.observation_id == "observation-2"
+    assert second.source_observation_id == "observation-1"
+    assert second.detected_at == 1.0
+    assert second.displacement == (0.0, 0.0)
+    assert second.displacement_start_at == 1.0
+    assert second.displacement_end_at == 1.1
+
+
+def test_scaled_motion_observation_preserves_source_area_threshold():
+    frame = np.zeros((480, 800, 3), np.uint8)
+    cv2.rectangle(frame, (100, 100), (104, 103), (0, 255, 0), -1)
+    detector = Detector()
+
+    components = detector.observe_components(frame, now=1.0,
+        observation_id="scaled-source", colours=("green",))
+
+    assert len(components) == 1
+    assert components[0].bbox is not None
+    assert components[0].bbox[2] * components[0].bbox[3] >= 18
 
 
 def test_component_identity_deduplicates_matching_guidance_rows():
@@ -575,10 +659,10 @@ def test_local_assignment_is_deterministic_and_uses_each_track_once():
     assert profile["local_matching_count"] == 2
 
 
-def test_motion_pipeline_profile_records_color_calls_and_localization_effects():
+def test_motion_pipeline_profile_records_shared_component_calls():
     controller = BehaviourController()
     frame = np.zeros((80, 120, 3), np.uint8)
-    profile = {"p04_color_calls": [], "p04_diagnostic_payload_ms": 0.0}
+    profile = {"shared_component_calls": [], "p04_diagnostic_payload_ms": 0.0}
     controller._localization_diagnostics_enabled = True
     controller._motion_preprocess_context = {"frame": frame, "hsv": cv2.cvtColor(
         frame, cv2.COLOR_BGR2HSV), "component_cache": {},
@@ -586,12 +670,12 @@ def test_motion_pipeline_profile_records_color_calls_and_localization_effects():
         "appearance_cache": {}, "pipeline_profile": profile}
 
     assert controller._motion_player(frame, (), None) is None
-    assert len(profile["p04_color_calls"]) == 12
-    assert {row["colour"] for row in profile["p04_color_calls"]} == {
+    assert len(profile["shared_component_calls"]) == 12
+    assert {row["colour"] for row in profile["shared_component_calls"]} == {
         "red", "orange", "yellow", "green", "cyan", "blue", "purple",
         "pink", "brown", "white", "gray", "black"}
-    assert all(row["duration_ms"] >= 0 and row["candidate_count"] == 0
-        for row in profile["p04_color_calls"])
+    assert all(row["candidate_count"] == 0
+        for row in profile["shared_component_calls"])
     assert profile["p04_diagnostic_payload_ms"] >= 0
 
 
@@ -802,11 +886,88 @@ def test_motion_pipeline_shared_detection_matches_independent_sequential_trackin
         assert signature(actual) == signature(expected)
         assert optimized.motion_id == reference.motion_id
         assert optimized.motion_votes == reference.motion_votes
-        assert len(pipeline_profile["p04_color_calls"]) == len(COLOURS)
+        assert len(pipeline_profile["shared_component_calls"]) == len(COLOURS)
         assert {key: tuple(obj.id for obj in rows)
             for key, rows in optimized.motion_detector.tracks.items()} == {
                 key: tuple(obj.id for obj in rows)
                 for key, rows in reference.motion_detector.tracks.items()}
+
+
+def test_motion_validation_can_restrict_to_player_colour_without_dropping_other_votes():
+    controller = BehaviourController()
+    controller.motion_votes[777] = (2.0, frozenset({(1, 0)}))
+    frame = np.zeros((120, 160, 3), np.uint8)
+    cv2.circle(frame, (70, 60), 9, (0, 255, 0), -1)
+    profile = {"shared_component_calls": []}
+
+    controller._motion_player_for_observation(frame, (), None,
+        hsv=cv2.cvtColor(frame, cv2.COLOR_BGR2HSV), component_cache={},
+        template_mask_cache={}, template_gray_cache={}, appearance_cache={},
+        pipeline_profile=profile, colours=("green",))
+
+    assert [row["colour"] for row in profile["shared_component_calls"]] == ["green"]
+    assert controller.motion_votes[777][0] == pytest.approx(1.74)
+
+
+def test_motion_action_validation_reuses_descriptor_component_candidates(monkeypatch):
+    controller = BehaviourController()
+    controller.bootstrap_movement_bindings = {
+        "ArrowRight": "right", "ArrowDown": "down"}
+    frame = np.zeros((120, 160, 3), np.uint8)
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+
+    def unexpected_discovery(*_args, **_kwargs):
+        raise AssertionError("shared descriptor candidates should avoid rediscovery")
+
+    monkeypatch.setattr(controller.detector, "observe_components", unexpected_discovery)
+    for now, key, displacement, interval in (
+            (1.1, "ArrowRight", (4.0, 0.0), (1.0, 1.1)),
+            (1.2, "ArrowDown", (0.0, 4.0), (1.1, 1.2))):
+        candidate = Object(id=4, point=(60.0, 60.0), size=18.0,
+            confidence=.9, displacement=displacement,
+            displacement_start_at=interval[0], displacement_end_at=interval[1],
+            bbox=(51, 51, 18, 18), component_id=1001,
+            observation_id=f"obs-{now}", source_observation_id=f"obs-{now}")
+        selected = controller._motion_player_for_observation(frame, (key,), interval,
+            hsv=hsv, component_cache={}, template_mask_cache={},
+            template_gray_cache={}, appearance_cache={},
+            shared_candidates=(candidate,))
+
+    assert selected is not None
+    assert selected.component_id == 1001
+    assert controller.motion_id == 1001
+    assert len(controller.motion_votes[1001][1]) == 2
+
+
+def test_initial_motion_discovery_is_seeded_once_then_requires_action_evidence(monkeypatch):
+    controller = BehaviourController()
+    controller.bootstrap_movement_bindings = {"ArrowRight": "right"}
+    calls = []
+    monkeypatch.setattr(controller, "_motion_player_for_observation",
+        lambda *args, **kwargs: calls.append(kwargs.get("pipeline_profile")) or None)
+
+    first_profile = {"p04": {}}
+    controller.observe(_frame(), 1.0, pipeline_profile=first_profile)
+    assert first_profile["p04"]["motion_detection_reason"] == \
+        "initial_localization_baseline"
+    assert first_profile["p04"]["motion_detection_ran"]
+
+    idle_profile = {"p04": {}}
+    controller.observe(_frame(), 1.1, pipeline_profile=idle_profile)
+    assert idle_profile["p04"]["motion_detection_reason"] == \
+        "awaiting_confirmed_action_evidence"
+    assert not idle_profile["p04"]["motion_detection_ran"]
+
+    step = {"keys": ["ArrowRight"], "duration_ms": 200}
+    assert controller.dispatched(step, (), action_id="bootstrap-move")
+    action_profile = {"p04": {}}
+    controller.observe(_frame(), 1.3, previous_step=step,
+        previous_action_id="bootstrap-move", physical="completed",
+        pipeline_profile=action_profile)
+    assert action_profile["p04"]["motion_detection_reason"] == \
+        "initial_action_correlated_motion"
+    assert action_profile["p04"]["motion_detection_ran"]
+    assert len(calls) == 2
 
 
 def test_motion_detector_skips_unused_appearance_features_without_changing_tracks(monkeypatch):
@@ -2394,7 +2555,7 @@ def test_repeated_blocked_route_retains_target_and_promotes_lateral_detour():
     cv2.circle(image, (175, 100), 7, (0, 133, 255), -1)
     screenshot = cv2.imencode(".png", image)[1].tobytes()
     cpu.observe(screenshot, 1.0)
-    blocked_id = cpu.targets()[0][2].id
+    blocked_id = cpu.targets()[0][2].component_id
     for index in range(3):
         started = 1.0 + index * 1.1
         cpu.observe(screenshot, started)
@@ -2407,7 +2568,7 @@ def test_repeated_blocked_route_retains_target_and_promotes_lateral_detour():
             previous_action_id=action_id)
         assert result["movement_status"] == "blocked"
     selected = cpu.targets()
-    assert selected[0][2].id == blocked_id
+    assert selected[0][2].component_id == blocked_id
     assert cpu.target_failures.get(("collect", ("orange", None, "small"), blocked_id), 0) == 3
     _, detour_score, _, detour_behaviours = cpu.evaluate(_step("ArrowUp"), selected)
     assert detour_score > 0 and "collect" in detour_behaviours
@@ -5611,14 +5772,15 @@ def test_observe_compares_descriptor_and_action_correlated_player_identity():
     assert controller.localization_source == "action_correlated"
 
 
-def test_motion_player_confidence_and_geometry_are_scaled_to_source_frame():
+def test_motion_player_uses_shared_component_geometry_in_source_frame():
     from agents._gcav4.behaviour import BehaviourController
     from agents._gcav4.perception import Object
 
     controller = BehaviourController()
     controller.motion_id = 17
     controller.motion_votes[17] = (3.2, frozenset({(1, 0), (0, 1)}))
-    detected = Object(17, (100, 50), 12, .7, (4, -2), bbox=(94, 44, 12, 12))
+    detected = Object(17, (100, 50), 12, .7, (4, -2), bbox=(94, 44, 12, 12),
+        component_id=17)
     controller.motion_detector.detect = lambda *_args, **_kwargs: [detected]
     result = controller._motion_player(np.zeros((640, 1280, 3), np.uint8), ())
     assert result.point == (200, 100)
@@ -5633,10 +5795,11 @@ def test_motion_identity_confidence_decays_and_drops_below_execution_threshold()
     from agents._gcav4.perception import Object
 
     controller = BehaviourController()
-    identity = (("green", None, None), 17)
+    identity = 17
     controller.motion_id = identity
     controller.motion_votes[identity] = (2.2, frozenset({(1, 0), (0, 1)}))
-    detected = Object(17, (100, 50), 12, .7, None, bbox=(94, 44, 12, 12))
+    detected = Object(17, (100, 50), 12, .7, None, bbox=(94, 44, 12, 12),
+        component_id=17)
     controller.motion_detector.detect = lambda *_args, **_kwargs: [detected]
     first = controller._motion_player(np.zeros((640, 1280, 3), np.uint8), ())
     assert first is not None and first.confidence < .65
@@ -8158,12 +8321,12 @@ def test_selected_target_identity_survives_temporary_detection_loss():
     strategy["guidance"] = [strategy["guidance"][0]]
     cpu.install(strategy)
     cpu.observe(_frame(), 1.0)
-    target_id = cpu.targets()[0][2].id
+    target_id = cpu.targets()[0][2].component_id
     cpu.observe(_frame(collection=False), 1.1)
     assert cpu.targets() == ()
     assert cpu.selected_target == ("collect", ("orange", None, "small"), target_id)
     cpu.observe(_frame(), 1.2)
-    assert cpu.targets()[0][2].id == target_id
+    assert cpu.targets()[0][2].component_id == target_id
 
 
 def test_selected_target_is_released_when_detection_disappears():
@@ -8174,14 +8337,14 @@ def test_selected_target_is_released_when_detection_disappears():
     strategy["guidance"] = [strategy["guidance"][0]]
     cpu.install(strategy)
     cpu.observe(_frame(), 1.0)
-    target_id = cpu.targets()[0][2].id
+    target_id = cpu.targets()[0][2].component_id
     cpu.observe(_frame(collection=False), 1.1)
     cpu.observe(_frame(collection=False), 1.2)
     cpu.observe(_frame(collection=False), 1.3)
     assert cpu.targets() == ()
     assert cpu.selected_target is not None
     cpu.observe(_frame(), 1.4)
-    assert cpu.targets()[0][2].id == target_id
+    assert cpu.targets()[0][2].component_id == target_id
 
 
 def test_reliably_reacquired_target_restores_selection_eligibility():
@@ -8193,7 +8356,7 @@ def test_reliably_reacquired_target_restores_selection_eligibility():
     cpu.install(strategy)
     cpu.observe(_frame(), 1.0)
     target = cpu.targets()[0][2]
-    identity = ("collect", ("orange", None, "small"), target.id)
+    identity = ("collect", ("orange", None, "small"), target.component_id)
     cpu.target_failures[identity] = 3
     cpu.target_failure_positions[identity] = target.point
     assert cpu.targets()[0][2].id == target.id
@@ -8346,7 +8509,7 @@ def test_target_failure_history_survives_temporary_detection_loss():
     strategy["guidance"] = [strategy["guidance"][0]]
     cpu.install(strategy)
     cpu.observe(_frame(), 1.0)
-    target_id = cpu.visible[0][2][0].id
+    target_id = cpu.visible[0][2][0].component_id
     identity = ("collect", ("orange", None, "small"), target_id)
     cpu.target_failures[identity] = 2
     cpu.target_failure_positions[identity] = (175, 100)
@@ -8538,7 +8701,8 @@ def test_target_state_expires_with_detector_track_lifecycle():
     strategy["guidance"] = [strategy["guidance"][0]]
     cpu.install(strategy)
     cpu.observe(_frame(), 1.0)
-    identity = ("collect", ("orange", None, "small"), cpu.visible[0][2][0].id)
+    identity = ("collect", ("orange", None, "small"),
+        cpu.visible[0][2][0].component_id)
     cpu.target_failures[identity] = 3
     cpu.target_progress[identity] = {"cumulative_progress": 10}
     cpu.selected_target = identity
@@ -8803,7 +8967,7 @@ def test_reached_visible_target_is_not_immediately_selected_again():
     cpu.observe(_frame(), 1.0)
     step = _step("ArrowRight")
     assert cpu.dispatched(step, ("collect",), action_id="reach-1")
-    target_id = cpu.pending.targets[0][2].id
+    target_id = cpu.pending.targets[0][2].component_id
     identity = ("collect", ("orange", None, "small"), target_id)
     cpu.target_failures[identity] = 3
     cpu.target_failure_positions[identity] = (175, 100)
@@ -8813,7 +8977,7 @@ def test_reached_visible_target_is_not_immediately_selected_again():
     result = cpu.observe(_frame((160, 100)), 1.4, previous_action_id="reach-1")
     assert result["outcomes"][0]["outcome"] == "reached"
     target_id = result["outcomes"][0]["target_id"]
-    assert cpu.targets()[0][2].id == target_id
+    assert cpu.targets()[0][2].component_id == target_id
     assert cpu.selected_target == ("collect", ("orange", None, "small"), target_id)
     assert cpu.target_failures[identity] == 3
     assert not any(identity[2] == target_id for identity in cpu.resolved_targets)
@@ -9248,7 +9412,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.55-GCA-Starter"
+    assert label == "V4.5.62-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -9879,11 +10043,15 @@ def test_moka_candidate_records_include_ids_boxes_centres_and_motion():
     ], .8)]
     candidates = controller.visual_candidates("observation-1")
     assert candidates == [{"candidate_id": "c1", "detector_id": 7,
+        "component_id": None,
         "descriptor": {"colour": "orange", "shape": None, "size": "small"},
+        "descriptors": [{"colour": "orange", "shape": None, "size": "small"}],
         "bbox": [22, 35, 18, 14], "centre": [31, 42],
         "confidence": .9,
         "displacement": [2, -1], "velocity": [4, -2],
-        "behaviours": ["collect"], "observation_id": "observation-1"}]
+        "behaviours": ["collect"], "observation_id": "observation-1",
+        "source_observation_id": None, "detected_at": None,
+        "reused_unchanged": False}]
 
 
 def test_moka_candidate_annotation_marks_boxes_with_response_ids():
@@ -9964,13 +10132,15 @@ def test_descriptor_prompt_omits_candidates_and_screenshot_annotations(tmp_path)
     cv2.rectangle(frame, (20, 25), (39, 42), (0, 130, 255), -1)
     controller = BehaviourController()
     controller.visible = [("collect", ("orange", None, "small"), [
-        Object(7, (30, 34), 20, .9, None, bbox=(20, 25, 20, 18))], .8)]
+        Object(7, (30, 34), 20, .9, None, bbox=(20, 25, 20, 18),
+            component_id=1_000_000_007)], .8)]
     candidates = controller.visual_candidates("frame-1")
     controller.register_semantic_objects([{"candidate_id": "c1", "object_type": "battery",
         "gameplay_role": "survival resource", "behaviour": "collect", "priority": .9,
         "target": {"colour": "orange", "shape": None, "size": "small"},
         "bbox_normalized": None}], candidates, frame)
-    assert controller.semantic_objects[("orange", None, "small")][0]["object_type"] == "battery"
+    assert controller.detector.component_memory[1_000_000_007]["semantics"][(
+        "orange", None, "small")]["object_type"] == "battery"
     assert len(controller.detector.appearance_templates[("orange", None, "small")]) == 1
 
     image_path = tmp_path / "frame.png"
@@ -10034,7 +10204,8 @@ def test_strategy_harvest_applies_descriptor_object_classes_without_candidate_gr
     assert policy.behaviour.strategy["guidance"] == [{"behaviour": "collect",
         "target": {"colour": "orange", "shape": None, "size": "small"},
         "priority": .9}]
-    assert not policy.behaviour.semantic_objects
+    assert not any(record.get("semantics")
+        for record in policy.behaviour.detector.component_memory.values())
     policy.behaviour.observe(frame, 1.3)
     tracked = next(obj for behaviour, descriptor, objects, _priority
         in policy.behaviour.visible if behaviour == "collect" and descriptor[0] == "orange"
@@ -10214,9 +10385,11 @@ def test_similar_candidate_semantics_remain_bound_to_their_tracker_ids():
     controller = BehaviourController()
     descriptor = {"colour": "orange", "shape": None, "size": "small"}
     candidates = [
-        {"candidate_id": "c1", "detector_id": 4, "descriptor": descriptor,
+        {"candidate_id": "c1", "detector_id": 4, "component_id": 1_000_000_004,
+            "descriptor": descriptor,
             "bbox": [21, 31, 18, 18]},
-        {"candidate_id": "c2", "detector_id": 9, "descriptor": descriptor,
+        {"candidate_id": "c2", "detector_id": 9, "component_id": 1_000_000_009,
+            "descriptor": descriptor,
             "bbox": [76, 31, 18, 18]},
     ]
     controller.register_semantic_objects([
@@ -10228,13 +10401,12 @@ def test_similar_candidate_semantics_remain_bound_to_their_tracker_ids():
             "bbox_normalized": None},
     ], candidates, frame)
 
-    assert controller.semantic_tracks[(('orange', None, 'small'), 4)][
-        "object_type"] == "battery"
-    assert controller.semantic_tracks[(('orange', None, 'small'), 9)][
-        "object_type"] == "hazard"
+    assert controller.detector.component_memory[1_000_000_004]["semantics"][
+        ("orange", None, "small")]["object_type"] == "battery"
+    assert controller.detector.component_memory[1_000_000_009]["semantics"][
+        ("orange", None, "small")]["object_type"] == "hazard"
     controller.reset_episode_context()
-    assert not controller.semantic_tracks
-    assert not controller.semantic_objects
+    assert not controller.detector.component_memory
 
 
 def test_capability_health_requires_observed_v4_success():

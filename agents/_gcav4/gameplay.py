@@ -19,7 +19,7 @@ from PIL import Image, ImageOps
 
 from harnesses.actions import ActionPlan
 from harnesses.base import Decision
-from agents._gcav4.behaviour import combine_scores
+from agents._gcav4.behaviour import combine_scores, _component_id
 from agents._gcav4.start_restart import StartRestart, _classify_lifecycle, _ground_ocr_button_labels_in_visual_rectangles
 
 
@@ -642,7 +642,7 @@ class GcaV4GameplayMixin:
             self._emit_debug_event("gcastarter.target_navigation", {
                 "state": "target_available",
                 "navigation_mode": navigation.get("mode", "reactive"),
-                "target_id": selection["targets"][0][2].id,
+                "target_id": _component_id(selection["targets"][0][2]),
                 "source_observation_id": source_id})
         if native:
             action_id = uuid4().hex
@@ -657,7 +657,7 @@ class GcaV4GameplayMixin:
             if named_action_names:
                 self._action_records[action_id]["named_action_names"] = named_action_names
                 self._action_records[action_id]["named_action_target_ids"] = [
-                    row[2].id for row in selection.get("targets", ())]
+                    _component_id(row[2]) for row in selection.get("targets", ())]
             self._last_native_action = {"attempt_id": action_id, "step": step,
                 "action": native, "arm": chosen_arm, "lifecycle": False}
             self.behaviour.dispatched(step, kinds, action_id=action_id,
@@ -697,7 +697,7 @@ class GcaV4GameplayMixin:
             "localization_eligible": bool(active),
             "localization_source": self.behaviour.localization_source,
             "target_located": bool(targets),
-            "targets": [{"kind": kind, "id": obj.id, "point": obj.point,
+            "targets": [{"kind": kind, "id": _component_id(obj), "point": obj.point,
                          "priority": priority}
                         for kind, _, obj, priority in targets],
             "guided_behaviours": list(kinds),

@@ -9785,3 +9785,81 @@ _VERSION_EXECUTION_PROFILES["V4.5.55-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.55"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.56-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.55-GCA-Starter"],
+    "starter_version": "V4.5.56",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.55-GCA-Starter"]["profile_description"] +
+        "; V4.5.56 uses shared incremental component observations for motion discovery, "
+        "allocates physical component identities independently from detector track IDs, "
+        "and stores object semantics in component memory"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.56"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.57-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.55-GCA-Starter"],
+    "starter_version": "V4.5.57",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.55-GCA-Starter"]["profile_description"] +
+        "; V4.5.57 shares component IDs and semantics without unconditional "
+        "per-observation color priming"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.57"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.58-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.55-GCA-Starter"],
+    "starter_version": "V4.5.58",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.55-GCA-Starter"]["profile_description"] +
+        "; V4.5.58 seeds pre-strategy motion discovery once and requires confirmed "
+        "action evidence for subsequent discovery"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.58"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.59-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.55-GCA-Starter"],
+    "starter_version": "V4.5.59",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.55-GCA-Starter"]["profile_description"] +
+        "; V4.5.59 preserves the 18-pixel source-area floor for scaled shared "
+        "motion observations and reuses their prepared frame within an observation"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.59"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.60-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.55-GCA-Starter"],
+    "starter_version": "V4.5.60",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.55-GCA-Starter"]["profile_description"] +
+        "; V4.5.60 limits descriptor-backed motion validation to the player's "
+        "declared colour and retains all-colour recovery discovery"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.60"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.61-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.55-GCA-Starter"],
+    "starter_version": "V4.5.61",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.55-GCA-Starter"]["profile_description"] +
+        "; V4.5.61 retains all-colour discovery during tracking uncertainty and "
+        "motion-identity validation"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.61"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.62-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.55-GCA-Starter"],
+    "starter_version": "V4.5.62",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.55-GCA-Starter"]["profile_description"] +
+        "; V4.5.62 reuses the current descriptor component candidates for "
+        "action-correlated motion validation"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.62"}

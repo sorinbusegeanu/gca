@@ -117,7 +117,8 @@ class Strategy:
             kind, descriptor, target_id = selected
             current = next((obj for group, identity, objects, _priority in
                 policy.behaviour.visible if group == kind and identity == descriptor
-                for obj in objects if obj.id == target_id), None)
+                for obj in objects if (obj.component_id if obj.component_id is not None
+                    else obj.id) == target_id), None)
             if current is not None:
                 relative = ([round((current.point[0] - player.point[0]) /
                     max(1, policy.behaviour.viewport[0]), 3),

@@ -57,6 +57,10 @@ class Object:
     displacement_start_at: float | None = None
     displacement_end_at: float | None = None
     component_id: int | None = None
+    observation_id: str | None = None
+    source_observation_id: str | None = None
+    detected_at: float | None = None
+    reused_unchanged: bool = False
 
     def predicted_point(self, seconds):
         seconds = max(0.0, float(seconds))
@@ -173,8 +177,15 @@ class Detector:
         self.appearance_templates = {}
         self.track_appearance_templates = {}
         self._last_identifier = 0
+        self.component_ids = count(1_000_000_001)
         self.component_memory = {}
         self._component_identity_by_track = {}
+        self._last_component_identifier = 1_000_000_000
+        self._component_ids_by_frame_bbox = {}
+        self._component_frame_token = None
+        self._shared_working_frame_token = None
+        self._shared_working_frame = None
+        self._shared_working_hsv = None
         self.incremental_detection_enabled = True
         self.incremental_full_reconcile_interval = 20
         self._incremental_frame = None
@@ -193,6 +204,10 @@ class Detector:
                      "appearance_templates", "track_appearance_templates",
                      "_last_identifier", "component_memory",
                      "_component_identity_by_track",
+                     "_last_component_identifier", "_component_ids_by_frame_bbox",
+                     "_component_frame_token",
+                     "_shared_working_frame_token", "_shared_working_frame",
+                     "_shared_working_hsv",
                      "incremental_detection_enabled",
                      "incremental_full_reconcile_interval",
                      "_incremental_frame", "_incremental_frame_observation",
@@ -200,7 +215,109 @@ class Detector:
                      "_incremental_candidates"):
             setattr(clone, name, copy.deepcopy(getattr(self, name), memo))
         clone.ids = count(clone._last_identifier + 1)
+        clone.component_ids = count(clone._last_component_identifier + 1)
         return clone
+
+    def _component_id_for(self, descriptor, track_id, bbox):
+        """Return the stable physical ID associated by detector tracking."""
+        descriptor = tuple(descriptor)
+        track_key = (descriptor, int(track_id))
+        component_id = self._component_identity_by_track.get(track_key)
+        frame_key = (descriptor[0], tuple(int(value) for value in bbox))
+        frame_component_id = self._component_ids_by_frame_bbox.get(frame_key)
+        if component_id is None:
+            component_id = frame_component_id
+            if component_id is None:
+                component_id = next(self.component_ids)
+                self._last_component_identifier = component_id
+            self._component_identity_by_track[track_key] = component_id
+        self._component_ids_by_frame_bbox[frame_key] = component_id
+        return component_id
+
+    def observe_components(self, bgr, *, hsv=None, now=None, observation_id=None,
+            colours=COLOURS, operation_timings_ms=None, component_cache=None,
+            template_mask_cache=None, appearance_cache=None,
+            template_gray_cache=None, pipeline_profile=None, profile_stage="p04",
+            max_width=640):
+        """Return incremental component views from the shared detector collection."""
+        if now is None:
+            now = monotonic()
+        source_height, source_width = bgr.shape[:2]
+        scale = (min(1.0, float(max_width) / source_width)
+            if max_width is not None and source_width > max_width else 1.0)
+        if scale < 1.0:
+            working_token = (id(bgr), float(now), int(max_width))
+            if working_token == self._shared_working_frame_token:
+                working, hsv = (self._shared_working_frame,
+                    self._shared_working_hsv)
+            else:
+                working_width = max(1, int(round(source_width * scale)))
+                working_height = max(1, int(round(source_height * scale)))
+                working = cv2.resize(bgr, (working_width, working_height),
+                    interpolation=cv2.INTER_AREA)
+                hsv = cv2.cvtColor(working, cv2.COLOR_BGR2HSV)
+                self._shared_working_frame_token = working_token
+                self._shared_working_frame = working
+                self._shared_working_hsv = hsv
+        else:
+            working = bgr
+            if hsv is None:
+                hsv = cv2.cvtColor(working, cv2.COLOR_BGR2HSV)
+        component_cache = {} if component_cache is None else component_cache
+        template_mask_cache = ({} if template_mask_cache is None else
+            template_mask_cache)
+        appearance_cache = {} if appearance_cache is None else appearance_cache
+        template_gray_cache = {} if template_gray_cache is None else template_gray_cache
+        observed = []
+        profile_rows = (pipeline_profile.setdefault("shared_component_calls", [])
+            if pipeline_profile is not None else None)
+        for colour in dict.fromkeys(colours):
+            rows = self.detect(working, (colour, None, None), hsv=hsv, now=now,
+                observation_id=observation_id, incremental=True,
+                minimum_component_area_px=max(1, int(
+                    MIN_COMPONENT_AREA_PX * scale * scale + .999999)),
+                operation_timings_ms=operation_timings_ms,
+                component_cache=component_cache,
+                template_mask_cache=template_mask_cache,
+                appearance_cache=appearance_cache,
+                template_gray_cache=template_gray_cache,
+                include_appearance_signature=False,
+                pipeline_profile=pipeline_profile, profile_stage=profile_stage)
+            if scale < 1.0:
+                for item in rows:
+                    bbox = (tuple(int(round(value / scale)) for value in item.bbox)
+                        if item.bbox is not None else None)
+                    if bbox is not None:
+                        self._component_ids_by_frame_bbox[(colour, bbox)] = \
+                            self._component_id_for((colour, None, None), item.id,
+                                item.bbox)
+                        record = self.component_memory.get(item.component_id)
+                        if record is not None:
+                            record["bbox"] = bbox
+                    observed.append(replace(item,
+                        point=tuple(float(value / scale) for value in item.point),
+                        size=float(item.size / scale),
+                        displacement=(tuple(float(value / scale)
+                            for value in item.displacement)
+                            if item.displacement is not None else None),
+                        velocity=tuple(float(value / scale) for value in item.velocity),
+                        filtered_point=(tuple(float(value / scale)
+                            for value in item.filtered_point)
+                            if item.filtered_point is not None else None),
+                        bbox=bbox,
+                        position_uncertainty=float(item.position_uncertainty / scale),
+                        velocity_uncertainty=float(item.velocity_uncertainty / scale),
+                        state_covariance=(tuple(float(value / (scale * scale))
+                            for value in item.state_covariance)
+                            if item.state_covariance else ())))
+            else:
+                observed.extend(rows)
+            if profile_rows is not None:
+                profile_rows.append({"colour": colour, "candidate_count": len(rows)})
+        return tuple(sorted(observed, key=lambda item: (
+            item.bbox[1] if item.bbox else item.point[1],
+            item.bbox[0] if item.bbox else item.point[0],
+            item.component_id or 0)))
 
     @staticmethod
     def _boxes_intersect(first, second):
@@ -231,9 +348,16 @@ class Detector:
             merged.append(tuple(current))
         return tuple(merged)
 
-    def _prepare_incremental_frame(self, bgr, now):
+    def _prepare_incremental_frame(self, bgr, now, observation_id=None):
         context = self._incremental_frame_context
-        if context is not None and context["observation_id"] == now:
+        observation_token = (float(now), str(observation_id)
+            if observation_id is not None else None)
+        same_frame = (context is not None and
+            context.get("observation_token") == observation_token and
+            self._incremental_frame is not None and
+            self._incremental_frame.shape == bgr.shape and
+            np.array_equal(self._incremental_frame, bgr))
+        if same_frame:
             return context
         previous = self._incremental_frame
         previous_observation = self._incremental_frame_observation
@@ -274,7 +398,15 @@ class Detector:
                     full_frame, reason, regions = True, "large_or_fragmented_delta", ()
         self._incremental_frame = bgr.copy()
         self._incremental_frame_observation = now
-        context = {"observation_id": now, "previous_observation_id": previous_observation,
+        context = {"observation_id": now, "observation_token": observation_token,
+            "source_observation_id": (str(observation_id)
+                if observation_id is not None else None),
+            "previous_observation_id": previous_observation,
+            "frame_identity": id(bgr),
+            # Candidate caches are keyed by the caller's decoded-frame object,
+            # not by the private copy retained for frame-delta analysis.
+            "previous_frame_identity": (context.get("frame_identity")
+                if context is not None else None),
             "previous_frame": previous, "regions": regions, "full_frame": full_frame,
             "reason": reason, "changed_fraction": changed_fraction}
         self._incremental_frame_context = context
@@ -598,6 +730,12 @@ class Detector:
         """Whether a descriptor track is still inside its active/dormant lifetime."""
         return int(identifier) in self._states.get(tuple(descriptor), {})
 
+    def has_component(self, component_id):
+        """Whether any detector track still owns a physical component identity."""
+        component_id = int(component_id)
+        return component_id in self.component_memory and component_id in set(
+            self._component_identity_by_track.values())
+
     @staticmethod
     def _local_assignment(candidate_edges, *, profile=None):
         """Match sparse local edges in deterministic cost order without a matrix."""
@@ -778,7 +916,8 @@ class Detector:
                template_mask_cache=None, appearance_cache=None,
                template_gray_cache=None, include_appearance_signature=True,
                pipeline_profile=None, profile_stage="p03",
-               incremental=True):
+               incremental=True, observation_id=None,
+               minimum_component_area_px=MIN_COMPONENT_AREA_PX):
         if (not isinstance(descriptor, (tuple, list)) or len(descriptor) != 3 or
                 descriptor[0] not in COLOURS or
                 descriptor[1] is not None and descriptor[1] not in SHAPES or
@@ -812,17 +951,45 @@ class Detector:
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV) if hsv is None else hsv
         height, width = hsv.shape[:2]
         descriptor = tuple(descriptor)
-        frame_context = (self._prepare_incremental_frame(bgr, now) if incremental
+        frame_context = (self._prepare_incremental_frame(bgr, now, observation_id)
+            if incremental
             else {"observation_id": now, "previous_observation_id": None,
                 "previous_frame": None, "regions": (), "full_frame": True,
                 "reason": "incremental_disabled_for_call", "changed_fraction": 1.0})
         previous_candidate_cache = (self._incremental_candidates.get(descriptor)
             if incremental else None)
         same_observation_cache = (previous_candidate_cache is not None and
-            previous_candidate_cache["observation_id"] == now)
+            previous_candidate_cache["observation_id"] == now and
+            previous_candidate_cache.get("frame_identity") == id(bgr) and
+            previous_candidate_cache.get("source_observation_id") ==
+                (str(observation_id) if observation_id is not None else None))
         prior_observation_cache = (previous_candidate_cache is not None and
             previous_candidate_cache["observation_id"] ==
-                frame_context["previous_observation_id"])
+                frame_context["previous_observation_id"] and
+            previous_candidate_cache.get("frame_identity") ==
+                frame_context.get("previous_frame_identity"))
+        frame_token = (id(bgr), now)
+        if self._component_frame_token != frame_token:
+            self._component_frame_token = frame_token
+            self._component_ids_by_frame_bbox = {}
+        if same_observation_cache and previous_candidate_cache.get("objects") is not None:
+            current = list(previous_candidate_cache["objects"])
+            if detector_profile is not None:
+                detector_profile.update({"incremental_mode": "same_observation_reuse",
+                    "reused_candidate_count": len(current),
+                    "candidate_count": len(current),
+                    "total_duration_ms": (perf_counter() - detector_started_at) * 1000.0})
+                p06_profile = {"descriptor": list(descriptor),
+                    "candidate_count": len(current), "track_count": 0,
+                    "eligible_pair_count": 0, "spatial_query_ms": 0.0,
+                    "spatial_query_result_count": 0,
+                    "spatial_query_group_count": 0, "local_matching_ms": 0.0,
+                    "local_matching_edge_count": 0, "local_matching_count": 0,
+                    "association_algorithm": "same_observation_cache"}
+                pipeline_profile.setdefault("p06_calls", []).append(p06_profile)
+                pipeline_profile.setdefault(f"{profile_stage}_calls", []).append(
+                    detector_profile)
+            return current
         can_increment = (incremental and (same_observation_cache or
             (self.incremental_detection_enabled and not frame_context["full_frame"] and
                 prior_observation_cache))
@@ -842,6 +1009,7 @@ class Detector:
             else:
                 prior_rows = previous_candidate_cache["candidates"]
                 old_appearance = previous_candidate_cache["appearance"]
+                old_origins = previous_candidate_cache.get("origins", {})
                 expanded_regions = list(regions)
                 margin = 12
                 while True:
@@ -877,6 +1045,11 @@ class Detector:
                         candidates.append(row)
                         if row[4] in old_appearance:
                             reused_appearance[row[4]] = old_appearance[row[4]]
+                candidate_origins = {row[4]: old_origins.get(row[4], {
+                    "source_observation_id": previous_candidate_cache.get(
+                        "source_observation_id"),
+                    "detected_at": previous_candidate_cache.get("detected_at")})
+                    for row in candidates}
                 component_sets = []
                 local_profiles = []
                 local_edges_touch = False
@@ -906,7 +1079,7 @@ class Detector:
                     for component_index in range(1, local_components[1]):
                         cx, cy, cw, ch, area = map(int,
                             local_components[3][component_index])
-                        if (area >= max(MIN_COMPONENT_AREA_PX,
+                        if (area >= max(int(minimum_component_area_px),
                                 int(width * height * MIN_COMPONENT_AREA_FRACTION)) and
                                 (cx == 0 or cy == 0 or cx + cw >= local_width or
                                     cy + ch >= local_height)):
@@ -925,10 +1098,14 @@ class Detector:
                 elif can_increment:
                     filter_started_at = perf_counter() if detector_profile is not None else None
                     local_profile = ({} if detector_profile is not None else None)
-                    minimum = max(MIN_COMPONENT_AREA_PX,
+                    minimum = max(int(minimum_component_area_px),
                         int(width * height * MIN_COMPONENT_AREA_FRACTION))
                     candidates.extend(self._filter_component_sets(component_sets,
                         descriptor, width, height, minimum, profile=local_profile))
+                    for row in candidates:
+                        candidate_origins.setdefault(row[4], {
+                            "source_observation_id": observation_id,
+                            "detected_at": now})
                     if detector_profile is not None:
                         detector_profile["descriptor_filter_ms"] = (
                             perf_counter() - filter_started_at) * 1000.0
@@ -969,12 +1146,14 @@ class Detector:
                 detector_profile["component_cache_hit"] = True
                 detector_profile["component_label_count"] = max(
                     0, int(components[1]) - 1)
-            minimum = max(MIN_COMPONENT_AREA_PX,
+            minimum = max(int(minimum_component_area_px),
                 int(width * height * MIN_COMPONENT_AREA_FRACTION))
             filter_profile = ({} if detector_profile is not None else None)
             filter_started_at = perf_counter() if detector_profile is not None else None
             candidates = self._filter_component_sets(((components, 0, 0),),
                 descriptor, width, height, minimum, profile=filter_profile)
+            candidate_origins = {row[4]: {"source_observation_id": observation_id,
+                "detected_at": now} for row in candidates}
             if detector_profile is not None and filter_profile is not None:
                 detector_profile["descriptor_filter_ms"] = (
                     perf_counter() - filter_started_at) * 1000.0
@@ -1009,6 +1188,8 @@ class Detector:
         else:
             if detector_profile is not None:
                 detector_profile["appearance_template_ms"] = 0.0
+        if use_cached_candidates:
+            candidate_origins = previous_candidate_cache.get("origins", {})
         if detector_profile is not None:
             detector_profile["candidate_count"] = len(candidates)
         reused_appearance_by_bbox = reused_appearance
@@ -1019,6 +1200,7 @@ class Detector:
             if now - state.last_observed_at > self.max_dormant_seconds:
                 states.pop(identifier, None)
                 self.track_appearance_templates.pop((descriptor, identifier), None)
+                self._component_identity_by_track.pop((descriptor, identifier), None)
             else:
                 state.predict(now)
         previous = tuple(states.values())
@@ -1224,66 +1406,67 @@ class Detector:
                 displacement_end_at = now
             signature = (appearance_data[index][1]
                 if include_appearance_signature else None)
-            track_key = (descriptor, state.identifier)
-            component_id = self._component_identity_by_track.get(track_key)
-            if component_id is None:
-                x, y, box_width, box_height = map(int, bbox)
-                centre = (x + box_width / 2.0, y + box_height / 2.0)
-                possible = []
-                for memory_id, record in self.component_memory.items():
-                    if record.get("colour") != colour:
-                        continue
-                    last_seen = float(record.get("last_seen_observation", now))
-                    if now - last_seen > self.max_dormant_seconds or last_seen > now:
-                        continue
-                    old = tuple(record.get("bbox") or ())
-                    if len(old) != 4:
-                        continue
-                    ox, oy, ow, oh = map(int, old)
-                    overlap_width = max(0, min(x + box_width, ox + ow) - max(x, ox))
-                    overlap_height = max(0, min(y + box_height, oy + oh) - max(y, oy))
-                    intersection = overlap_width * overlap_height
-                    union = box_width * box_height + ow * oh - intersection
-                    overlap = intersection / union if union > 0 else 0.0
-                    old_centre = (ox + ow / 2.0, oy + oh / 2.0)
-                    distance = hypot(centre[0] - old_centre[0],
-                        centre[1] - old_centre[1])
-                    size_ratio = max(hypot(box_width, box_height),
-                        hypot(ow, oh)) / max(1.0, min(hypot(box_width, box_height),
-                            hypot(ow, oh)))
-                    if overlap >= .50 or (distance <= 2.0 and size_ratio <= 1.2):
-                        possible.append((distance + (1.0 - overlap) * 8.0,
-                            int(memory_id)))
-                component_id = (min(possible)[1] if possible else state.identifier)
-                self._component_identity_by_track[track_key] = component_id
+            component_id = self._component_id_for(descriptor, state.identifier, bbox)
+            origin = candidate_origins.get(tuple(bbox), {
+                "source_observation_id": observation_id, "detected_at": now})
+            source_observation_id = origin.get("source_observation_id")
+            detected_at = origin.get("detected_at", now)
+            current_observation_id = (str(observation_id)
+                if observation_id is not None else None)
+            reused_unchanged = (source_observation_id is not None and
+                (current_observation_id is None or
+                    str(source_observation_id) != current_observation_id))
             current_object = replace(state.as_object(delta, measured_point=point,
                 appearance_similarity=similarity,
                 displacement_start_at=displacement_start_at,
                 displacement_end_at=displacement_end_at), detector_provenance=descriptor,
-                appearance_signature=signature, component_id=component_id)
+                appearance_signature=signature, component_id=component_id,
+                observation_id=current_observation_id,
+                source_observation_id=(str(source_observation_id)
+                    if source_observation_id is not None else current_observation_id),
+                detected_at=float(detected_at), reused_unchanged=reused_unchanged)
             record = self.component_memory.setdefault(component_id, {
                 "component_id": component_id,
                 "bbox": tuple(int(value) for value in bbox),
                 "colour": colour,
                 "descriptor": tuple(descriptor) if descriptor is not None else None,
+                "llm_descriptor": None,
                 "descriptors": (),
+                "first_seen_observation": (current_observation_id or now),
                 "last_seen_observation": now,
+                "last_seen_observation_id": current_observation_id,
+                "source_observation_id": current_object.source_observation_id,
+                "detected_at": current_object.detected_at,
+                "semantics": {},
             })
             seen_descriptors = list(record.get("descriptors", ()))
             if tuple(descriptor) not in seen_descriptors:
                 seen_descriptors.append(tuple(descriptor))
             record.update({"bbox": tuple(int(value) for value in bbox),
                 "colour": colour, "descriptors": tuple(seen_descriptors),
-                "last_seen_observation": now})
+                "last_seen_observation": now,
+                "last_seen_observation_id": current_observation_id,
+                "source_observation_id": current_object.source_observation_id,
+                "detected_at": current_object.detected_at,
+                "reused_unchanged": reused_unchanged})
             if record.get("descriptor") is None:
                 record["descriptor"] = tuple(descriptor)
             current.append(current_object)
         if incremental:
             self._incremental_candidates[descriptor] = {
                 "observation_id": now,
+                "observation_token": frame_context.get("observation_token"),
+                "frame_identity": id(bgr),
+                "source_observation_id": (str(observation_id)
+                    if observation_id is not None else None),
+                "detected_at": now,
                 "candidates": tuple(candidates),
                 "appearance": {row[4]: appearance_data[index]
                     for index, row in enumerate(candidates)},
+                "origins": {bbox: candidate_origins.get(bbox, {
+                    "source_observation_id": observation_id,
+                    "detected_at": now}) for bbox in (row[4] for row in candidates)},
+                "objects": tuple(current),
             }
         dormant = {}
         for identifier, state in tuple(states.items()):
@@ -1296,8 +1479,15 @@ class Detector:
                     dormant[identifier] = (state.as_object(displacement), state.missed)
             elif identifier not in matched and now - state.last_observed_at > self.max_dormant_seconds:
                 states.pop(identifier, None)
+                self._component_identity_by_track.pop((descriptor, identifier), None)
         self.tracks[descriptor] = current
         self.dormant[descriptor] = dormant
+        active_component_ids = set(self._component_identity_by_track.values())
+        for memory_id, record in tuple(self.component_memory.items()):
+            if (memory_id not in active_component_ids and
+                    now - float(record.get("last_seen_observation", now)) >
+                        self.max_dormant_seconds):
+                self.component_memory.pop(memory_id, None)
         if association_started_at is not None and operation_timings_ms is not None:
             operation_timings_ms["candidate_association_ms"] = (
                 operation_timings_ms.get("candidate_association_ms", 0.0) +
