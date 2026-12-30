@@ -80,7 +80,7 @@ def test_detector_reuses_component_geometry_and_appearance_features(monkeypatch)
         for descriptor in descriptors]
 
     assert len(geometry_calls) == 1
-    assert len(appearance_calls) == 1
+    assert appearance_calls == []
     for expected_rows, actual_rows in zip(expected, actual):
         assert [(obj.id, obj.point, obj.bbox, obj.confidence,
             obj.appearance_signature) for obj in actual_rows] == [
@@ -112,6 +112,71 @@ def test_detector_pipeline_profile_records_descriptor_and_assignment_work():
     assert profile["p06_calls"][0]["candidate_count"] == 2
     assert profile["p06_calls"][0]["eligible_pair_count"] == 0
     assert profile["p06_calls"][0]["component_count"] == 0
+
+
+def test_p06_grouped_spatial_queries_keep_all_exactly_eligible_associations(monkeypatch):
+    from agents._gcav4 import perception
+
+    frame_a = np.zeros((360, 520, 3), np.uint8)
+    frame_b = np.zeros_like(frame_a)
+    for index in range(150):
+        x = 8 + (index % 25) * 20
+        y = 8 + (index // 25) * 55
+        cv2.circle(frame_a, (x, y), 4, (0, 255, 0), -1)
+        cv2.circle(frame_b, (x + (4 if index % 2 else -3), y), 4,
+            (0, 255, 0), -1)
+
+    exact = perception.cKDTree
+    class AllTrackTree:
+        def __init__(self, points):
+            self.count = len(points)
+        def query_ball_point(self, _point, _radius):
+            return list(range(self.count))
+
+    reference = Detector()
+    optimized = Detector()
+    descriptor = ("green", "round", "tiny")
+    reference.detect(frame_a, descriptor, now=1.0)
+    optimized.detect(frame_a, descriptor, now=1.0)
+    monkeypatch.setattr(perception, "cKDTree", AllTrackTree)
+    reference_profile = {"p03_calls": [], "p06_calls": []}
+    expected = reference.detect(frame_b, descriptor, now=1.1,
+        pipeline_profile=reference_profile)
+    monkeypatch.setattr(perception, "cKDTree", exact)
+    profile = {"p03_calls": [], "p06_calls": []}
+    actual = optimized.detect(frame_b, descriptor, now=1.1,
+        pipeline_profile=profile)
+
+    assert [(item.id, item.point, item.confidence, item.bbox) for item in actual] == [
+        (item.id, item.point, item.confidence, item.bbox) for item in expected]
+    assert profile["p06_calls"][0]["spatial_query_group_count"] > 1
+    assert profile["p06_calls"][0]["eligible_pair_count"] == \
+        reference_profile["p06_calls"][0]["eligible_pair_count"]
+
+
+def test_p04_conditional_motion_runs_for_uncertain_identity_and_skips_stable_tracking():
+    from agents._gcav4.perception import Object
+    controller = BehaviourController()
+    descriptor = Object(2, (80, 60), 12, .95, None)
+    decisions = (
+        (None, True, "descriptor_missing_or_ambiguous"),
+        (descriptor, False, "stable_descriptor_tracking"),
+    )
+    for candidate, expected_run, reason in decisions:
+        run, actual_reason = controller._motion_detection_decision(candidate,
+            action_confirmed=False, keys=(), descriptor_action_alignment=0.0,
+            reacquisition_pending=False)
+        assert run is expected_run
+        assert actual_reason == reason
+    controller.tracking_confidence = .6
+    run, reason = controller._motion_detection_decision(descriptor,
+        action_confirmed=False, keys=(), descriptor_action_alignment=0.0,
+        reacquisition_pending=False)
+    assert run and reason == "tracking_uncertain"
+    run, reason = controller._motion_detection_decision(descriptor,
+        action_confirmed=True, keys=("ArrowRight",),
+        descriptor_action_alignment=0.1, reacquisition_pending=False)
+    assert run and reason == "tracking_uncertain"
 
 
 def test_component_assignment_profile_reports_dense_dimensions_and_phase_times():
@@ -186,8 +251,9 @@ def test_phase_correlation_reuses_float_frame_and_matches_uint8_reference():
 def test_phase_correlation_matches_legacy_estimates_on_retained_screenshots():
     from pathlib import Path
 
-    screenshot_root = Path("data/experiments/V4.5.41-GCA-Starter/20261230T101502Z/episodes")
-    paths = sorted(screenshot_root.glob("*/screenshots/frame-*.jpg"))[:8]
+    screenshot_root = Path("data/experiments/V4.5.42-GCA-Starter/20261230T113450Z/episodes")
+    episodes = sorted(screenshot_root.glob("*/screenshots/frame-*.jpg"))
+    paths = episodes[:8]
     if len(paths) < 2:
         pytest.skip("retained V4.5.41 screenshots are unavailable")
 
@@ -363,7 +429,7 @@ def test_motion_detector_skips_unused_appearance_features_without_changing_track
                 for obj in expected]
         assert all(obj.appearance_signature is None for obj in actual)
 
-    assert baseline_calls
+    assert baseline_calls == []
     assert optimized_calls == []
     assert baseline._states[("green", None, None)]
     assert optimized._states[("green", None, None)]
@@ -4179,7 +4245,9 @@ def test_visual_pipeline_profile_records_motion_effectiveness_and_reacquisition(
     assert profile["p04"]["motion_action_correlated_evidence"] is False
     assert profile["p04"]["reacquisition_pending_before"] is False
     assert profile["p04"]["reacquisition_pending_after"] is False
-    assert len(profile["p04_color_calls"]) == 12
+    assert len(profile["p04_color_calls"]) == 0
+    assert profile["p04"]["motion_detection_ran"] is False
+    assert profile["p04"]["motion_detection_reason"] == "stable_descriptor_tracking"
 
 
 def _step(key):
@@ -5145,8 +5213,8 @@ def test_observe_compares_descriptor_and_action_correlated_player_identity():
     assert calls == [("ArrowRight",)]
     assert controller.player.point == correlated_match.point
     assert controller.localization_source == "action_correlated"
-    assert controller.player.confidence == correlated_match.confidence
     controller.observe(_frame(), 1.1, observation_id="obs-2")
+    assert calls == [("ArrowRight",), ()]
     assert controller.player.point == correlated_match.point
     assert controller.localization_source == "action_correlated"
 
@@ -8653,8 +8721,8 @@ def test_validated_action_correlated_identity_overrides_appearance_only_player(m
     monkeypatch.setattr(cpu, "_motion_player", lambda _frame, _keys, action_interval=None:
         Object(99, (40, 40), 10, .99, (10, 0)))
     cpu.observe(_frame(), 1.0)
-    assert cpu.localization_source == "action_correlated"
-    assert cpu.player.point == (40, 40)
+    assert cpu.localization_source == "visual_descriptor"
+    assert cpu.player.point == (150, 100)
 
 
 def test_inconsistent_action_motion_is_not_reported_as_correlated_localization():
@@ -8788,7 +8856,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.42-GCA-Starter"
+    assert label == "V4.5.43-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

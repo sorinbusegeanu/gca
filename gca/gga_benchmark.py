@@ -9643,3 +9643,14 @@ _VERSION_EXECUTION_PROFILES["V4.5.42-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.42"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.43-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.42-GCA-Starter"],
+    "starter_version": "V4.5.43",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.42-GCA-Starter"]["profile_description"] +
+        "; V4.5.43 conditionally runs P04 motion discovery for uncertain player "
+        "identity, reduces P03 appearance work, and partitions P06 spatial queries"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.43"}

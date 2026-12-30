@@ -74,6 +74,7 @@ def write_step3_operation_timing_report(
     p03_descriptors: dict[str, dict[str, list[dict[str, float]]]] = {}
     p04_colours: dict[str, dict[str, list[dict[str, float]]]] = {}
     p04_effectiveness: dict[str, dict[str, int]] = {}
+    p04_execution: dict[str, dict[tuple[str, str], int]] = {}
 
     def append_internal(game_id: str, key: str, value: Any) -> None:
         if (isinstance(value, (int, float)) and not isinstance(value, bool) and
@@ -191,6 +192,13 @@ def write_step3_operation_timing_report(
                             "reacquisition_completed"):
                         effectiveness[field] = effectiveness.get(field, 0) + int(
                             p04.get(field) is True)
+                    run_state = p04.get("motion_detection_ran")
+                    run_label = ("ran" if run_state is True else "skipped"
+                        if run_state is False else "unclassified")
+                    reason = str(p04.get("motion_detection_reason") or "unclassified")
+                    reason_counts = p04_execution.setdefault(game_id, {})
+                    key = (run_label, reason)
+                    reason_counts[key] = reason_counts.get(key, 0) + 1
         except (OSError, UnicodeError):
             continue
 
@@ -300,6 +308,13 @@ def write_step3_operation_timing_report(
                         ("reacquisition_triggered", "Reacquisition triggered"),
                         ("reacquisition_completed", "Reacquisition completed")):
                     lines.append(f"| {label} | {effectiveness.get(field, 0)} |")
+                lines.append("")
+            execution_counts = p04_execution.get(game_id, {})
+            if execution_counts:
+                lines.extend(["| P04 execution | Reason | Observations |",
+                    "|---|---|---:|"])
+                for (run_label, reason), count in sorted(execution_counts.items()):
+                    lines.append(f"| {run_label} | `{reason}` | {count} |")
                 lines.append("")
     report_path = output / "step3-operation-timings.md"
     report_path.write_text("\n".join(lines), encoding="utf-8")

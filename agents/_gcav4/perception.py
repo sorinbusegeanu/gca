@@ -217,6 +217,27 @@ class Detector:
             "offset": (x1 - max(0, x1 - pad_x), y1 - max(0, y1 - pad_y))}
 
     @staticmethod
+    def _appearance_signature(bgr, bbox):
+        """Build a track signature without unused exemplar shape features."""
+        height, width = bgr.shape[:2]
+        x, y, box_width, box_height = (int(round(value)) for value in bbox)
+        x1, y1 = max(0, x), max(0, y)
+        x2 = min(width, max(x1 + 1, x + box_width))
+        y2 = min(height, max(y1 + 1, y + box_height))
+        pad_x, pad_y = max(2, round((x2 - x1) * .25)), max(2, round((y2 - y1) * .25))
+        crop = bgr[max(0, y1 - pad_y):min(height, y2 + pad_y),
+                   max(0, x1 - pad_x):min(width, x2 + pad_x)]
+        if crop.size == 0:
+            return None
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        histogram = cv2.calcHist([hsv], [0, 1], None, [18, 8], [0, 180, 0, 256])
+        cv2.normalize(histogram, histogram, alpha=1.0, norm_type=cv2.NORM_L1)
+        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        template = cv2.resize(gray, (28, 28), interpolation=cv2.INTER_AREA)
+        return tuple(float(value) for value in np.concatenate((histogram.reshape(-1),
+            cv2.resize(template, (8, 8)).reshape(-1) / 255.0)))
+
+    @staticmethod
     def _appearance_similarity(sample, examples):
         if sample is None or not examples:
             return None
@@ -651,17 +672,19 @@ class Detector:
         fill = min(1.0, float(area) / max(1, width * height))
         return circularity, corners, fill
 
-    def _appearance_data(self, bgr, bbox, cache, *, profile=None):
+    def _appearance_data(self, bgr, bbox, cache, *, profile=None,
+                         include_features=True):
         """Reuse appearance features and signature for equal boxes in one frame."""
         if cache is None:
             cache = {}
         key = (id(bgr), tuple(int(value) for value in bbox))
         result = cache.get(key)
-        if result is None:
+        if result is None or include_features and result[0] is None:
             started_at = perf_counter() if profile is not None else None
-            sample = self._appearance_features(bgr, bbox)
-            signature = (None if sample is None else tuple(float(value) for value in
-                np.concatenate((sample["histogram"].reshape(-1),
+            sample = self._appearance_features(bgr, bbox) if include_features else None
+            signature = (self._appearance_signature(bgr, bbox) if sample is None else
+                tuple(float(value) for value in np.concatenate((
+                    sample["histogram"].reshape(-1),
                     cv2.resize(sample["template"], (8, 8)).reshape(-1) / 255.0))))
             result = (sample, signature)
             cache[key] = result
@@ -724,6 +747,10 @@ class Detector:
         for index in range(1, count_labels):
             x, y, w, h, area = map(int, stats[index])
             if area < minimum or area / (width * height) > .24:
+                continue
+            # Even a perfect shape score cannot meet the existing confidence
+            # floor when .77 + .18 * size_fit is below .80.
+            if .77 + .18 * self._size_fit(size, w, h, width, height, shape) < .80:
                 continue
             geometry = component_geometry.get(index)
             if geometry is None:
@@ -789,20 +816,24 @@ class Detector:
             appearance_cache = {}
         appearance_data = [None] * len(candidates)
         appearance_ready = [False] * len(candidates)
+        descriptor_examples = self.appearance_templates.get(descriptor, ())
+        has_track_examples = any(self.track_appearance_templates.get(
+            (descriptor, state.identifier), descriptor_examples) for state in previous)
 
         def appearance_for(index):
             if not appearance_ready[index]:
+                needs_features = bool(descriptor_examples or has_track_examples)
                 if detector_profile is None:
                     appearance_data[index] = self._appearance_data(
-                        bgr, candidates[index][4], appearance_cache)
+                        bgr, candidates[index][4], appearance_cache,
+                        include_features=needs_features)
                 else:
                     appearance_data[index] = self._appearance_data(
                         bgr, candidates[index][4], appearance_cache,
-                        profile=detector_profile)
+                        profile=detector_profile, include_features=needs_features)
                 appearance_ready[index] = True
             return appearance_data[index]
 
-        descriptor_examples = self.appearance_templates.get(descriptor, ())
         appearance_started_at = perf_counter() if detector_profile is not None else None
         appearance_scores = [self._appearance_similarity(
             appearance_for(index)[0], descriptor_examples)
@@ -815,49 +846,63 @@ class Detector:
             spatial_query_started_at = perf_counter() if detector_profile is not None else None
             predicted_points = [tuple(float(value) for value in state.state[:2, 0])
                 for state in previous]
-            spatial_index = cKDTree(predicted_points)
-            maximum_track_size = max(state.size for state in previous)
-            maximum_prediction_slack = max(min(16.0, state.missed * 4.0 +
-                .15 * hypot(*state.state[2:, 0])) for state in previous)
+            group_count = min(8, max(1, (len(previous) + 127) // 128))
+            ordered_tracks = sorted(range(len(previous)), key=lambda track_index: (
+                previous[track_index].size,
+                min(16.0, previous[track_index].missed * 4.0 +
+                    .15 * hypot(*previous[track_index].state[2:, 0])), track_index))
+            group_width = max(1, (len(ordered_tracks) + group_count - 1) // group_count)
+            spatial_groups = []
+            for start in range(0, len(ordered_tracks), group_width):
+                track_indices = ordered_tracks[start:start + group_width]
+                maximum_track_size = max(previous[i].size for i in track_indices)
+                maximum_prediction_slack = max(min(16.0, previous[i].missed * 4.0 +
+                    .15 * hypot(*previous[i].state[2:, 0])) for i in track_indices)
+                spatial_groups.append((track_indices,
+                    cKDTree([predicted_points[i] for i in track_indices]),
+                    maximum_track_size, maximum_prediction_slack))
+            spatial_query_results = 0
             for index, (point, diameter, _area, _confidence, _bbox) in enumerate(candidates):
-                # This upper bound covers every track-specific radius from the
-                # original gate; exact state-specific eligibility is checked below.
-                query_radius = max(14.0, min(limit,
-                    1.5 * (diameter + maximum_track_size) + 12.0)) + maximum_prediction_slack
-                nearby_tracks = spatial_index.query_ball_point(point, query_radius)
-                for track_index in nearby_tracks:
-                    state = previous[track_index]
-                    predicted = predicted_points[track_index]
-                    distance = dist(point, predicted)
-                    size_ratio = diameter / max(1.0, state.size)
-                    local_limit = max(14.0, min(limit,
-                        1.5 * (diameter + state.size) + 12.0))
-                    prediction_slack = min(16.0, state.missed * 4.0 +
-                        .15 * hypot(*state.state[2:, 0]))
-                    if distance > local_limit + prediction_slack or not .30 <= size_ratio <= 3.0:
-                        continue
-                    size_error = abs(np.log(max(1e-6, size_ratio)))
-                    track_examples = self.track_appearance_templates.get(
-                        (descriptor, state.identifier), descriptor_examples)
-                    similarity_started_at = (perf_counter()
-                        if detector_profile is not None else None)
-                    appearance = self._appearance_similarity(
-                        appearance_for(index)[0] if track_examples else None,
-                        track_examples)
-                    if similarity_started_at is not None:
-                        detector_profile["appearance_similarity_ms"] += (
-                            perf_counter() - similarity_started_at) * 1000.0
-                    # The predicted-position residual already incorporates the
-                    # Kalman velocity estimate. Appearance augments size and distance
-                    # without replacing geometric gating.
-                    appearance_penalty = ((1.0 - appearance) * 30.0
-                        if appearance is not None else 0.0)
-                    cost = (distance + 100.0 * size_error + appearance_penalty +
-                        state.identifier * 1e-9 + index * 1e-10)
-                    candidate_edges[index].append((track_index, cost))
+                for track_indices, spatial_index, maximum_track_size, maximum_prediction_slack in spatial_groups:
+                    # The group radius is an upper bound; the original per-track
+                    # radius and size-ratio checks below still define eligibility.
+                    query_radius = max(14.0, min(limit,
+                        1.5 * (diameter + maximum_track_size) + 12.0)) + maximum_prediction_slack
+                    nearby_tracks = spatial_index.query_ball_point(point, query_radius)
+                    spatial_query_results += len(nearby_tracks)
+                    for local_track_index in nearby_tracks:
+                        track_index = track_indices[local_track_index]
+                        state = previous[track_index]
+                        predicted = predicted_points[track_index]
+                        distance = dist(point, predicted)
+                        size_ratio = diameter / max(1.0, state.size)
+                        local_limit = max(14.0, min(limit,
+                            1.5 * (diameter + state.size) + 12.0))
+                        prediction_slack = min(16.0, state.missed * 4.0 +
+                            .15 * hypot(*state.state[2:, 0]))
+                        if distance > local_limit + prediction_slack or not .30 <= size_ratio <= 3.0:
+                            continue
+                        size_error = abs(np.log(max(1e-6, size_ratio)))
+                        track_examples = self.track_appearance_templates.get(
+                            (descriptor, state.identifier), descriptor_examples)
+                        similarity_started_at = (perf_counter()
+                            if detector_profile is not None else None)
+                        appearance = self._appearance_similarity(
+                            appearance_for(index)[0] if track_examples else None,
+                            track_examples)
+                        if similarity_started_at is not None:
+                            detector_profile["appearance_similarity_ms"] += (
+                                perf_counter() - similarity_started_at) * 1000.0
+                        appearance_penalty = ((1.0 - appearance) * 30.0
+                            if appearance is not None else 0.0)
+                        cost = (distance + 100.0 * size_error + appearance_penalty +
+                            state.identifier * 1e-9 + index * 1e-10)
+                        candidate_edges[index].append((track_index, cost))
             if spatial_query_started_at is not None:
                 detector_profile["spatial_query_ms"] = (perf_counter() -
                     spatial_query_started_at) * 1000.0
+                detector_profile["spatial_query_result_count"] = spatial_query_results
+                detector_profile["spatial_query_group_count"] = len(spatial_groups)
         elif detector_profile is not None:
             detector_profile["spatial_query_ms"] = 0.0
         if include_appearance_signature:
@@ -866,7 +911,11 @@ class Detector:
         associated = {}
         matched = set()
         p06_profile = ({"spatial_query_ms": float(detector_profile.get(
-            "spatial_query_ms", 0.0)), "graph_construction_ms": 0.0,
+            "spatial_query_ms", 0.0)),
+            "spatial_query_result_count": int(detector_profile.get(
+                "spatial_query_result_count", 0)),
+            "spatial_query_group_count": int(detector_profile.get(
+                "spatial_query_group_count", 0)), "graph_construction_ms": 0.0,
             "matrix_construction_ms": 0.0, "hungarian_ms": 0.0}
             if detector_profile is not None else None)
         component_records = [] if detector_profile is not None else None
@@ -934,6 +983,10 @@ class Detector:
             p06_profile.update({"descriptor": list(descriptor),
                 "candidate_count": len(candidates), "track_count": len(previous),
                 "eligible_pair_count": sum(len(edges) for edges in candidate_edges),
+                "spatial_query_result_count": int(detector_profile.get(
+                    "spatial_query_result_count", 0)),
+                "spatial_query_group_count": int(detector_profile.get(
+                    "spatial_query_group_count", 0)),
                 "component_count": len(component_records),
                 "components": component_records})
             pipeline_profile.setdefault("p06_calls", []).append(p06_profile)

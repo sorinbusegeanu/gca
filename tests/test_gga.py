@@ -398,7 +398,7 @@ def test_benchmark_defaults_to_gga_starter_and_exposes_other_suites() -> None:
     assert defaults.llm_img == 4
     from gca.gga_benchmark import resolve_registered_version
     assert resolve_registered_version(defaults.agent, defaults.benchmark_version) == \
-        "V4.5.42-GCA-Starter"
+        "V4.5.43-GCA-Starter"
     args = parser().parse_args(["--suite", "gga-practice", "--duration-s", "5", "--runs", "2"])
     assert args.duration_s == 5
     assert args.runs == 2
@@ -436,6 +436,8 @@ def test_step3_timing_report_includes_internal_pipeline_measurements(tmp_path):
                         "assignment_matrix_rows": 3,
                         "assignment_matrix_columns": 5}]}],
                 "p04": {"motion_detection_ms": 5.0,
+                    "motion_detection_ran": True,
+                    "motion_detection_reason": "tracking_uncertain",
                     "descriptor_localization_succeeded": True,
                     "motion_candidate_found": True,
                     "motion_changed_localization": False,
@@ -460,6 +462,7 @@ def test_step3_timing_report_includes_internal_pipeline_measurements(tmp_path):
     assert "| P02 phase correlation | 2.000 | 2.000 | 2.000 |" in text
     assert "| cyan | 1 | 7.00 | 2.000 | 2.000 |" in text
     assert "`[\"green\",null,null]`" in text
+    assert "| ran | `tracking_uncertain` | 1 |" in text
     args = parser().parse_args(["--suite", "gga-practice", "--benchmark-version", "V1.1"])
     assert args.benchmark_version == "V1.1"
 
