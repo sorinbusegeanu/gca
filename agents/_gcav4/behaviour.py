@@ -159,6 +159,7 @@ class BehaviourController:
         self.action_intervals = {}
         self.perception_counts = {}
         self.last_descriptor_action_alignment = 0.0
+        self.last_descriptor_continuity_confirmed = False
         self.motion_votes = {}
         self.motion_id = None
         self.motion_baseline_observed = False
@@ -601,6 +602,7 @@ class BehaviourController:
         self.track_votes.clear()
         self.action_intervals.clear()
         self.last_descriptor_action_alignment = 0.0
+        self.last_descriptor_continuity_confirmed = False
         self.motion_votes.clear()
         self.motion_id = None
         self.motion_baseline_observed = False
@@ -650,8 +652,69 @@ class BehaviourController:
                 self.pending_achievement_confirmations.pop(identity, None)
 
     def _reassociate_target_identity(self, previous, current):
-        """Accept reassociation only when the persistent detector ID is unchanged."""
-        return previous == current
+        """Move behaviour state across descriptor changes for one physical component."""
+        if previous == current:
+            return True
+        if (not isinstance(previous, tuple) or not isinstance(current, tuple) or
+                len(previous) != 3 or len(current) != 3 or
+                previous[0] != current[0] or previous[2] != current[2]):
+            return False
+
+        for attribute in ("target_misses", "target_failures",
+                "target_failure_positions", "target_progress",
+                "resolved_target_points", "pending_achievement_confirmations"):
+            state = getattr(self, attribute)
+            if previous not in state:
+                continue
+            old_value = state.pop(previous)
+            if current not in state:
+                state[current] = old_value
+            elif attribute == "pending_achievement_confirmations":
+                state[current] = {**old_value, **state[current]}
+            elif attribute == "target_progress":
+                merged = {**old_value, **state[current]}
+                for field in ("initial_distance", "best_distance"):
+                    values = [value.get(field) for value in (old_value,
+                        state[current]) if isinstance(value.get(field), (int, float))]
+                    if values:
+                        merged[field] = min(values)
+                values = [value.get("cumulative_progress", 0.0) for value in
+                    (old_value, state[current])]
+                merged["cumulative_progress"] = max(values)
+                state[current] = merged
+            elif attribute in {"target_misses", "target_failures"}:
+                state[current] = max(old_value, state[current])
+            elif attribute == "resolved_target_points":
+                state[current] = old_value
+        if previous in self.resolved_targets:
+            self.resolved_targets.discard(previous)
+            self.resolved_targets.add(current)
+        for action_id, identities in tuple(self.action_targets.items()):
+            if previous in identities:
+                self.action_targets[action_id] = tuple(
+                    current if identity == previous else identity
+                    for identity in identities)
+        if self.selected_target == previous:
+            self.selected_target = current
+        return True
+
+    def _reassociate_component_target_state(self, kind, component_id, current):
+        """Move retained state for this behaviour/component to its current descriptor."""
+        identities = set()
+        for attribute in ("target_misses", "target_failures",
+                "target_failure_positions", "target_progress",
+                "resolved_target_points", "pending_achievement_confirmations"):
+            identities.update(getattr(self, attribute))
+        identities.update(self.resolved_targets)
+        if self.selected_target is not None:
+            identities.add(self.selected_target)
+        for action_targets in self.action_targets.values():
+            identities.update(action_targets)
+        for previous in sorted(identities, key=repr):
+            if (previous != current and isinstance(previous, tuple) and
+                    len(previous) == 3 and previous[0] == kind and
+                    previous[2] == component_id):
+                self._reassociate_target_identity(previous, current)
 
     def movement_keys(self, step):
         bindings = (self.strategy["controls"]["movement"] if self.strategy else
@@ -664,6 +727,29 @@ class BehaviourController:
             return self.strategy["controls"]["movement"]
         return tuple({"key": key, "direction": direction}
             for key, direction in self.bootstrap_movement_bindings.items())
+
+    def _mouse_movement_target(self, step):
+        """Return a pixel target for mouse actions that can express movement."""
+        if not isinstance(step, dict):
+            return None
+        buttons = set(step.get("mouse_buttons") or ())
+        movement_buttons = {row.get("mouse_button") for row in self._movement_bindings()
+            if isinstance(row, dict) and row.get("mouse_button")}
+        # Right-click-to-move is common in unfamiliar games without a declared
+        # mouse movement binding. Repeated displacement correlation remains the
+        # identity check, so this is only a directional hypothesis from one input.
+        if not (buttons & (movement_buttons | {"right"})):
+            return None
+        position = step.get("mouse_position")
+        if (not isinstance(position, (tuple, list)) or len(position) != 2 or
+                not all(isinstance(value, (int, float)) and isfinite(float(value))
+                    for value in position) or not all(0.0 <= float(value) <= 1.0
+                        for value in position)):
+            return None
+        width, height = self.viewport
+        if width <= 0 or height <= 0:
+            return None
+        return float(position[0]) * width, float(position[1]) * height
 
     @staticmethod
     def _displacement_matches_interval(item, action_interval):
@@ -694,10 +780,14 @@ class BehaviourController:
             "bbox": bbox, "confidence": float(item.confidence),
             "displacement": displacement}
 
-    def _player(self, objects, keys, action_interval=None):
+    def _player(self, objects, keys, action_interval=None, *, mouse_target=None,
+            previous_player_point=None):
+        self.last_descriptor_continuity_confirmed = False
         if not objects:
             self.last_descriptor_action_alignment = 0.0
             return None
+        if previous_player_point is None:
+            previous_player_point = self.last_player_point
         vectors = self.strategy["controls"]["movement"]
         direction = np.sum([DIRECTION[row["direction"]] for row in vectors
                             if row["key"] in keys], axis=0) if keys else None
@@ -708,12 +798,22 @@ class BehaviourController:
             prior = self.track_votes.get(identity, 0.0) * .85
             alignment = None
             temporal_match = self._displacement_matches_interval(item, action_interval)
-            if (temporal_match and direction is not None and hypot(*direction) and
+            item_direction = direction
+            if (item_direction is None and mouse_target is not None and
                     item.displacement is not None):
+                previous_point = tuple(point - delta for point, delta in
+                    zip(item.point, item.displacement))
+                toward_target = tuple(target - point for target, point in
+                    zip(mouse_target, previous_point))
+                target_distance = hypot(*toward_target)
+                if target_distance > 1.0:
+                    item_direction = np.asarray(toward_target, dtype=float) / target_distance
+            if (temporal_match and item_direction is not None and
+                    hypot(*item_direction) and item.displacement is not None):
                 delta = np.asarray(item.displacement, dtype=float)
                 if hypot(*delta) >= 2:
-                    alignment = float(np.dot(direction, delta) /
-                        (hypot(*direction) * hypot(*delta)))
+                    alignment = float(np.dot(item_direction, delta) /
+                        (hypot(*item_direction) * hypot(*delta)))
             votes[identity] = prior + (max(0.0, alignment) if alignment is not None and
                 alignment >= .45 else 0.0)
             if self._localization_diagnostics_enabled:
@@ -728,15 +828,25 @@ class BehaviourController:
                 self._localization_candidate_details[
                     f"descriptor:{item.id}:{identity}"] = details
         self.track_votes.update(votes)
-        if direction is not None and hypot(*direction):
+        if ((direction is not None and hypot(*direction)) or mouse_target is not None):
             correlated = []
             for item in objects:
                 if (not self._displacement_matches_interval(item, action_interval) or
                         item.displacement is None or hypot(*item.displacement) < 2):
                     continue
                 delta = np.asarray(item.displacement, dtype=float)
-                alignment = float(np.dot(direction, delta) /
-                    (hypot(*direction) * hypot(*delta)))
+                item_direction = direction
+                if item_direction is None:
+                    previous_point = tuple(point - movement for point, movement in
+                        zip(item.point, item.displacement))
+                    toward_target = tuple(target - point for target, point in
+                        zip(mouse_target, previous_point))
+                    target_distance = hypot(*toward_target)
+                    if target_distance <= 1.0:
+                        continue
+                    item_direction = np.asarray(toward_target, dtype=float) / target_distance
+                alignment = float(np.dot(item_direction, delta) /
+                    (hypot(*item_direction) * hypot(*delta)))
                 if alignment >= .45:
                     correlated.append((alignment, item))
             if correlated:
@@ -755,6 +865,14 @@ class BehaviourController:
                         self.track_component_id = identity
                     return best
         if len(objects) == 1:
+            identity = (objects[0].component_id if objects[0].component_id is not None
+                else objects[0].id)
+            continuity_limit = max(36.0, 2.0 * max(18.0, objects[0].size))
+            self.last_descriptor_continuity_confirmed = bool(
+                previous_player_point is not None and
+                identity == (self.track_component_id if self.track_component_id is not None
+                    else self.track_id) and
+                dist(objects[0].point, previous_player_point) <= continuity_limit)
             if self.track_id not in {item.id for item in objects}:
                 self.track_id = objects[0].id
             if objects[0].component_id is not None:
@@ -764,6 +882,14 @@ class BehaviourController:
             (self.track_component_id is not None and
                 item.component_id == self.track_component_id) or
             (self.track_component_id is None and item.id == self.track_id)), None)
+        if tracked is not None and previous_player_point is not None:
+            continuity_limit = max(36.0, 2.0 * max(18.0, tracked.size))
+            if dist(tracked.point, previous_player_point) <= continuity_limit:
+                self.last_descriptor_continuity_confirmed = True
+                self.track_id = tracked.id
+                if tracked.component_id is not None:
+                    self.track_component_id = tracked.component_id
+                return tracked
         tracked_identity = (tracked.component_id if tracked is not None and
             tracked.component_id is not None else tracked.id if tracked is not None else None)
         if (tracked is not None and self.track_votes.get(tracked_identity, 0.0) >= 1.5):
@@ -779,7 +905,7 @@ class BehaviourController:
         return None
 
     def _motion_player(self, frame, keys, action_interval=None,
-                       operation_timings_ms=None):
+                       operation_timings_ms=None, mouse_target=None):
         """Recover a visual identity from repeatedly input-correlated components."""
         context = self._motion_preprocess_context
         reuse_observation = (context is not None and
@@ -806,14 +932,16 @@ class BehaviourController:
                 template_gray_cache=template_gray_cache,
                 appearance_cache=appearance_cache,
                 pipeline_profile=pipeline_profile, profile_stage="p04")))
-        if not keys:
+        if not keys and mouse_target is None:
             self.motion_votes = {identity: (score * .87, history)
                 for identity, (score, history) in self.motion_votes.items()}
-        if keys:
+        if keys or mouse_target is not None:
             directions = self._movement_bindings()
-            direction = tuple(sum(DIRECTION[row["direction"]][axis] for row in directions
-                                  if row["key"] in keys) for axis in (0, 1))
-            if hypot(*direction):
+            direction = (tuple(sum(DIRECTION[row["direction"]][axis] for row in directions
+                                   if row["key"] in keys) for axis in (0, 1))
+                if keys else None)
+            if ((direction is not None and hypot(*direction)) or
+                    mouse_target is not None):
                 observed_ids = {_component_id(item) for item in candidates}
                 votes = {identity: (score * .87, history)
                     for identity, (score, history) in self.motion_votes.items()
@@ -823,13 +951,28 @@ class BehaviourController:
                     identity = _component_id(item)
                     score, history = self.motion_votes.get(identity, (0.0, frozenset()))
                     score *= .87
-                    if (self._displacement_matches_interval(item, action_interval) and
+                    item_direction = direction
+                    if (item_direction is None and mouse_target is not None and
+                            delta is not None):
+                        previous_point = tuple(point - movement for point, movement in
+                            zip(item.point, delta))
+                        toward_target = tuple(target - point for target, point in
+                            zip(mouse_target, previous_point))
+                        target_distance = hypot(*toward_target)
+                        if target_distance > 1.0:
+                            item_direction = tuple(value / target_distance
+                                for value in toward_target)
+                    if (item_direction is not None and
+                            hypot(*item_direction) > 0 and
+                            self._displacement_matches_interval(item, action_interval) and
                             delta is not None and 1.7 <= hypot(*delta) <= 45):
-                        alignment = sum(a * b for a, b in zip(delta, direction)) / (
-                            hypot(*delta) * hypot(*direction))
+                        alignment = sum(a * b for a, b in zip(delta, item_direction)) / (
+                            hypot(*delta) * hypot(*item_direction))
                         if alignment >= .78:
                             score += 1.0
-                            history = history | {direction}
+                            vote_direction = (direction if direction is not None else
+                                tuple(round(value, 2) for value in item_direction))
+                            history = history | {vote_direction}
                         elif alignment <= -.50:
                             score -= .85
                     votes[identity] = score, history
@@ -856,11 +999,23 @@ class BehaviourController:
                 alignment = None
                 direction = (tuple(sum(DIRECTION[row["direction"]][axis]
                     for row in self._movement_bindings()
-                    if row["key"] in keys) for axis in (0, 1)) if keys else (0, 0))
+                    if row["key"] in keys) for axis in (0, 1)) if keys else None)
                 if (temporal_match and delta is not None and
-                        1.7 <= hypot(*delta) <= 45 and hypot(*direction)):
-                    alignment = sum(a * b for a, b in zip(delta, direction)) / (
-                        hypot(*delta) * hypot(*direction))
+                        1.7 <= hypot(*delta) <= 45 and
+                        ((direction is not None and hypot(*direction)) or
+                            mouse_target is not None)):
+                    expected = direction
+                    if expected is None:
+                        previous_point = tuple(point - movement for point, movement in
+                            zip(item.point, delta))
+                        toward_target = tuple(target - point for target, point in
+                            zip(mouse_target, previous_point))
+                        target_distance = hypot(*toward_target)
+                        expected = (tuple(value / target_distance for value in toward_target)
+                            if target_distance > 1.0 else None)
+                    if expected is not None and hypot(*expected) > 0:
+                        alignment = sum(a * b for a, b in zip(delta, expected)) / (
+                            hypot(*delta) * hypot(*expected))
                 details = self._localization_candidate_payload(item, "motion",
                     candidate_id=item.component_id,
                     bbox_scale=1.0, displacement_scale=1.0)
@@ -906,7 +1061,7 @@ class BehaviourController:
     def _motion_player_for_observation(self, frame, keys, action_interval, *, hsv,
             component_cache, template_mask_cache, template_gray_cache, appearance_cache,
             operation_timings_ms=None, pipeline_profile=None, colours=COLOURS,
-            shared_candidates=None):
+            shared_candidates=None, mouse_target=None):
         """Run motion detection with this observation's reusable image work."""
         self._motion_preprocess_context = {
             "frame": frame, "hsv": hsv,
@@ -918,20 +1073,25 @@ class BehaviourController:
             "shared_candidates": shared_candidates,
             "pipeline_profile": pipeline_profile}
         try:
+            mouse_kwargs = ({"mouse_target": mouse_target}
+                if mouse_target is not None else {})
             if operation_timings_ms is None:
-                return self._motion_player(frame, keys, action_interval)
+                return self._motion_player(frame, keys, action_interval,
+                    **mouse_kwargs)
             return self._motion_player(frame, keys, action_interval,
-                operation_timings_ms=operation_timings_ms)
+                operation_timings_ms=operation_timings_ms,
+                **mouse_kwargs)
         finally:
             self._motion_preprocess_context = None
 
     def _motion_detection_decision(self, descriptor_candidate, *,
             action_confirmed, keys, descriptor_action_alignment,
             reacquisition_pending, previous_localization_source=None,
-            action_interval_available=False):
+            action_interval_available=False, action_motion_available=False):
         """Keep full discovery for uncertain identity or unverified movement."""
+        action_motion_available = action_motion_available or bool(keys)
         if reacquisition_pending:
-            if (self.motion_id is None and not (action_confirmed and keys and
+            if (self.motion_id is None and not (action_confirmed and action_motion_available and
                     action_interval_available)):
                 return False, "reacquisition_waiting_for_action_evidence"
             return True, "reacquisition"
@@ -941,9 +1101,9 @@ class BehaviourController:
             return True, "motion_identity_validation"
         if self.tracking_confidence < .90:
             return True, "tracking_uncertain"
-        if action_confirmed and keys and descriptor_action_alignment < .45:
+        if action_confirmed and action_motion_available and descriptor_action_alignment < .45:
             return True, "action_evidence_validation"
-        return False, ("descriptor_action_correlated" if action_confirmed and keys
+        return False, ("descriptor_action_correlated" if action_confirmed and action_motion_available
             else "stable_descriptor_tracking")
 
     def _estimate_camera_motion(self, frame, *, profile=None):
@@ -992,7 +1152,8 @@ class BehaviourController:
     def observe(self, image, now, *, previous_step=None, previous_action_id=None,
                 physical=None, observation_id=None, diagnostics=False,
                 localization_eligible=True, relocalization_pass=False,
-                operation_timings_ms=None, pipeline_profile=None):
+                operation_timings_ms=None, pipeline_profile=None,
+                action_dispatch_confirmed=False):
         def record_operation(field, started_at):
             if operation_timings_ms is not None and started_at is not None:
                 operation_timings_ms[field] = operation_timings_ms.get(field, 0.0) + (
@@ -1032,6 +1193,12 @@ class BehaviourController:
         previous_target_ids = {_target_identity(kind, descriptor, obj)
             for kind, descriptor, objects, _priority in self.visible for obj in objects
             if obj.confidence >= .65}
+        previous_target_by_component = {}
+        for kind, descriptor, objects, _priority in self.visible:
+            for obj in objects:
+                if obj.component_id is not None and obj.confidence >= .65:
+                    previous_target_by_component[(kind, int(obj.component_id))] = \
+                        _target_identity(kind, descriptor, obj)
         last_player = self.player.point if self.player is not None else self.last_player_point
         if previous_action_id in self.unlocalized_action_ids:
             action_id = str(previous_action_id)
@@ -1112,16 +1279,21 @@ class BehaviourController:
         if self.strategy is None:
             localization_started_at = (time.perf_counter()
                 if operation_timings_ms is not None else None)
-            confirmed = bool(localization_eligible and previous_action_id and
-                physical == "completed" and previous_step and action_interval_recorded)
-            keys = self.movement_keys(previous_step or {}) if confirmed else ()
+            motion_action_confirmed = bool(localization_eligible and previous_action_id and
+                (physical in {"running", "completed"} or action_dispatch_confirmed) and
+                previous_step and
+                action_interval_recorded)
+            keys = self.movement_keys(previous_step or {}) if motion_action_confirmed else ()
+            mouse_target = (self._mouse_movement_target(previous_step)
+                if motion_action_confirmed else None)
             if reacquisition_pending_before:
                 run_motion, motion_run_reason = self._motion_detection_decision(
-                    None, action_confirmed=confirmed, keys=keys,
+                    None, action_confirmed=motion_action_confirmed, keys=keys,
                     descriptor_action_alignment=0.0,
                     reacquisition_pending=True,
-                    action_interval_available=action_interval is not None)
-            elif confirmed and keys and action_interval is not None:
+                    action_interval_available=action_interval is not None,
+                    action_motion_available=bool(keys or mouse_target))
+            elif motion_action_confirmed and (keys or mouse_target) and action_interval is not None:
                 run_motion, motion_run_reason = True, "initial_action_correlated_motion"
             elif not self.motion_baseline_observed:
                 run_motion, motion_run_reason = True, "initial_localization_baseline"
@@ -1131,12 +1303,13 @@ class BehaviourController:
                 if run_motion and (operation_timings_ms is not None or
                     pipeline_profile is not None) else None)
             motion_player = (self._motion_player_for_observation(frame, keys,
-                action_interval if confirmed else None,
+                action_interval if motion_action_confirmed else None,
                 hsv=hsv, component_cache=component_cache,
                 template_mask_cache=template_mask_cache,
                 template_gray_cache=template_gray_cache,
                 appearance_cache=appearance_cache,
                 pipeline_profile=pipeline_profile,
+                mouse_target=mouse_target,
                 **({"operation_timings_ms": operation_timings_ms}
                     if operation_timings_ms is not None else {})) if run_motion else None)
             if run_motion:
@@ -1154,7 +1327,7 @@ class BehaviourController:
                     "motion_candidate_found": motion_player is not None,
                     "motion_changed_localization": motion_player is not None,
                     "motion_confirmed_existing_identity": False,
-                    "motion_action_correlated_evidence": bool(confirmed and
+                    "motion_action_correlated_evidence": bool(motion_action_confirmed and
                         motion_player is not None and motion_player.displacement is not None),
                     "reacquisition_pending_before": reacquisition_pending_before,
                     "reacquisition_pending_after": self.reacquisition_pending,
@@ -1233,36 +1406,47 @@ class BehaviourController:
             action_confirmed = (bool(previous_action_id) and pending_matches and
                 (physical == "completed" or
                  relocalization_pass and isinstance(previous_step, dict)))
-            keys = self.movement_keys(previous_step or {}) if action_confirmed else ()
+            motion_action_confirmed = (action_confirmed or bool(
+                previous_action_id and pending_matches and previous_step and
+                action_interval_recorded and (physical == "running" or
+                    action_dispatch_confirmed)))
+            keys = self.movement_keys(previous_step or {}) if motion_action_confirmed else ()
+            mouse_target = (self._mouse_movement_target(previous_step)
+                if motion_action_confirmed else None)
+            player_kwargs = ({"mouse_target": mouse_target}
+                if mouse_target is not None else {})
             candidate = self._player(detect(player["identity"]), keys,
-                action_interval if action_confirmed else None)
+                action_interval if motion_action_confirmed else None, **player_kwargs)
             descriptor_candidate = candidate
             descriptor_action_alignment = self.last_descriptor_action_alignment
             run_motion, motion_reason = self._motion_detection_decision(
-                descriptor_candidate, action_confirmed=action_confirmed, keys=keys,
+                descriptor_candidate, action_confirmed=motion_action_confirmed, keys=keys,
                 descriptor_action_alignment=descriptor_action_alignment,
                 reacquisition_pending=reacquisition_pending_before,
                 previous_localization_source=previous_localization_source,
-                action_interval_available=action_interval is not None)
+                action_interval_available=action_interval is not None,
+                action_motion_available=bool(keys or mouse_target))
             motion_started_at = (time.perf_counter()
                 if run_motion and (operation_timings_ms is not None or
                     pipeline_profile is not None) else None)
             motion_colours = (COLOURS if reacquisition_pending_before or
                 motion_reason in {"descriptor_missing_or_ambiguous",
-                    "tracking_uncertain", "motion_identity_validation"} else
+                    "motion_identity_validation"} else
                 (player_descriptor[0],) if descriptor_candidate is not None and
                     player_descriptor is not None else COLOURS)
+            shared_motion_candidates = (detections.get(player_descriptor)
+                if motion_reason in {"tracking_uncertain", "action_evidence_validation"} and
+                    descriptor_candidate is not None else None)
             motion_player = (self._motion_player_for_observation(frame, keys,
-                action_interval if action_confirmed else None,
+                action_interval if motion_action_confirmed else None,
                 hsv=hsv, component_cache=component_cache,
                 template_mask_cache=template_mask_cache,
                 template_gray_cache=template_gray_cache,
                 appearance_cache=appearance_cache,
                 pipeline_profile=pipeline_profile,
                 colours=motion_colours,
-                shared_candidates=(detections.get(player_descriptor)
-                    if motion_reason == "action_evidence_validation" and
-                    player_descriptor is not None else None),
+                shared_candidates=shared_motion_candidates,
+                **({"mouse_target": mouse_target} if mouse_target is not None else {}),
                 **({"operation_timings_ms": operation_timings_ms}
                     if operation_timings_ms is not None else {})) if run_motion else None)
             record_operation("motion_detection_ms", motion_started_at)
@@ -1281,11 +1465,14 @@ class BehaviourController:
                 p04_profile.update({
                     "motion_detection_ran": bool(run_motion),
                     "motion_detection_reason": motion_reason,
+                    "motion_candidate_source": ("shared_descriptor_candidates"
+                        if shared_motion_candidates is not None else
+                        "full_colour_discovery"),
                     "descriptor_localization_succeeded": descriptor_candidate is not None,
                     "motion_candidate_found": motion_player is not None,
                     "motion_changed_localization": False,
                     "motion_confirmed_existing_identity": motion_agrees,
-                    "motion_action_correlated_evidence": bool(action_confirmed and
+                    "motion_action_correlated_evidence": bool(motion_action_confirmed and
                         action_interval is not None and motion_player is not None and
                         motion_vote > 0.0 and self._displacement_matches_interval(
                             motion_player, action_interval)),
@@ -1307,8 +1494,7 @@ class BehaviourController:
                 pipeline_profile["p04"]["motion_changed_localization"] = bool(
                     motion_selected and (descriptor_candidate is None or not motion_agrees))
             movement_validated = False
-            if candidate is not None and action_confirmed and keys:
-                expected = self._expected_direction(keys)
+            if candidate is not None and motion_action_confirmed and (keys or mouse_target):
                 measured = candidate.displacement
                 if measured is None and last_player is not None:
                     measured = tuple(now_value - old_value for now_value, old_value in
@@ -1318,33 +1504,41 @@ class BehaviourController:
                     # A stable player with no displacement indicates a blocked
                     # move, not a bad identity match.
                     pass
-                elif _movement_alignment(measured, expected,
-                        candidate.confidence * (max(self.tracking_confidence, .75)
-                            if self.reacquisition_pending else self.tracking_confidence)):
-                    movement_validated = True
-                    self.tracking_confidence = min(1.0, self.tracking_confidence + .1)
-                    self.inconsistent_actions = 0
                 else:
-                    self.tracking_confidence *= .65
-                    self.inconsistent_actions += 1
-                    if self.inconsistent_actions >= 3:
-                        self.track_id = None
-                        self.track_component_id = None
-                        self.track_votes.clear()
-                        if self._localization_diagnostics_enabled:
-                            self.tracking_identity_reset_reason = \
-                                "repeated_inconsistent_action_displacement"
-                        if motion_selected and candidate.detector_provenance is not None:
-                            rejected_motion_id = candidate.component_id
-                            self.motion_votes.pop(rejected_motion_id, None)
-                            if self.motion_id == rejected_motion_id:
-                                self.motion_id = None
-                        motion_player = None
-                        self.reacquisition_pending = True
-                        candidate = None
+                    if keys:
+                        expected = self._expected_direction(keys)
+                        alignment = _movement_alignment(measured, expected,
+                            candidate.confidence * (max(self.tracking_confidence, .75)
+                                if self.reacquisition_pending else self.tracking_confidence))
+                    else:
+                        alignment = descriptor_action_alignment >= .45
+                    if alignment:
+                        movement_validated = True
+                        self.tracking_confidence = min(1.0, self.tracking_confidence + .1)
+                        self.inconsistent_actions = 0
+                    else:
+                        self.tracking_confidence *= .65
+                        self.inconsistent_actions += 1
+                        if self.inconsistent_actions >= 3:
+                            self.track_id = None
+                            self.track_component_id = None
+                            self.track_votes.clear()
+                            if self._localization_diagnostics_enabled:
+                                self.tracking_identity_reset_reason = \
+                                    "repeated_inconsistent_action_displacement"
+                            if motion_selected and candidate.detector_provenance is not None:
+                                rejected_motion_id = candidate.component_id
+                                self.motion_votes.pop(rejected_motion_id, None)
+                                if self.motion_id == rejected_motion_id:
+                                    self.motion_id = None
+                            motion_player = None
+                            self.reacquisition_pending = True
+                            candidate = None
             if candidate is not None:
                 if self.reacquisition_pending:
-                    reacquired = movement_validated or motion_selected or action_correlated_descriptor
+                    reacquired = (movement_validated or motion_selected or
+                        action_correlated_descriptor or
+                        self.last_descriptor_continuity_confirmed)
                     if not reacquired:
                         candidate = None
                 if candidate is not None and self.reacquisition_pending:
@@ -1453,6 +1647,27 @@ class BehaviourController:
             if operation_timings_ms is not None else None)
         self.visible = self._deduplicate_visible_targets(grouped_targets)
         record_operation("object_deduplication_ms", deduplication_started_at)
+        current_target_by_component = {}
+        current_target_objects = {}
+        for kind, descriptor, objects, _priority in self.visible:
+            for obj in objects:
+                if obj.component_id is not None and obj.confidence >= .65:
+                    key = kind, int(obj.component_id)
+                    current_target_by_component[key] = _target_identity(
+                        kind, descriptor, obj)
+                    current_target_objects[key] = obj
+        for physical_identity, current_identity in current_target_by_component.items():
+            kind, component_id = physical_identity
+            self._reassociate_component_target_state(kind, component_id,
+                current_identity)
+            previous_identity = previous_target_by_component.get(physical_identity)
+            if previous_identity is not None and previous_identity != current_identity:
+                previous_target_ids.discard(previous_identity)
+                previous_target_ids.add(current_identity)
+            if self.selected_target == current_identity:
+                selected_obj = current_target_objects[physical_identity]
+                self.selected_target_point = selected_obj.point
+                self.selected_target_size = selected_obj.size
         self.last_detection_metrics = {
             "unique_descriptors": len(detections),
             "detector_duration_ms": round(detector_duration_ms, 3),
@@ -3689,7 +3904,9 @@ class BehaviourController:
             if not action_id:
                 return False
             movement = self.movement_keys(step)
-            if movement:
+            has_input = bool(step.get("keys") or step.get("mouse_buttons") or
+                step.get("mouse_position") is not None or step.get("wheel"))
+            if movement or has_input:
                 duration = max(.03, float(step.get("duration_ms", 200)) / 1000.0)
                 self.action_intervals[str(action_id)] = (self.now, self.now + duration)
             if targets:
@@ -3699,7 +3916,7 @@ class BehaviourController:
                 if not movement:
                     duration = max(.03, float(step.get("duration_ms", 200)) / 1000.0)
                     self.action_intervals[str(action_id)] = (self.now, self.now + duration)
-            if not movement and not targets:
+            if not movement and not targets and not has_input:
                 return False
         elif self.pending is not None:
             return False

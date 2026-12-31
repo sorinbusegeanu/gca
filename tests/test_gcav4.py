@@ -126,6 +126,103 @@ def test_component_memory_shares_identity_across_matching_descriptors():
     assert len({row.component_id for row in broad}) == len(broad)
 
 
+def test_approximate_component_memory_association_preserves_identity_across_descriptors():
+    frame = np.zeros((180, 260, 3), np.uint8)
+    cv2.circle(frame, (70, 80), 10, (0, 255, 0), -1)
+    detector = Detector()
+    original = detector.detect(frame, ("green", None, None), now=1.0,
+        observation_id="observation-1")[0]
+    detector._component_ids_by_frame_bbox = {}
+
+    associated = detector._component_id_for(("green", "round", "small"),
+        9001, (original.bbox[0] + 3, original.bbox[1] + 2,
+            original.bbox[2] - 1, original.bbox[3]),
+        now=1.1, observation_id="observation-2")
+
+    assert associated == original.component_id
+    assert detector._component_identity_by_track[(
+        ("green", "round", "small"), 9001)] == original.component_id
+
+
+def test_approximate_component_memory_keeps_spatially_separated_objects_distinct():
+    frame = np.zeros((180, 320, 3), np.uint8)
+    cv2.circle(frame, (60, 80), 10, (0, 255, 0), -1)
+    cv2.circle(frame, (220, 80), 10, (0, 255, 0), -1)
+    detector = Detector()
+    original = detector.detect(frame, ("green", None, None), now=1.0,
+        observation_id="observation-1")
+    by_x = sorted(original, key=lambda item: item.point[0])
+    assert by_x[0].component_id != by_x[1].component_id
+    detector._component_ids_by_frame_bbox = {}
+
+    left = detector._component_id_for(("green", "round", "small"), 9101,
+        (by_x[0].bbox[0] + 2, by_x[0].bbox[1], *by_x[0].bbox[2:]),
+        now=1.1, observation_id="observation-2")
+    right = detector._component_id_for(("green", "round", "small"), 9102,
+        (by_x[1].bbox[0] - 2, by_x[1].bbox[1], *by_x[1].bbox[2:]),
+        now=1.1, observation_id="observation-2")
+
+    assert left == by_x[0].component_id
+    assert right == by_x[1].component_id
+    assert left != right
+
+
+def test_same_observation_approximate_component_matching_does_not_merge_close_boxes():
+    detector = Detector()
+    descriptor = ("green", "round", "small")
+    component_id = 1_000_000_123
+    detector.component_memory[component_id] = {
+        "component_id": component_id, "bbox": (98, 40, 2, 20),
+        "colour": "green", "last_seen_observation": 2.0,
+        "last_seen_observation_id": "observation-2",
+    }
+
+    first = detector._component_id_for(descriptor, 9201, (98, 40, 2, 20),
+        now=2.0, observation_id="observation-2")
+    detector.component_memory[component_id].update({"bbox": (98, 40, 2, 20),
+        "last_seen_observation": 2.0,
+        "last_seen_observation_id": "observation-2"})
+    second = detector._component_id_for(descriptor, 9202, (102, 40, 2, 20),
+        now=2.0, observation_id="observation-2")
+
+    assert first == component_id
+    assert second != first
+
+
+def test_same_observation_matching_preserves_shifted_high_overlap_component():
+    detector = Detector()
+    descriptor = ("green", "round", "small")
+    component_id = 1_000_000_124
+    detector.component_memory[component_id] = {
+        "component_id": component_id, "bbox": (50, 40, 20, 20),
+        "colour": "green", "last_seen_observation": 2.0,
+        "last_seen_observation_id": "observation-2",
+    }
+    detector._component_ids_by_frame_bbox[("green", (50, 40, 20, 20))] = component_id
+
+    shifted = detector._component_id_for(descriptor, 9301, (55, 40, 20, 20),
+        now=2.0, observation_id="observation-2")
+
+    assert shifted == component_id
+
+
+def test_same_observation_matching_does_not_merge_distinct_overlapping_boxes():
+    detector = Detector()
+    descriptor = ("green", "round", "small")
+    component_id = 1_000_000_125
+    detector.component_memory[component_id] = {
+        "component_id": component_id, "bbox": (0, 0, 20, 20),
+        "colour": "green", "last_seen_observation": 2.0,
+        "last_seen_observation_id": "observation-2",
+    }
+    detector._component_ids_by_frame_bbox[("green", (0, 0, 20, 20))] = component_id
+
+    distinct = detector._component_id_for(descriptor, 9401, (10, 0, 20, 20),
+        now=2.0, observation_id="observation-2")
+
+    assert distinct != component_id
+
+
 def test_component_identity_is_unique_and_persistent_across_descriptor_updates():
     first = np.zeros((180, 260, 3), np.uint8)
     cv2.circle(first, (60, 60), 9, (0, 255, 0), -1)
@@ -194,6 +291,79 @@ def test_unchanged_component_preserves_detection_origin_and_stationary_interval(
     assert second.displacement_end_at == 1.1
 
 
+def test_unchanged_shared_components_reuse_track_ids_without_candidate_matching():
+    frame = np.zeros((480, 800, 3), np.uint8)
+    cv2.circle(frame, (400, 240), 12, (0, 255, 0), -1)
+    detector = Detector()
+    first = detector.observe_components(frame, now=1.0,
+        observation_id="origin", colours=("green",), max_width=640)[0]
+    profile = {}
+    second = detector.observe_components(frame.copy(), now=1.1,
+        observation_id="unchanged", colours=("green",), max_width=640,
+        pipeline_profile=profile)[0]
+
+    assert second.id == first.id
+    assert second.component_id == first.component_id
+    assert second.observation_id == "unchanged"
+    assert second.source_observation_id == "origin"
+    assert second.detected_at == 1.0
+    assert second.reused_unchanged
+    assert second.displacement == (0.0, 0.0)
+    call = profile["p06_calls"][0]
+    assert call["association_algorithm"] == "unchanged_track_identity_reuse"
+    assert call["spatial_query_result_count"] == 0
+    assert call["local_matching_count"] == 0
+
+
+def test_small_colour_threshold_crossing_invalidates_cached_component_region():
+    detector = Detector()
+
+    def frame(colour, unrelated_change=False):
+        image = np.zeros((200, 300, 3), np.uint8)
+        cv2.rectangle(image, (100, 70), (140, 110), colour, -1)
+        if unrelated_change:
+            cv2.rectangle(image, (240, 20), (265, 45), (255, 255, 255), -1)
+        return image
+
+    first = detector.observe_components(frame((207, 235, 15)), now=1.0,
+        observation_id="green-frame", colours=("green", "cyan"),
+        max_width=640)
+    assert len(first) == 1 and first[0].detector_provenance[0] == "green"
+    profile = {}
+    second = detector.observe_components(frame((207, 229, 10), True), now=1.1,
+        observation_id="cyan-frame", colours=("green", "cyan"),
+        max_width=640, pipeline_profile=profile)
+
+    assert len(second) == 1
+    assert second[0].detector_provenance[0] == "cyan"
+    assert second[0].source_observation_id == "cyan-frame"
+    assert not second[0].reused_unchanged
+    assert all(row["incremental_mode"] != "unchanged_reuse" or
+        row["candidate_count"] == 0 for row in profile["p04_calls"])
+
+
+def test_mutated_same_observation_frame_invalidates_scaled_candidate_cache():
+    detector = Detector()
+    frame = np.zeros((480, 800, 3), np.uint8)
+    cv2.rectangle(frame, (100, 100), (140, 140), (207, 235, 15), -1)
+    first = detector.observe_components(frame, now=1.0,
+        observation_id="same-observation", colours=("green", "cyan"),
+        max_width=640)
+    assert len(first) == 1 and first[0].detector_provenance[0] == "green"
+
+    # Reuse the exact ndarray and observation token after a small HSV threshold
+    # crossing. Both the downscaled image and detector candidate cache must refresh.
+    frame[100:141, 100:141] = (207, 229, 10)
+    profile = {}
+    second = detector.observe_components(frame, now=1.0,
+        observation_id="same-observation", colours=("green", "cyan"),
+        max_width=640, pipeline_profile=profile)
+
+    assert len(second) == 1
+    assert second[0].detector_provenance[0] == "cyan"
+    assert not second[0].reused_unchanged
+
+
 def test_scaled_motion_observation_preserves_source_area_threshold():
     frame = np.zeros((480, 800, 3), np.uint8)
     cv2.rectangle(frame, (100, 100), (104, 103), (0, 255, 0), -1)
@@ -205,6 +375,47 @@ def test_scaled_motion_observation_preserves_source_area_threshold():
     assert len(components) == 1
     assert components[0].bbox is not None
     assert components[0].bbox[2] * components[0].bbox[3] >= 18
+
+
+def test_scaled_shared_components_keep_tracker_and_memory_in_source_coordinates():
+    detector = Detector()
+    descriptor_colour = "green"
+    observations = []
+    for now, x in ((1.0, 400), (1.1, 408)):
+        frame = np.zeros((480, 800, 3), np.uint8)
+        cv2.circle(frame, (x, 240), 12, (0, 255, 0), -1)
+        rows = detector.observe_components(frame, now=now,
+            observation_id=f"obs-{now}", colours=(descriptor_colour,),
+            max_width=640)
+        assert len(rows) == 1
+        observations.append(rows[0])
+
+    state = next(iter(detector._states[("green", None, None)].values()))
+    last = observations[-1]
+    assert observations[0].point == (400.0, 240.0)
+    assert last.point[0] - observations[0].point[0] == pytest.approx(8.0,
+        abs=.5)
+    assert last.displacement == pytest.approx(
+        (last.point[0] - observations[0].point[0], 0.0), abs=.5)
+    assert state.last_observed_point == last.point
+    assert state.bbox == last.bbox
+    assert detector.component_memory[last.component_id]["bbox"] == last.bbox
+
+
+def test_same_observation_component_cache_does_not_cross_coordinate_scales():
+    detector = Detector()
+    frame = np.zeros((480, 800, 3), np.uint8)
+    cv2.circle(frame, (400, 240), 12, (0, 255, 0), -1)
+    small = detector.observe_components(frame, now=1.0,
+        observation_id="same-frame", colours=("green",), max_width=640)[0]
+    full = detector.observe_components(frame, now=1.0,
+        observation_id="same-frame", colours=("green",), max_width=None)[0]
+
+    assert small.point == pytest.approx((400.0, 240.0))
+    assert full.point == pytest.approx((400.0, 240.0))
+    assert full.component_id == small.component_id
+    state = next(iter(detector._states[("green", None, None)].values()))
+    assert state.last_observed_point == pytest.approx((400.0, 240.0))
 
 
 def test_component_identity_deduplicates_matching_guidance_rows():
@@ -939,6 +1150,74 @@ def test_motion_action_validation_reuses_descriptor_component_candidates(monkeyp
     assert len(controller.motion_votes[1001][1]) == 2
 
 
+def test_tracking_uncertainty_reuses_current_player_descriptor_candidates(monkeypatch):
+    controller = BehaviourController()
+    controller.install(_strategy())
+    controller.tracking_confidence = .6
+    shared = []
+    original = controller._motion_player_for_observation
+
+    def capture(*args, **kwargs):
+        shared.append(kwargs.get("shared_candidates"))
+        return original(*args, **kwargs)
+
+    def unexpected_discovery(*_args, **_kwargs):
+        raise AssertionError("tracking validation should reuse descriptor detections")
+
+    monkeypatch.setattr(controller, "_motion_player_for_observation", capture)
+    monkeypatch.setattr(controller.detector, "observe_components", unexpected_discovery)
+    profile = {"p02": {}, "p03_calls": [], "p04": {},
+        "p04_color_calls": [], "p06_calls": []}
+
+    controller.observe(_frame(), 1.0, pipeline_profile=profile)
+
+    assert profile["p04"]["motion_detection_reason"] == "tracking_uncertain"
+    assert profile["p04"]["motion_detection_ran"]
+    assert profile["p04"]["motion_candidate_source"] == "shared_descriptor_candidates"
+    assert len(shared) == 1
+    assert shared[0]
+
+
+def test_incremental_frame_histories_are_isolated_by_resolution():
+    detector = Detector()
+    source_frames = []
+    for x in (180, 184):
+        frame = np.zeros((480, 800, 3), np.uint8)
+        cv2.circle(frame, (x, 220), 11, (0, 255, 0), -1)
+        source_frames.append(frame)
+
+    first_profile = {}
+    first = detector.detect(source_frames[0], ("green", "round", "small"),
+        now=1.0, observation_id="obs-1", pipeline_profile=first_profile)
+    detector.observe_components(source_frames[0], now=1.0,
+        observation_id="obs-1", colours=("green",), max_width=320)
+
+    next_profile = {}
+    second = detector.detect(source_frames[1], ("green", "round", "small"),
+        now=1.1, observation_id="obs-2", pipeline_profile=next_profile)
+
+    call = next(row for row in next_profile["p03_calls"]
+        if row["descriptor"] == ["green", "round", "small"])
+    assert call["incremental_mode"] == "changed_regions"
+    assert call["incremental_fallback_reason"] is None
+    assert first and second
+    assert second[0].id == first[0].id
+
+
+def test_round_descriptor_rejects_the_retained_cavebots_wall_component():
+    # The retained Cavebots frame contains a pale fragment and the actual Core.
+    # The fragment is less circular and has lower fill than the Core.
+    assert not Detector._shape_compatible("round", .469, 54, 60,
+        .12575, 6, .3895)
+    assert not Detector._shape_compatible("round", .417, 11, 14,
+        .28169, 5, .3571)
+    assert Detector._shape_compatible("round", .677, 29, 21,
+        .53078, 5, .6034)
+    # Multi-lobed round objects remain eligible through the corner/fill rule.
+    assert Detector._shape_compatible("round", .454, 39, 39,
+        .2448, 8, .453)
+
+
 def test_initial_motion_discovery_is_seeded_once_then_requires_action_evidence(monkeypatch):
     controller = BehaviourController()
     controller.bootstrap_movement_bindings = {"ArrowRight": "right"}
@@ -1132,6 +1411,199 @@ def test_player_action_correlation_ignores_displacement_outside_action_interval(
     assert result is current
     assert controller.track_votes[1] == 0
     assert controller.track_votes[2] == 1
+
+
+def test_right_click_observation_target_is_passed_to_motion_localization(monkeypatch):
+    controller = BehaviourController()
+    controller.install(_strategy())
+    controller.now = 1.0
+    step = {"keys": [], "mouse_buttons": ["right"],
+        "mouse_position": [.75, .5], "duration_ms": 200}
+    assert controller.dispatched(step, (), action_id="mouse-move")
+    captured = []
+    monkeypatch.setattr(controller.detector, "detect", lambda *_args, **_kwargs: [])
+
+    def motion(_frame, keys, interval, **kwargs):
+        captured.append((tuple(keys), interval, kwargs.get("mouse_target")))
+        return None
+
+    monkeypatch.setattr(controller, "_motion_player_for_observation", motion)
+    controller.observe(_frame(), 1.2, previous_step=step,
+        previous_action_id="mouse-move", physical="completed",
+        observation_id="mouse-move-result")
+
+    assert captured == [((), (1.0, 1.2), (225.0, 100.0))]
+
+
+def test_running_mouse_execution_correlates_descriptor_displacement(monkeypatch):
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.install(_strategy(colour="yellow"))
+    controller.now = 1.0
+    step = {"keys": [], "mouse_buttons": ["right"],
+        "mouse_position": [.75, .5], "duration_ms": 200}
+    assert controller.dispatched(step, (), action_id="mouse-running")
+    candidate = Object(7, (40, 50), 12, .9, (10, 0),
+        bbox=(34, 44, 12, 12), component_id=7007,
+        displacement_start_at=1.0, displacement_end_at=1.1)
+    monkeypatch.setattr(controller.detector, "detect",
+        lambda *_args, **_kwargs: [candidate])
+
+    controller.observe(_frame(), 1.1, previous_step=step,
+        previous_action_id="mouse-running", physical="pending",
+        observation_id="mouse-running-result", action_dispatch_confirmed=True)
+
+    assert controller.last_descriptor_action_alignment > .9
+    assert controller.track_votes[7007] == pytest.approx(
+        controller.last_descriptor_action_alignment)
+    assert controller.action_intervals["mouse-running"] == (1.0, 1.2)
+
+
+def test_mouse_target_displacement_contributes_to_motion_identity_votes(monkeypatch):
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.now = 1.1
+    candidate = Object(7, (40, 50), 12, .9, (10, 0),
+        bbox=(34, 44, 12, 12), component_id=7007,
+        displacement_start_at=1.0, displacement_end_at=1.1)
+    controller.motion_votes[7007] = (1.0, frozenset({(0.0, 1.0)}))
+    monkeypatch.setattr(controller.detector, "observe_components",
+        lambda *_args, **_kwargs: [candidate])
+
+    result = controller._motion_player(np.zeros((100, 120, 3), np.uint8), (),
+        (1.0, 1.1), mouse_target=(70.0, 50.0))
+
+    assert result is candidate or result.component_id == candidate.component_id
+    assert controller.motion_votes[7007][0] == pytest.approx(1.87)
+    assert len(controller.motion_votes[7007][1]) == 2
+
+
+def test_mouse_target_correlates_descriptor_displacement_with_action_interval():
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    candidate = Object(7, (40, 50), 12, .9, (10, 0),
+        bbox=(34, 44, 12, 12), component_id=7007,
+        displacement_start_at=1.0, displacement_end_at=1.1)
+
+    assert controller._player([candidate], (), (1.0, 1.1),
+        mouse_target=(70.0, 50.0)) is candidate
+    assert controller.last_descriptor_action_alignment == pytest.approx(1.0)
+    assert controller.track_votes[7007] == pytest.approx(1.0)
+
+
+def test_mouse_action_evidence_can_start_reacquisition_discovery():
+    controller = BehaviourController()
+
+    run, reason = controller._motion_detection_decision(None,
+        action_confirmed=True, keys=(), descriptor_action_alignment=0.0,
+        reacquisition_pending=True, action_interval_available=True,
+        action_motion_available=True)
+
+    assert run is True
+    assert reason == "reacquisition"
+
+
+def test_tracked_descriptor_candidate_survives_ambiguity_with_position_continuity():
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    tracked = Object(7, (102, 100), 12, .9, None,
+        bbox=(96, 94, 12, 12), component_id=7007)
+    distractor = Object(8, (250, 100), 12, .9, None,
+        bbox=(244, 94, 12, 12), component_id=7008)
+    controller.track_id = tracked.id
+    controller.track_component_id = tracked.component_id
+
+    result = controller._player([distractor, tracked], (),
+        previous_player_point=(100, 100))
+
+    assert result is tracked
+    assert controller.track_component_id == 7007
+
+
+def test_same_component_descriptor_continuity_completes_reacquisition(monkeypatch):
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.install(_strategy(colour="yellow"))
+    controller.reacquisition_pending = True
+    controller.track_id = 7
+    controller.track_component_id = 7007
+    controller.last_player_point = (40.0, 50.0)
+    tracked = Object(7, (58, 50), 12, .9, None,
+        bbox=(52, 44, 12, 12), component_id=7007)
+    distractor = Object(8, (250, 120), 12, .9, None,
+        bbox=(244, 114, 12, 12), component_id=7008)
+    monkeypatch.setattr(controller.detector, "detect",
+        lambda *_args, **_kwargs: [distractor, tracked])
+
+    controller.observe(_frame(), 2.0, observation_id="continuity-reacquisition",
+        diagnostics=True)
+
+    assert controller.player is not None
+    assert controller.player.component_id == tracked.component_id
+    assert controller.player.point == tracked.point
+    assert controller.reacquisition_pending is False
+    assert controller.last_descriptor_continuity_confirmed is True
+    assert controller.last_localization_diagnostics["accepted"] is True
+
+
+def test_target_history_moves_with_physical_component_across_descriptor_change():
+    controller = BehaviourController()
+    previous = ("collect", ("orange", "rectangular", "small"), 7001)
+    current = ("collect", ("yellow", "round", "small"), 7001)
+    other_behaviour = ("avoid", ("orange", "rectangular", "small"), 7001)
+    controller.target_progress[previous] = {
+        "initial_distance": 70.0, "cumulative_progress": 12.0}
+    controller.target_failures[previous] = 2
+    controller.resolved_targets.add(previous)
+    controller.pending_achievement_confirmations[previous] = {
+        "action-1": {"target_action_dispatched": True}}
+    controller.action_targets["action-1"] = (previous, other_behaviour)
+    controller.target_failures[other_behaviour] = 1
+
+    controller._reassociate_component_target_state("collect", 7001, current)
+    assert previous not in controller.target_progress
+    assert controller.target_progress[current]["cumulative_progress"] == 12.0
+    assert controller.target_failures[current] == 2
+    assert current in controller.resolved_targets
+    assert controller.pending_achievement_confirmations[current]["action-1"][
+        "target_action_dispatched"] is True
+    assert controller.action_targets["action-1"] == (current, other_behaviour)
+    assert controller.target_failures[other_behaviour] == 1
+
+
+def test_observation_reassociates_target_history_after_descriptor_change():
+    controller = BehaviourController()
+    strategy = _strategy()
+    strategy["guidance"] = [strategy["guidance"][0]]
+    controller.install(strategy)
+    controller.observe(_frame(), 1.0)
+    kind, old_descriptor, objects, _priority = controller.visible[0]
+    old_identity = (kind, old_descriptor, objects[0].component_id)
+    controller.target_progress[old_identity] = {
+        "initial_distance": 70.0, "cumulative_progress": 12.0}
+    controller.target_failures[old_identity] = 2
+    controller.action_targets["descriptor-change-action"] = (old_identity,)
+
+    updated = _strategy()
+    updated["guidance"] = [{**strategy["guidance"][0],
+        "target": {"colour": "orange", "shape": "round", "size": "small"}}]
+    controller.install(updated)
+    controller.observe(_frame(), 1.1)
+
+    kind, descriptor, objects, _priority = controller.visible[0]
+    new_identity = (kind, descriptor, objects[0].component_id)
+    assert new_identity != old_identity
+    assert objects[0].component_id == old_identity[2]
+    assert new_identity in controller.target_progress
+    assert new_identity in controller.target_failures
+    assert controller.action_targets["descriptor-change-action"] == (new_identity,)
 
 
 def test_dormant_prediction_translates_bbox_without_resizing():
@@ -2371,6 +2843,23 @@ def test_detector_merges_fragmented_pixel_art_and_keeps_irregular_flower_targets
     assert len(Detector().detect(frame, ("white", "rectangular", "small"))) == 1
 
 
+def test_detector_groups_nearby_colour_fragments_for_rotated_elongated_object():
+    mask = np.zeros((100, 110), np.uint8)
+    cv2.rectangle(mask, (20, 20), (41, 32), 255, -1)
+    cv2.rectangle(mask, (44, 35), (75, 69), 255, -1)
+    cv2.rectangle(mask, (78, 54), (87, 75), 255, -1)
+    count, labels, stats, centres = cv2.connectedComponentsWithStats(mask)
+    components = (7, count, labels, stats, centres, mask, {})
+
+    rows = Detector()._filter_component_sets(((components, 0, 0),),
+        ("green", "elongated", "small"), 1000, 1000, 18)
+
+    assert len(rows) == 1
+    point, _diameter, _area, _confidence, bbox = rows[0]
+    assert bbox == (20, 20, 68, 56)
+    assert point == pytest.approx((57.0, 48.0), abs=5.0)
+
+
 def test_target_selection_preserves_distinct_nested_object_inside_player_region():
     from agents._gcav4.behaviour import BehaviourController
 
@@ -3011,6 +3500,115 @@ def test_build_arms_uses_accepted_semantic_movement_bindings():
     assert ("keys", ("j", "n")) not in explorer.arms
     assert ("keys", ("h", "Space")) in explorer.arms
     assert ("keys", ("j", "Space")) in explorer.arms
+
+
+def test_camera_scroll_controls_are_not_treated_as_player_movement():
+    from agents._gcav4.cpu import V4UCBExplorer
+
+    explorer = V4UCBExplorer()
+    explorer.reset_game({"controls": "Arrow keys scroll the camera."},
+        allowed_keys={"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"})
+
+    assert set(explorer.brief["keys"]) == {
+        "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"}
+    assert explorer.brief["movement_bindings"] == []
+    assert all(arm[0] != "move" for arm in explorer.arms)
+    assert all(not (arm[0] == "keys" and len(arm[1]) > 1 and
+        set(arm[1]) <= {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"})
+        for arm in explorer.arms)
+
+    explorer.install_control_bindings({"movement": [
+        {"key": "ArrowLeft", "direction": "left"},
+        {"key": "ArrowRight", "direction": "right"}],
+        "attack": {"key": None, "mouse_button": None},
+        "interact": {"key": None, "mouse_button": None},
+        "shoot": {"key": None, "mouse_button": None}, "aim": "none"},
+        {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space"}, set())
+    assert explorer.brief["movement_bindings"] == []
+
+
+def test_v9_default_movement_bindings_respect_camera_scroll_instructions():
+    from agents._gcav4.strategy import Strategy
+    from types import SimpleNamespace
+
+    policy = SimpleNamespace(behaviour=SimpleNamespace(strategy=None, viewport=(800, 480)),
+        strategy_controls=lambda: ({"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"}, set()),
+        _initial_discrete_movement=False,
+        _game_info={"controls": "Arrow keys scroll the camera."},
+        _episode_memory=[], _gameplay_plan="", _objective_indicators=[])
+    normalized = Strategy._normalize_v9_response(policy, {"objects": [], "player": None})
+    assert normalized["controls"]["movement"] == []
+
+
+def test_explicit_build_keys_are_not_inferred_as_movement_bindings():
+    from agents._gcav4.cpu import V4UCBExplorer
+    from agents._gcav4.strategy import Strategy
+    from types import SimpleNamespace
+
+    notes = ("Right-click to move the Core; hover a building spot and press Q, W, E "
+        "or R to build. Arrow keys scroll.")
+    explorer = V4UCBExplorer()
+    explorer.reset_game({"controls": notes},
+        allowed_keys={"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown",
+            "q", "w", "e", "r"})
+    assert {row["key"] for row in explorer.brief["movement_bindings"]} == set()
+    assert set(explorer.brief["keys"]) == {
+        "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "q", "w", "e", "r"}
+
+    policy = SimpleNamespace(behaviour=SimpleNamespace(strategy=None, viewport=(800, 480)),
+        strategy_controls=lambda: ({"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown",
+            "q", "w", "e", "r"}, set()), _initial_discrete_movement=False,
+        _game_info={"controls": notes}, _episode_memory=[], _gameplay_plan="",
+        _objective_indicators=[])
+    normalized = Strategy._normalize_v9_response(policy, {"objects": [], "player": None})
+    assert normalized["controls"]["movement"] == []
+
+
+def test_declared_moved_object_resolves_unknown_or_conflicting_player_descriptor():
+    from agents._gcav4.strategy import Strategy
+    from types import SimpleNamespace
+
+    policy = SimpleNamespace(behaviour=SimpleNamespace(strategy=None, viewport=(800, 480)),
+        strategy_controls=lambda: ({"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown",
+            "q", "w", "e", "r"}, set()), _initial_discrete_movement=False,
+        _game_info={"controls": "Right-click to move the Core; arrow keys scroll."},
+        _episode_memory=[], _gameplay_plan="", _objective_indicators=[], _v9_objects={},
+        _v9_object_aliases={})
+    object_update = [{"id": "core", "colour": "white", "shape": "round",
+        "size": "small", "behaviour": "interact", "priority": 1.0,
+        "effect": {"score": "maintain"}}]
+    for mode, current_identity in (("unknown", None), ("visual", {
+            "colour": "cyan", "shape": "round", "size": "medium"})):
+        response = {"player": {"mode": mode, "identity": current_identity, "anchor": None},
+            "objects": object_update, "measurements": {}, "memory": []}
+        normalized = Strategy._normalize_v9_response(policy, response)
+        assert normalized["player"] == {"mode": "visual",
+            "identity": {"colour": "white", "shape": "round", "size": "small"},
+            "anchor": None}
+
+
+def test_control_parser_preserves_explicit_right_click_button():
+    from agents._gcav4.cpu import _parse_brief
+
+    assert _parse_brief("Right-click to move the Core.")["mouse_buttons"] == ["right"]
+    assert _parse_brief("Click a block to dig.")["mouse_buttons"] == ["left"]
+
+
+def test_strategy_bindings_preserve_runtime_declared_mouse_movement_control():
+    from agents._gcav4.cpu import V4UCBExplorer
+
+    explorer = V4UCBExplorer()
+    explorer.reset_game({"controls": "Right-click to move the Core."},
+        allowed_keys={"ArrowLeft", "ArrowRight"}, allow_mouse=True)
+    explorer.install_control_bindings({"movement": [],
+        "attack": {"key": None, "mouse_button": None},
+        "interact": {"key": None, "mouse_button": None},
+        "shoot": {"key": None, "mouse_button": None}, "aim": "none"},
+        {"ArrowLeft", "ArrowRight"}, {"left", "right", "middle"})
+
+    assert explorer.brief["mouse_buttons"] == ["right"]
+    assert explorer.brief["mouse"] is True
+    assert ("click", (0.5, 0.4), "right") in explorer.arms
 
 
 def test_duplicate_observation_preserves_learning_until_episode_changes():
@@ -5779,9 +6377,9 @@ def test_motion_player_uses_shared_component_geometry_in_source_frame():
     controller = BehaviourController()
     controller.motion_id = 17
     controller.motion_votes[17] = (3.2, frozenset({(1, 0), (0, 1)}))
-    detected = Object(17, (100, 50), 12, .7, (4, -2), bbox=(94, 44, 12, 12),
+    detected = Object(17, (200, 100), 24, .7, (8, -4), bbox=(188, 88, 24, 24),
         component_id=17)
-    controller.motion_detector.detect = lambda *_args, **_kwargs: [detected]
+    controller.motion_detector.observe_components = lambda *_args, **_kwargs: [detected]
     result = controller._motion_player(np.zeros((640, 1280, 3), np.uint8), ())
     assert result.point == (200, 100)
     assert result.size == 24
@@ -9412,7 +10010,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.62-GCA-Starter"
+    assert label == "V4.5.87-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

@@ -2112,6 +2112,25 @@ class GGAAgentAdapter:
                     correlations={"observation_id": observation_id} if observation_id else {},
                     critical=True)
 
+    def _emit_cpu_pipeline_timing(self, *, observation_id: str | None,
+                                  started_monotonic_s: float,
+                                  status: str) -> None:
+        """Record wall time from CPU decision submission through adapter output."""
+        emit = getattr(self.harness, "_emit_debug_event", None)
+        if not callable(emit):
+            return
+        try:
+            emit("gcav4.cpu_pipeline_timing", {
+                "elapsed_ms": max(0.0, (time.monotonic() - started_monotonic_s) * 1000.0),
+                "status": status,
+                "timed_out": status.startswith("timed_out") or status == "deadline_expired",
+                "decision_deadline_ms": self.decision_timeout_s * 1000.0,
+                "timing_scope": "cpu_observation_to_adapter_action",
+                "source_observation_id": observation_id,
+            }, observation_id=observation_id)
+        except Exception:
+            pass
+
     def _emit_agent_decision_event(self, observation: Any, action: Any,
                                    execution: Mapping[str, Any], *,
                                    mode: str, latency_s: float | None,
@@ -2880,6 +2899,8 @@ class GGAAgentAdapter:
                         "decision_budget_s": self.decision_timeout_s,
                     }, elapsed_s=observation.t,
                         correlations={"observation_id": observation.observation_id})
+                self._emit_cpu_pipeline_timing(observation_id=observation.observation_id,
+                    started_monotonic_s=started, status="timed_out")
                 if self._is_lumine2_controller():
                     fallback = (self._pending_cpu_fallback(observation, tools)
                         if self._is_lumine2_cpu_controller() and
@@ -2902,6 +2923,8 @@ class GGAAgentAdapter:
                 self._emit_decision_timing(observation_id=observation.observation_id,
                     latency_s=time.monotonic() - started, status="failed",
                     started_monotonic_s=started)
+                self._emit_cpu_pipeline_timing(observation_id=observation.observation_id,
+                    started_monotonic_s=started, status="failed")
                 return self._skip(f"GCA decision failed: {type(exc).__name__}: {exc}")
             latency = time.monotonic() - started
             expired = latency > self.decision_timeout_s
@@ -2909,6 +2932,8 @@ class GGAAgentAdapter:
                 latency_s=latency, status="expired" if expired else "completed_within_budget",
                 started_monotonic_s=started)
             if expired:
+                self._emit_cpu_pipeline_timing(observation_id=observation.observation_id,
+                    started_monotonic_s=started, status="deadline_expired")
                 reason = "decision_deadline_expired"
                 decision = getattr(proposal, "decision", proposal)
                 metadata = getattr(decision, "provider_metadata", None)
@@ -2960,6 +2985,9 @@ class GGAAgentAdapter:
         decision = getattr(proposal, "decision", proposal)
         self._emit_agent_decision_event(observation, action, execution, mode=mode,
             latency_s=latency, decision=decision, runtime_started=runtime_started)
+        if completed_pending_proposal is None:
+            self._emit_cpu_pipeline_timing(observation_id=observation.observation_id,
+                started_monotonic_s=started, status="action_emitted")
         return action
 
     def close(self) -> None:

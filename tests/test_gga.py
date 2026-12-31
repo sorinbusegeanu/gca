@@ -398,7 +398,7 @@ def test_benchmark_defaults_to_gga_starter_and_exposes_other_suites() -> None:
     assert defaults.llm_img == 4
     from gca.gga_benchmark import resolve_registered_version
     assert resolve_registered_version(defaults.agent, defaults.benchmark_version) == \
-        "V4.5.62-GCA-Starter"
+        "V4.5.87-GCA-Starter"
     args = parser().parse_args(["--suite", "gga-practice", "--duration-s", "5", "--runs", "2"])
     assert args.duration_s == 5
     assert args.runs == 2
@@ -412,6 +412,12 @@ def test_step3_timing_report_includes_internal_pipeline_measurements(tmp_path):
     event_dir = tmp_path / "gcav4_debug" / "episode"
     event_dir.mkdir(parents=True)
     events = [
+        {"event_type": "gcav4.cpu_pipeline_timing", "episode_id": "ep:blarglike",
+            "payload": {"elapsed_ms": 84.0, "status": "action_emitted",
+                "timed_out": False}},
+        {"event_type": "gcav4.cpu_pipeline_timing", "episode_id": "ep:blarglike",
+            "payload": {"elapsed_ms": 150.1, "status": "timed_out",
+                "timed_out": True}},
         {"event_type": "gcav4.step3_operation_timings", "episode_id": "ep:blarglike",
             "payload": {"screenshot_decode_ms": 1.0,
                 "camera_motion_ms": 3.0, "descriptor_detection_ms": 4.0,
@@ -467,7 +473,7 @@ def test_step3_timing_report_includes_internal_pipeline_measurements(tmp_path):
         {"event_type": "gcav4.visual_pipeline_profile", "episode_id": "ep:blarglike",
             "payload": {"p04": {}}},
     ]
-    events[-1]["payload"] = {key: events[1]["payload"][key]
+    events[-1]["payload"] = {key: events[-2]["payload"][key]
         for key in ("p02", "p03_calls", "p06_calls")}
     events[-1]["payload"]["p04"] = {}
     (event_dir / "events.jsonl").write_text("\n".join(
@@ -477,6 +483,8 @@ def test_step3_timing_report_includes_internal_pipeline_measurements(tmp_path):
         game_ids=["blarglike"], game_titles={"blarglike": "Blarglike"})
 
     text = report.read_text(encoding="utf-8")
+    assert "| P00 | End-to-end CPU pipeline latency | 117.050 | 146.795 | 117.050 |" in text
+    assert "| Timed-out CPU decisions | 1 |" in text
     assert "| P06 spatial query | 0.600 | 0.600 | 0.600 |" in text
     assert "| P06 deterministic local matching | 0.400 | 0.400 | 0.400 |" in text
     assert "| P03 association eligibility checks | 0.150 | 0.150 | 0.150 |" in text

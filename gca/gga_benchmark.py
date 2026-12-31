@@ -9863,3 +9863,234 @@ _VERSION_EXECUTION_PROFILES["V4.5.62-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.62"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.63-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.62-GCA-Starter"],
+    "starter_version": "V4.5.63",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.62-GCA-Starter"]["profile_description"] +
+        "; V4.5.63 keeps incremental frame-delta state isolated by image resolution"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.63"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.64-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.63-GCA-Starter"],
+    "starter_version": "V4.5.64",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.63-GCA-Starter"]["profile_description"] +
+        "; V4.5.64 rejects low-circularity components for round descriptors"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.64"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.65-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.64-GCA-Starter"],
+    "starter_version": "V4.5.65",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.64-GCA-Starter"]["profile_description"] +
+        "; V4.5.65 excludes explicitly identified camera-scroll keys from player movement"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.65"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.66-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.65-GCA-Starter"],
+    "starter_version": "V4.5.66",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.65-GCA-Starter"]["profile_description"] +
+        "; V4.5.66 derives an unknown player descriptor from a uniquely named moved object"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.66"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.67-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.66-GCA-Starter"],
+    "starter_version": "V4.5.67",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.66-GCA-Starter"]["profile_description"] +
+        "; V4.5.67 applies moved-object identity when it conflicts with player descriptor"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.67"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.68-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.67-GCA-Starter"],
+    "starter_version": "V4.5.68",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.67-GCA-Starter"]["profile_description"] +
+        "; V4.5.68 recognizes explicit right-click control instructions"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.68"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.69-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.68-GCA-Starter"],
+    "starter_version": "V4.5.69",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.68-GCA-Starter"]["profile_description"] +
+        "; V4.5.69 preserves explicitly declared mouse movement controls after strategy binding"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V4.5.70-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.69-GCA-Starter"],
+    "starter_version": "V4.5.70",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.69-GCA-Starter"]["profile_description"] +
+        "; V4.5.70 raises the minimum circularity for round components to reject a retained Cavebots fragment"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.70"}
+_VERSION_EXECUTION_PROFILES["V4.5.71-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.70-GCA-Starter"],
+    "starter_version": "V4.5.71",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.70-GCA-Starter"]["profile_description"] +
+        "; V4.5.71 keeps shared-component tracking and association in source screenshot coordinates"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.71"}
+_VERSION_EXECUTION_PROFILES["V4.5.72-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.71-GCA-Starter"],
+    "starter_version": "V4.5.72",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.71-GCA-Starter"]["profile_description"] +
+        "; V4.5.72 reuses detector track identities for unchanged incremental components"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.72"}
+_VERSION_EXECUTION_PROFILES["V4.5.73-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.72-GCA-Starter"],
+    "starter_version": "V4.5.73",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.72-GCA-Starter"]["profile_description"] +
+        "; V4.5.73 validates per-colour mask deltas before unchanged component reuse"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.73"}
+_VERSION_EXECUTION_PROFILES["V4.5.74-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.73-GCA-Starter"],
+    "starter_version": "V4.5.74",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.73-GCA-Starter"]["profile_description"] +
+        "; V4.5.74 combines colour-mask and pixel-delta regions before component reuse"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.74"}
+_VERSION_EXECUTION_PROFILES["V4.5.75-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.74-GCA-Starter"],
+    "starter_version": "V4.5.75",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.74-GCA-Starter"]["profile_description"] +
+        "; V4.5.75 invalidates same-observation caches when reused frame buffers change"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.75"}
+_VERSION_EXECUTION_PROFILES["V4.5.76-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.75-GCA-Starter"],
+    "starter_version": "V4.5.76",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.75-GCA-Starter"]["profile_description"] +
+        "; V4.5.76 uses deterministic approximate shared-memory matching for new physical component tracks"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.76"}
+_VERSION_EXECUTION_PROFILES["V4.5.77-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.76-GCA-Starter"],
+    "starter_version": "V4.5.77",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.76-GCA-Starter"]["profile_description"] +
+        "; V4.5.77 rejects same-observation component ID matches against a distinct current box"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.77"}
+_VERSION_EXECUTION_PROFILES["V4.5.78-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.77-GCA-Starter"],
+    "starter_version": "V4.5.78",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.77-GCA-Starter"]["profile_description"] +
+        "; V4.5.78 allows same-observation approximate matches with strong box overlap"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.78"}
+_VERSION_EXECUTION_PROFILES["V4.5.79-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.78-GCA-Starter"],
+    "starter_version": "V4.5.79",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.78-GCA-Starter"]["profile_description"] +
+        "; V4.5.79 requires close, strong overlap before same-observation component ID reuse"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.79"}
+_VERSION_EXECUTION_PROFILES["V4.5.80-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.79-GCA-Starter"],
+    "starter_version": "V4.5.80",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.79-GCA-Starter"]["profile_description"] +
+        "; V4.5.80 correlates confirmed mouse movement with observed player displacement"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.80"}
+_VERSION_EXECUTION_PROFILES["V4.5.81-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.80-GCA-Starter"],
+    "starter_version": "V4.5.81",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.80-GCA-Starter"]["profile_description"] +
+        "; V4.5.81 correlates localization against confirmed running action intervals"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.81"}
+_VERSION_EXECUTION_PROFILES["V4.5.82-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.81-GCA-Starter"],
+    "starter_version": "V4.5.82",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.81-GCA-Starter"]["profile_description"] +
+        "; V4.5.82 passes ID-correlated physical dispatch confirmation to localization"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.82"}
+_VERSION_EXECUTION_PROFILES["V4.5.83-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.82-GCA-Starter"],
+    "starter_version": "V4.5.83",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.82-GCA-Starter"]["profile_description"] +
+        "; V4.5.83 accepts reacquisition when the established component identity remains visually continuous"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.83"}
+_VERSION_EXECUTION_PROFILES["V4.5.84-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.83-GCA-Starter"],
+    "starter_version": "V4.5.84",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.83-GCA-Starter"]["profile_description"] +
+        "; V4.5.84 groups nearby colour fragments for elongated component detection"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.84"}
+_VERSION_EXECUTION_PROFILES["V4.5.85-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.84-GCA-Starter"],
+    "starter_version": "V4.5.85",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.84-GCA-Starter"]["profile_description"] +
+        "; V4.5.85 migrates target history by physical component across descriptor changes"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.85"}
+_VERSION_EXECUTION_PROFILES["V4.5.86-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.85-GCA-Starter"],
+    "starter_version": "V4.5.86",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.85-GCA-Starter"]["profile_description"] +
+        "; V4.5.86 records end-to-end CPU pipeline latency and deadline timeouts"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.86"}
+_VERSION_EXECUTION_PROFILES["V4.5.87-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.86-GCA-Starter"],
+    "starter_version": "V4.5.87",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.86-GCA-Starter"]["profile_description"] +
+        "; V4.5.87 reuses player descriptor candidates for tracking-uncertain P04 checks"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.87"}

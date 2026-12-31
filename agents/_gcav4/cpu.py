@@ -20,6 +20,45 @@ DEFAULT_MOVEMENT_DIRECTIONS = {"ArrowLeft": "left", "ArrowRight": "right",
 OPPOSING_DIRECTIONS = {frozenset(("left", "right")), frozenset(("up", "down"))}
 
 
+def _non_movement_control_keys(text: str) -> set[str]:
+    """Return keys explicitly assigned to non-movement controls by game notes."""
+    excluded: set[str] = set()
+    for sentence in re.split(r"[.!?\n]+", str(text or "").casefold()):
+        if re.search(r"\b(?:scroll|pan)\b", sentence) and not re.search(
+                r"\b(?:move|steer)\s+(?:the\s+)?(?:player|character|ship)\b", sentence):
+            if re.search(r"\barrow\s+keys?\b", sentence):
+                excluded.update(ARROWS)
+            if re.search(r"\b(?:wasd|w\s*[,/]\s*a\s*[,/]\s*s\s*[,/]\s*d)\b", sentence):
+                excluded.update(WASD)
+        assignment = re.search(
+            r"\b(?:press|hold|use)\s+(.{1,60}?)\s+(?:to|for)\s+"
+            r"(?:build|dig|scroll|pan|attack|shoot|fire|interact|jump|pause|"
+            r"open|close|select|rotate|zoom)\b", sentence)
+        if assignment:
+            key_list = assignment.group(1)
+            if re.search(r"\barrow\s+keys?\b", key_list):
+                excluded.update(ARROWS)
+            if re.search(r"\bwasd\b", key_list):
+                excluded.update(WASD)
+            for key in re.findall(r"\b[a-z0-9]\b", key_list):
+                excluded.add(key.upper() if key.isdigit() else key)
+    return excluded
+
+
+def _movement_mouse_buttons(text: str) -> set[str]:
+    """Return mouse buttons explicitly described as moving an object/player."""
+    notes = str(text or "").casefold()
+    buttons = set()
+    for button in ("left", "right", "middle"):
+        if re.search(rf"\b{button}[ -](?:mouse[ -])?click\b[^.!?;\n]{{0,80}}"
+                r"\b(?:to\s+move|moves?|movement)\b", notes):
+            buttons.add(button)
+        elif re.search(rf"\bmove\b[^.!?;\n]{{0,80}}\b{button}[ -](?:mouse[ -])?click\b",
+                notes):
+            buttons.add(button)
+    return buttons
+
+
 def _parse_brief(text: str, *, viewport: tuple[int, int] | None = None) -> dict[str, Any]:
     low = text.lower()
     keys: list[str] = []
@@ -44,8 +83,10 @@ def _parse_brief(text: str, *, viewport: tuple[int, int] | None = None) -> dict[
         keys.extend(str(value) for value in range(int(match.group(1)), int(match.group(2)) + 1))
     mouse = bool(re.search(r"mouse|click|cursor|drag|aim|pointer|hover|tap", low))
     mouse_buttons = []
-    if re.search(r"\b(?:right[ -]mouse(?: button)?|rmb|secondary mouse button)\b", low):
+    if re.search(r"\b(?:right[ -](?:mouse(?: button)?|click)|rmb|secondary mouse button)\b", low):
         mouse_buttons.append("right")
+    elif re.search(r"\b(?:left[ -]click)\b", low):
+        mouse_buttons.append("left")
     if re.search(r"\b(?:middle[ -]mouse(?: button)?|mmb|middle button)\b", low):
         mouse_buttons.append("middle")
     if re.search(r"\b(?:left[ -]mouse(?: button)?|lmb|primary mouse button)\b", low):
@@ -146,6 +187,12 @@ class V4UCBExplorer:
         self._use_default_keys = allowed_keys is None
         self._discrete_movement = bool(discrete_movement)
         self._movement_bindings_authoritative = False
+        self._non_movement_keys = _non_movement_control_keys(
+            str((info or {}).get("controls") or "") + " " +
+            str((info or {}).get("description") or ""))
+        self._declared_movement_mouse_buttons = _movement_mouse_buttons(
+            str((info or {}).get("controls") or "") + " " +
+            str((info or {}).get("description") or ""))
         viewport = (int((info or {}).get("width", 1600)),
                     int((info or {}).get("height", 1000)))
         self.brief = _parse_brief(" ".join((str((info or {}).get("controls") or ""),
@@ -158,7 +205,8 @@ class V4UCBExplorer:
         self.brief["cursor_aim"] = False
         self.brief["movement_bindings"] = [
             {"key": key, "direction": DEFAULT_MOVEMENT_DIRECTIONS[key]}
-            for key in self.brief["keys"] if key in DEFAULT_MOVEMENT_DIRECTIONS]
+            for key in self.brief["keys"] if key in DEFAULT_MOVEMENT_DIRECTIONS and
+                key not in self._non_movement_keys]
         self.arms = self._build_arms()
         self.last_kind = "skip"
 
@@ -182,12 +230,14 @@ class V4UCBExplorer:
                    for name in ("attack", "interact", "shoot")}
         buttons.discard(None)
         buttons &= available_buttons
+        buttons.update(self._declared_movement_mouse_buttons & available_buttons)
         cursor_aim = controls.get("aim") == "cursor" and bool(available_buttons)
         self.brief["keys"] = sorted(keys)
         self.brief["movement_bindings"] = [{"key": row["key"],
             "direction": str(row.get("direction") or "").casefold()}
             for row in controls.get("movement", ())
-            if row.get("key") in keys and str(row.get("direction") or "").casefold()
+            if row.get("key") in keys and row.get("key") not in self._non_movement_keys and
+                str(row.get("direction") or "").casefold()
                 in {"left", "right", "up", "down"}]
         self._movement_bindings_authoritative = True
         self.brief["mouse_buttons"] = sorted(buttons)
@@ -208,7 +258,7 @@ class V4UCBExplorer:
             "direction": current.get(key) if self._movement_bindings_authoritative else
                 current.get(key, DEFAULT_MOVEMENT_DIRECTIONS.get(key))}
             for key in sorted(accepted) if (current.get(key) is not None or
-                not self._movement_bindings_authoritative and
+                not self._movement_bindings_authoritative and key not in self._non_movement_keys and
                 DEFAULT_MOVEMENT_DIRECTIONS.get(key) is not None)]
         self._discrete_movement = bool(discrete_movement)
         self.arms = self._build_arms()
@@ -319,7 +369,8 @@ class V4UCBExplorer:
         for key in self.brief["keys"]:
             direction = prior_directions.get(key)
             if direction is None and not self._movement_bindings_authoritative:
-                direction = DEFAULT_MOVEMENT_DIRECTIONS.get(key)
+                if key not in self._non_movement_keys:
+                    direction = DEFAULT_MOVEMENT_DIRECTIONS.get(key)
             if direction in {"left", "right", "up", "down"}:
                 accepted_movements.append({"key": key, "direction": direction})
         self.brief["movement_bindings"] = accepted_movements
@@ -886,7 +937,7 @@ class V4UCBExplorer:
         if not movement_bindings and not self._movement_bindings_authoritative:
             movement_bindings = [{"key": key,
                 "direction": DEFAULT_MOVEMENT_DIRECTIONS[key]} for key in keys
-                if key in DEFAULT_MOVEMENT_DIRECTIONS]
+                if key in DEFAULT_MOVEMENT_DIRECTIONS and key not in self._non_movement_keys]
         movement = [row["key"] for row in movement_bindings]
         if not self._discrete_movement:
             for first_index, first in enumerate(movement_bindings):

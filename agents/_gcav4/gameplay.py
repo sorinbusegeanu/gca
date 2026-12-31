@@ -546,7 +546,8 @@ class GcaV4GameplayMixin:
                 physical=physical, observation_id=source_id,
                 diagnostics=self.debug_dump_enabled, localization_eligible=active,
                 operation_timings_ms=self._step3_operation_timings,
-                pipeline_profile=self._step3_pipeline_profile)
+                pipeline_profile=self._step3_pipeline_profile,
+                action_dispatch_confirmed=bool(previous_record.get("dispatch_confirmed")))
             self._emit_decision_stage_timing("visual_behaviour_observation", stage_started_at, source_id)
             self._emit_player_localization_diagnostics(observation, source_id,
                 previous.get("attempt_id") if isinstance(previous, Mapping) else None)

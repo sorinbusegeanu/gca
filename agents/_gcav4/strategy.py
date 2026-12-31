@@ -11,6 +11,7 @@ import time
 from uuid import uuid4
 
 from . import prompt_v8, prompt_v9
+from .cpu import _non_movement_control_keys
 
 
 TEXT_INPUT_TOKEN_BUDGET = 3000
@@ -734,14 +735,18 @@ class Strategy:
             "aim": "none", "attack": {"key": None, "mouse_button": None},
             "interact": {"key": None, "mouse_button": None},
             "shoot": {"key": None, "mouse_button": None}, "actions": []})
+        notes = str(getattr(policy, "_game_info", {}).get("controls", "") or "")
+        excluded_movement_keys = _non_movement_control_keys(notes)
+        controls["movement"] = [row for row in controls.get("movement", ())
+            if row.get("key") not in excluded_movement_keys]
         if not controls["movement"]:
             allowed = set(policy.strategy_controls()[0])
             candidates_by_direction = {"left": ("ArrowLeft", "a", "h"),
                 "right": ("ArrowRight", "d", "l"), "up": ("ArrowUp", "w", "k"),
                 "down": ("ArrowDown", "s", "j")}
-            bindings = {direction: next((key for key in options if key in allowed), None)
+            bindings = {direction: next((key for key in options if key in allowed and
+                key not in excluded_movement_keys), None)
                 for direction, options in candidates_by_direction.items()}
-            notes = str(getattr(policy, "_game_info", {}).get("controls", "") or "")
             for direction in candidates_by_direction:
                 if bindings[direction] is not None:
                     continue
@@ -867,6 +872,33 @@ class Strategy:
         objects = consolidated
         aliases = {alias: canonical(target) for alias, target in aliases.items()
             if alias not in objects and canonical(target) in objects}
+        if player.get("mode") in {"unknown", "visual"}:
+            def semantic_name(value):
+                return " ".join(re.findall(r"[a-z0-9]+", str(value).casefold()))
+
+            moved_names = []
+            for sentence in re.split(r"[.!?;\n]+", notes):
+                moved = re.search(r"\bmove\s+(?:the\s+)?"
+                    r"([a-z0-9][a-z0-9_-]*(?:\s+[a-z0-9][a-z0-9_-]*){0,2})",
+                    sentence, re.I)
+                if moved:
+                    moved_names.append(semantic_name(moved.group(1)))
+            matched_ids = set()
+            for name in moved_names:
+                for identifier in objects:
+                    if semantic_name(identifier) == name:
+                        matched_ids.add(identifier)
+                for alias, target in aliases.items():
+                    if semantic_name(alias) == name and target in objects:
+                        matched_ids.add(target)
+            if len(matched_ids) == 1:
+                object_definition = objects[next(iter(matched_ids))]
+                identity = {key: object_definition.get(key)
+                    for key in ("colour", "shape", "size")}
+                current_identity = player.get("identity") or {}
+                if all(identity.values()) and identity != {
+                        key: current_identity.get(key) for key in identity}:
+                    player = {"mode": "visual", "identity": identity, "anchor": None}
         guidance = []
         outcome_associations = []
         measurements = response.get("measurements", {})

@@ -19,6 +19,7 @@ _V4_CONSOLE_METRIC_ROWS = (
 )
 
 _STEP3_OPERATION_ROWS = (
+    ("P00", "End-to-end CPU pipeline latency", "cpu_pipeline_latency_ms"),
     ("P01", "Screenshot decoding", "screenshot_decode_ms"),
     ("P02", "Camera motion estimation", "camera_motion_ms"),
     ("P03", "Descriptor-based detection", "descriptor_detection_ms"),
@@ -50,6 +51,7 @@ def write_step3_operation_timing_report(
     output = Path(output)
     event_root = output / "gcav4_debug"
     operation_values: dict[str, dict[str, list[float]]] = {}
+    pipeline_timeouts: dict[str, int] = {}
     internal_names = (
         ("p06_spatial_query_ms", "P06 spatial query"),
         ("p06_graph_construction_ms", "P06 graph construction"),
@@ -106,6 +108,15 @@ def write_step3_operation_timing_report(
                     episode_id = str(event.get("episode_id") or "")
                     game_id = episode_id.rsplit(":", 1)[-1] if episode_id else ""
                     if not game_id:
+                        continue
+                    if event.get("event_type") == "gcav4.cpu_pipeline_timing":
+                        elapsed = payload.get("elapsed_ms")
+                        if (isinstance(elapsed, (int, float)) and
+                                not isinstance(elapsed, bool) and math.isfinite(float(elapsed))):
+                            operation_values.setdefault(game_id, {}).setdefault(
+                                "cpu_pipeline_latency_ms", []).append(float(elapsed))
+                        if payload.get("timed_out") is True:
+                            pipeline_timeouts[game_id] = pipeline_timeouts.get(game_id, 0) + 1
                         continue
                     if event.get("event_type") == "gcav4.step3_operation_timings":
                         values = operation_values.setdefault(game_id, {})
@@ -272,6 +283,9 @@ def write_step3_operation_timing_report(
                 f"| {step_id} | {label} | {_percentile(samples, .50):.3f} | "
                 f"{_percentile(samples, .95):.3f} | "
                 f"{sum(samples) / len(samples):.3f} |")
+        lines.append("")
+        lines.extend(["| Decision deadline timeouts | Count |", "|---|---:|"])
+        lines.append(f"| Timed-out CPU decisions | {pipeline_timeouts.get(game_id, 0)} |")
         lines.append("")
     internal_game_ids = [game_id for game_id in ordered_game_ids
         if game_id in internal_values]
