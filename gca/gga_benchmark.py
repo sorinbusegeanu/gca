@@ -10435,4 +10435,12 @@ _VERSION_EXECUTION_PROFILES["V4.5.127-GCA-Starter"] = {
         + "; V4.5.127 shares source-resolution gray foreground masks and promotes only action-aligned motion candidates"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.127"}
+_VERSION_EXECUTION_PROFILES["V4.5.128-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.127-GCA-Starter"],
+    "starter_version": "V4.5.128",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.127-GCA-Starter"]["profile_description"]
+        + "; V4.5.128 validates lightweight association provenance and preserves authoritative tracking during promotion"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.128"}

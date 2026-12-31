@@ -798,6 +798,93 @@ def test_lightweight_motion_discovery_associates_ids_and_promotes_only_selected(
     assert promoted[0].displacement == pytest.approx((5.0, 0.0), abs=1.0)
 
 
+def test_lightweight_cache_is_associated_before_reuse_and_preserves_authority():
+    detector = Detector()
+    first = np.zeros((120, 160, 3), np.uint8)
+    cv2.circle(first, (30, 60), 8, (0, 255, 0), -1)
+    initial = detector.observe_components(first, now=1.0,
+        observation_id="cache-1", colours=("green",), max_width=None,
+        track=True)
+    assert len(initial) == 1
+    component_id = initial[0].component_id
+    record = detector.component_memory[component_id]
+    authoritative_object = record["physical_object"]
+    authoritative_state = record["tracking_state"]
+
+    moved = np.zeros_like(first)
+    cv2.circle(moved, (35, 60), 8, (0, 255, 0), -1)
+    unassociated = detector.observe_components(moved, now=1.1,
+        observation_id="cache-2", colours=("green",), max_width=None,
+        track=False, associate_lightweight=False)
+    assert len(unassociated) == 1
+    assert unassociated[0].component_id is None
+    metadata = next(value for key, value in detector._incremental_view_metadata.items()
+        if key[0] == ("green", None, None) and
+        value.get("observation_token") == detector._prepare_incremental_frame(
+            moved, 1.1, "cache-2")["observation_token"])
+    assert metadata["lightweight_association_ready"] is False
+    batch_associations = []
+    associate_batch = detector._associate_physical_component_batch
+    def count_association_batch(*args, **kwargs):
+        batch_associations.append(None)
+        return associate_batch(*args, **kwargs)
+    detector._associate_physical_component_batch = count_association_batch
+    associated = detector.observe_components(moved, now=1.1,
+        observation_id="cache-2", colours=("green",), max_width=None,
+        track=False, associate_lightweight=True)
+    assert len(associated) == 1
+    assert associated[0].component_id == component_id
+    assert associated[0].displacement == pytest.approx((5.0, 0.0), abs=1.0)
+    metadata = next(value for key, value in detector._incremental_view_metadata.items()
+        if key[0] == ("green", None, None) and
+        value.get("observation_token") == detector._prepare_incremental_frame(
+            moved, 1.1, "cache-2")["observation_token"])
+    assert metadata["lightweight_association_ready"] is True
+    assert len(batch_associations) == 1
+    repeated_lightweight = detector.observe_components(moved, now=1.1,
+        observation_id="cache-2", colours=("green",), max_width=None,
+        track=False, associate_lightweight=True)
+    assert repeated_lightweight[0].component_id == component_id
+    assert len(batch_associations) == 1
+    assert record["physical_object"] is authoritative_object
+    assert record["tracking_state"] is authoritative_state
+    assert record["physical_observation_id"] == "cache-1"
+
+    promoted = detector.observe_components(moved, now=1.1,
+        observation_id="cache-2", colours=("green",), max_width=None,
+        track=True, component_ids={component_id})
+    assert len(promoted) == 1
+    assert promoted[0].component_id == component_id
+    assert promoted[0].displacement == pytest.approx((5.0, 0.0), abs=1.0)
+    assert record["physical_observation_id"] == "cache-2"
+    state_after_promotion = record["tracking_state"]
+    repeated = detector.observe_components(moved, now=1.1,
+        observation_id="cache-2", colours=("green",), max_width=None,
+        track=True, component_ids={component_id})
+    assert repeated[0].displacement == promoted[0].displacement
+    assert record["tracking_state"] is state_after_promotion
+
+
+def test_observe_components_filters_each_colour_without_dropping_prior_rows():
+    detector = Detector()
+    frame = np.zeros((100, 140, 3), np.uint8)
+    cv2.circle(frame, (35, 50), 8, (0, 255, 0), -1)
+    cv2.circle(frame, (100, 50), 8, (0, 0, 255), -1)
+    green, red = detector.observe_components(frame, now=1.0,
+        observation_id="filter-1", colours=("green", "red"),
+        max_width=None, track=False, associate_lightweight=True)
+    assert green.component_id != red.component_id
+    selected = detector.observe_components(frame, now=1.0,
+        observation_id="filter-1", colours=("green", "red"),
+        max_width=None, track=False, associate_lightweight=True,
+        component_ids={green.component_id})
+    assert [item.component_id for item in selected] == [green.component_id]
+    assert detector.observe_components(frame, now=1.0,
+        observation_id="filter-1", colours=("green", "red"),
+        max_width=None, track=False, associate_lightweight=True,
+        component_ids=set()) == ()
+
+
 def test_reduced_resolution_association_gate_matches_source_scale_distance():
     full, reduced = Detector(), Detector()
     descriptor = ("green", "round", "small")
@@ -12073,7 +12160,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.127-GCA-Starter"
+    assert label == "V4.5.128-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

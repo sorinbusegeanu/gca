@@ -885,7 +885,8 @@ class Detector:
 
     def _register_physical_component(self, colour, bbox, *, area, now,
             observation_id, visual_fingerprint=None, component_kind="colour",
-            assigned_component_id=None, frame_context_id=None):
+            assigned_component_id=None, frame_context_id=None,
+            lightweight_registration=False):
         """Associate one extracted component and update its physical registry row."""
         bbox = tuple(int(value) for value in bbox)
         frame_key = (colour, bbox)
@@ -965,6 +966,10 @@ class Detector:
         previous_fingerprint = record.get("visual_fingerprint")
         previous_seen_at = record.get("component_observation_timestamp")
         previous_seen_id = record.get("component_observation_id")
+        previous_lightweight_position = record.get("lightweight_position")
+        previous_lightweight_timestamp = record.get(
+            "lightweight_observation_timestamp")
+        previous_lightweight_id = record.get("lightweight_observation_id")
         same_physical_observation = (previous_seen_id == current_observation_id
             if current_observation_id is not None else
             previous_seen_at is not None and
@@ -1020,18 +1025,48 @@ class Detector:
             record["camera_relative_stationary"] = bool(camera_delta is not None and
                 hypot(registry_delta[0] - float(camera_delta[0]),
                     registry_delta[1] - float(camera_delta[1])) <= 2.0)
-            physical = record.get("physical_object")
-            if isinstance(physical, Object):
-                record["physical_object"] = replace(physical, point=new_point,
-                    displacement=registry_delta,
-                    displacement_start_at=float(previous_seen_at),
-                    displacement_end_at=float(now), bbox=bbox,
-                    component_id=component_id)
-                if frame_context_id is not None:
-                    record["physical_frame_context_id"] = int(frame_context_id)
-            record["registered_displacement"] = registry_delta
-            record["registered_displacement_start_at"] = float(previous_seen_at)
-            record["registered_displacement_end_at"] = float(now)
+            if not lightweight_registration:
+                record["registered_displacement"] = registry_delta
+                record["registered_displacement_start_at"] = float(previous_seen_at)
+                record["registered_displacement_end_at"] = float(now)
+        if lightweight_registration:
+            new_position = (bbox[0] + bbox[2] * .5,
+                bbox[1] + bbox[3] * .5)
+            lightweight_same_observation = (
+                previous_lightweight_id == current_observation_id
+                if current_observation_id is not None else
+                previous_lightweight_timestamp is not None and
+                float(previous_lightweight_timestamp) == float(now))
+            baseline_position = previous_lightweight_position
+            baseline_timestamp = previous_lightweight_timestamp
+            if baseline_position is None and len(previous_bbox) == 4 and \
+                    previous_seen_at is not None and not same_physical_observation:
+                baseline_position = (previous_bbox[0] + previous_bbox[2] * .5,
+                    previous_bbox[1] + previous_bbox[3] * .5)
+                baseline_timestamp = float(previous_seen_at)
+            if not lightweight_same_observation:
+                record["lightweight_previous_position"] = baseline_position
+                record["lightweight_previous_timestamp"] = baseline_timestamp
+            else:
+                baseline_position = record.get("lightweight_previous_position")
+                baseline_timestamp = record.get("lightweight_previous_timestamp")
+            record["lightweight_position"] = new_position
+            record["lightweight_observation_id"] = current_observation_id
+            record["lightweight_observation_timestamp"] = float(now)
+            record["lightweight_frame_context_id"] = (
+                int(frame_context_id) if frame_context_id is not None else None)
+            record["lightweight"] = True
+            if baseline_position is not None and baseline_timestamp is not None and \
+                    float(baseline_timestamp) < float(now):
+                record["lightweight_displacement"] = (
+                    float(new_position[0] - baseline_position[0]),
+                    float(new_position[1] - baseline_position[1]))
+                record["lightweight_displacement_start_at"] = float(baseline_timestamp)
+                record["lightweight_displacement_end_at"] = float(now)
+            else:
+                record["lightweight_displacement"] = None
+                record["lightweight_displacement_start_at"] = None
+                record["lightweight_displacement_end_at"] = None
         return record
 
     @staticmethod
@@ -1893,15 +1928,50 @@ class Detector:
             if pipeline_profile is not None else None)
         source_coordinate_scale = (source_width / working.shape[1],
             source_height / working.shape[0])
+        allowed_component_ids = (None if component_ids is None else
+            {self._resolve_component_alias(int(value))
+                for value in component_ids})
+        if allowed_component_ids == set():
+            return ()
         for colour in colours:
+            view_key = self._view_key((colour, None, None), working,
+                source_coordinate_scale)
+            lightweight_metadata = self._incremental_view_metadata.get(view_key)
+            lightweight_cache_valid = (lightweight_metadata is not None and
+                "lightweight_objects" in lightweight_metadata and
+                lightweight_metadata.get("observation_token") ==
+                    frame_context.get("observation_token") and
+                lightweight_metadata.get("frame_context_id") ==
+                    frame_context.get("frame_context_id") and
+                lightweight_metadata.get("coordinate_scale") ==
+                    source_coordinate_scale and
+                lightweight_metadata.get("source_observation_id") == current_id)
+            lightweight_cache_ready = (lightweight_cache_valid and
+                lightweight_metadata.get("lightweight_association_ready") is True)
             registered_token = self._component_registry_observation_by_colour.get(
                 colour)
             registered_current = (isinstance(registered_token, tuple) and
                 registered_token and registered_token[0] == observation_token and
                 self._component_registry_source_fingerprint.get(colour) ==
-                    source_fingerprint and (not track or
+                    source_fingerprint and (track or
+                    lightweight_cache_valid and (not associate_lightweight or
+                        lightweight_cache_ready)) and (not track or
                     self._component_registry_tracking_by_colour.get(colour) ==
                         registered_token))
+            if (not track and lightweight_cache_valid and
+                    (not associate_lightweight or lightweight_cache_ready)):
+                rows = list(lightweight_metadata.get("lightweight_objects", ()))
+                if allowed_component_ids is not None:
+                    rows = [item for item in rows if item.component_id is not None and
+                        self._resolve_component_alias(int(item.component_id)) in
+                            allowed_component_ids]
+                observed.extend(rows)
+                if profile_rows is not None:
+                    profile_rows.append({"colour": colour,
+                        "candidate_count": len(rows), "registry_reused": True,
+                        "lightweight_association_ready": bool(
+                            lightweight_cache_ready)})
+                continue
             if registered_current:
                 if not track:
                     rows = []
@@ -1946,14 +2016,11 @@ class Detector:
                                 observation_id=current_id,
                                 source_observation_id=current_id,
                                 detected_at=float(now)))
+                if allowed_component_ids is not None:
+                    rows = [item for item in rows if item.component_id is not None and
+                        self._resolve_component_alias(int(item.component_id)) in
+                            allowed_component_ids]
                 observed.extend(rows)
-                if component_ids is not None:
-                    selected_ids = {self._resolve_component_alias(int(value))
-                        for value in component_ids}
-                    observed = [item for item in observed
-                        if item.component_id is not None and
-                        self._resolve_component_alias(int(item.component_id))
-                            in selected_ids]
                 if profile_rows is not None:
                     profile_rows.append({"colour": colour,
                         "candidate_count": len(rows),
@@ -1977,11 +2044,10 @@ class Detector:
                 component_ids=component_ids)
             self._component_registry_source_fingerprint[colour] = \
                 source_fingerprint
-            if component_ids is not None:
-                selected_ids = {self._resolve_component_alias(int(value))
-                    for value in component_ids}
+            if allowed_component_ids is not None:
                 rows = [item for item in rows if item.component_id is not None and
-                    self._resolve_component_alias(int(item.component_id)) in selected_ids]
+                    self._resolve_component_alias(int(item.component_id)) in
+                        allowed_component_ids]
             observed.extend(rows)
             if profile_rows is not None:
                 profile_rows.append({"colour": colour, "candidate_count": len(rows)})
@@ -3319,7 +3385,10 @@ class Detector:
             previous_candidate_cache.get("source_observation_id") ==
                 (str(observation_id) if observation_id is not None else None))
         same_observation_cache = (same_observation_frame and
-            (not track or previous_candidate_cache.get("tracking_ready", True)))
+            (not track or previous_candidate_cache.get("tracking_ready", True)) and
+            (not (associate_lightweight and not track) or
+                previous_candidate_cache.get(
+                    "lightweight_association_ready") is True))
         prior_observation_cache = (previous_candidate_cache is not None and
             previous_candidate_cache["observation_id"] ==
                 frame_context["previous_observation_id"] and
@@ -3731,56 +3800,21 @@ class Detector:
                     now=now, observation_id=observation_id)
                 row_ids = {}
                 for row, component_id in zip(selected_rows, assigned_ids):
-                    prior = self.component_memory.get(component_id)
-                    prior_bbox = tuple(prior.get("bbox") or ()) if prior else ()
-                    prior_id = prior.get("component_observation_id") if prior else None
-                    prior_time = prior.get("component_observation_timestamp") if prior else None
                     record = self._register_physical_component(colour,
                         row["bbox"], area=int(row["record"]["pixel_area"]),
                         now=now, observation_id=observation_id,
                         assigned_component_id=component_id,
-                        frame_context_id=entry_frame_context["frame_context_id"])
-                    same_observation = (prior_id == current_id if current_id is not None
-                        else prior_time is not None and float(prior_time) == float(now))
-                    if len(prior_bbox) == 4 and not same_observation:
-                        prior_position = (prior_bbox[0] + prior_bbox[2] * .5,
-                            prior_bbox[1] + prior_bbox[3] * .5)
-                        record["lightweight_previous_position"] = prior_position
-                        record["lightweight_previous_timestamp"] = float(prior_time)
-                    record["lightweight_position"] = (
-                        row["bbox"][0] + row["bbox"][2] * .5,
-                        row["bbox"][1] + row["bbox"][3] * .5)
-                    record["lightweight_observation_id"] = current_id
-                    record["lightweight_observation_timestamp"] = float(now)
-                    record["lightweight_frame_context_id"] = int(
-                        entry_frame_context["frame_context_id"])
-                    record["lightweight"] = True
+                        frame_context_id=entry_frame_context["frame_context_id"],
+                        lightweight_registration=True)
                     row_ids[row["extraction_key"]] = int(component_id)
                 for row, component_id in zip(candidate_only,
                         assigned_ids[len(selected_rows):]):
                     bbox, area = row
-                    prior = self.component_memory.get(component_id)
-                    prior_bbox = tuple(prior.get("bbox") or ()) if prior else ()
-                    prior_id = prior.get("component_observation_id") if prior else None
-                    prior_time = prior.get("component_observation_timestamp") if prior else None
                     record = self._register_physical_component(colour, bbox,
                         area=area, now=now, observation_id=observation_id,
                         assigned_component_id=component_id,
-                        frame_context_id=entry_frame_context["frame_context_id"])
-                    same_observation = (prior_id == current_id if current_id is not None
-                        else prior_time is not None and float(prior_time) == float(now))
-                    if len(prior_bbox) == 4 and not same_observation:
-                        record["lightweight_previous_position"] = (
-                            prior_bbox[0] + prior_bbox[2] * .5,
-                            prior_bbox[1] + prior_bbox[3] * .5)
-                        record["lightweight_previous_timestamp"] = float(prior_time)
-                    record["lightweight_position"] = (bbox[0] + bbox[2] * .5,
-                        bbox[1] + bbox[3] * .5)
-                    record["lightweight_observation_id"] = current_id
-                    record["lightweight_observation_timestamp"] = float(now)
-                    record["lightweight_frame_context_id"] = int(
-                        entry_frame_context["frame_context_id"])
-                    record["lightweight"] = True
+                        frame_context_id=entry_frame_context["frame_context_id"],
+                        lightweight_registration=True)
                     row_ids[bbox] = int(component_id)
                 for bbox, row in candidate_rows:
                     if row is not None:
@@ -3797,13 +3831,14 @@ class Detector:
                 displacement = None
                 start_timestamp = end_timestamp = None
                 if record is not None:
-                    previous_position = record.get("lightweight_previous_position")
-                    previous_timestamp = record.get("lightweight_previous_timestamp")
-                    if previous_position is not None and previous_timestamp is not None:
-                        displacement = (float(point[0] - previous_position[0]),
-                            float(point[1] - previous_position[1]))
-                        start_timestamp, end_timestamp = (float(previous_timestamp),
-                            float(now))
+                    displacement = record.get("lightweight_displacement")
+                    start_timestamp = record.get(
+                        "lightweight_displacement_start_at")
+                    end_timestamp = record.get("lightweight_displacement_end_at")
+                    if record.get("lightweight_observation_id") != current_id and \
+                            current_id is not None:
+                        displacement = None
+                        start_timestamp = end_timestamp = None
                 lightweight.append(Object(-(index + 1), tuple(map(float, point)),
                     float(diameter), float(confidence), displacement,
                     bbox=source_bbox,
@@ -3813,7 +3848,11 @@ class Detector:
                     source_observation_id=current_id, detected_at=float(now)))
             cache_token = (float(now), id(bgr), current_id,
                 (source_scale_x, source_scale_y))
-            self._incremental_view_metadata[view_key] = {
+            lightweight_association_ready = bool(associate_lightweight and
+                all(item.component_id is not None for item in lightweight))
+            lightweight_metadata = dict(
+                self._incremental_view_metadata.get(view_key) or {})
+            lightweight_metadata.update({
                 "cache_token": cache_token, "observation_id": float(now),
                 "observation_token": frame_context.get("observation_token"),
                 "frame_identity": id(bgr), "frame_context_id": int(
@@ -3822,8 +3861,14 @@ class Detector:
                 "source_observation_id": current_id, "detected_at": float(now),
                 "component_ids": tuple(item.component_id for item in lightweight
                     if item.component_id is not None),
-                "lightweight_objects": tuple(lightweight)}
-            self._incremental_view_metadata[view_key]["tracking_ready"] = False
+                "lightweight_objects": tuple(lightweight),
+                "lightweight_association_ready": lightweight_association_ready,
+                "lightweight_displacement_intervals": tuple(
+                    (item.component_id, item.displacement_start_at,
+                        item.displacement_end_at)
+                    for item in lightweight if item.component_id is not None)})
+            lightweight_metadata["tracking_ready"] = False
+            self._incremental_view_metadata[view_key] = lightweight_metadata
             self._component_registry_observation_by_colour[colour] = \
                 registry_observation_token
             self._component_registry_source_fingerprint[colour] = \
@@ -4309,6 +4354,26 @@ class Detector:
                     process_noise=25.0 * source_scale ** 2,
                     measurement_noise=9.0 * source_scale ** 2,
                     confidence_size_floor=18.0 * source_scale)
+                provisional_record = self.component_memory.get(
+                    candidate_registered_ids.get(index), {})
+                provisional_delta = provisional_record.get(
+                    "lightweight_displacement")
+                provisional_start = provisional_record.get(
+                    "lightweight_displacement_start_at")
+                provisional_end = provisional_record.get(
+                    "lightweight_displacement_end_at")
+                provisional_current = (
+                    provisional_record.get("lightweight_observation_id") ==
+                        current_id if current_id is not None else
+                    provisional_record.get("lightweight_observation_timestamp") is not None
+                        and float(provisional_record[
+                            "lightweight_observation_timestamp"]) == float(now))
+                if (provisional_current and provisional_delta is not None and
+                        provisional_start is not None and provisional_end is not None and
+                        float(provisional_end) > float(provisional_start)):
+                    elapsed = float(provisional_end) - float(provisional_start)
+                    state.state[2, 0] = float(provisional_delta[0]) / elapsed
+                    state.state[3, 0] = float(provisional_delta[1]) / elapsed
                 states[identifier] = state
                 matched.add(identifier)
                 delta = None
@@ -4360,12 +4425,33 @@ class Detector:
                     observation_id=observation_id)
             if delta is None:
                 registered_record = self.component_memory.get(component_id, {})
+                provisional_delta = registered_record.get(
+                    "lightweight_displacement")
+                provisional_start = registered_record.get(
+                    "lightweight_displacement_start_at")
+                provisional_end = registered_record.get(
+                    "lightweight_displacement_end_at")
+                provisional_current = (
+                    registered_record.get("lightweight_observation_id") ==
+                        current_id if current_id is not None else
+                    registered_record.get("lightweight_observation_timestamp") is not None
+                        and float(registered_record[
+                            "lightweight_observation_timestamp"]) == float(now))
+                if (provisional_current and provisional_delta is not None and
+                        provisional_end is not None and
+                        abs(float(provisional_end) - float(now)) <= 1e-6 and
+                        not (physical_status is not None and
+                            physical_status[1] and physical_status[2])):
+                    delta = tuple(map(float, provisional_delta))
+                    displacement_start_at = (float(provisional_start)
+                        if provisional_start is not None else None)
+                    displacement_end_at = float(provisional_end)
                 registered_start = registered_record.get(
                     "registered_displacement_start_at")
                 registered_end = registered_record.get(
                     "registered_displacement_end_at")
                 registered_delta = registered_record.get("registered_displacement")
-                if (registered_delta is not None and registered_end is not None and
+                if (delta is None and registered_delta is not None and registered_end is not None and
                         abs(float(registered_end) - float(now)) <= 1e-6):
                     delta = tuple(map(float, registered_delta))
                     displacement_start_at = (float(registered_start)
