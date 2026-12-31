@@ -289,14 +289,14 @@ class Detector:
 
     def _previous_component_view(self, descriptor):
         """Rebuild a transient descriptor view from persistent component records."""
-        metadata = self._incremental_view_metadata.get(tuple(descriptor))
+        metadata = self._incremental_view_metadata.get(descriptor)
         if metadata is None:
             return None
         token = metadata["cache_token"]
         rows = []
         for component_id in metadata["component_ids"]:
             record = self.component_memory.get(component_id)
-            view = (record.get("detector_views", {}).get(tuple(descriptor))
+            view = (record.get("detector_views", {}).get(descriptor)
                 if record is not None else None)
             if not isinstance(view, dict) or view.get("cache_token") != token:
                 return None
@@ -306,6 +306,20 @@ class Detector:
             "appearance": {row["candidate"][4]: row["appearance"] for row in rows},
             "origins": {row["candidate"][4]: row["origin"] for row in rows},
             "objects": tuple(row["object"] for row in rows)}
+
+    @staticmethod
+    def _view_key(descriptor, bgr, coordinate_scale):
+        """Scope cached detector views to their image and coordinate system."""
+        return (tuple(descriptor), tuple(map(int, bgr.shape)), bgr.dtype.str,
+            tuple(float(value) for value in coordinate_scale))
+
+    @staticmethod
+    def _tracking_key(descriptor, bgr, coordinate_scale):
+        """Keep track state separate when one descriptor uses different scales."""
+        scale = tuple(float(value) for value in coordinate_scale)
+        if scale == (1.0, 1.0):
+            return tuple(descriptor)
+        return (tuple(descriptor), tuple(map(int, bgr.shape)), bgr.dtype.str, scale)
 
     def _component_id_for(self, descriptor, track_id, bbox, *, now=None,
             observation_id=None):
@@ -346,10 +360,11 @@ class Detector:
                         continue
                     # A distinct component already seen at this observation may
                     # not reuse the same ID unless its own current box matches.
-                    occupied_elsewhere = any(
-                        overlap < .50 or distance > .35 * scale
-                        for occupied in self._component_boxes_by_frame_id.get(
-                            existing_id, ())
+                    occupied_boxes = self._component_boxes_by_frame_id.get(
+                        existing_id, ())
+                    occupied_elsewhere = same_observation and any(
+                        (overlap < .58 or distance > .25 * scale)
+                        for occupied in occupied_boxes
                         for overlap, distance, scale, _size_error in (
                             self._component_box_similarity(bbox, occupied),))
                     if same_observation and occupied_elsewhere:
@@ -508,6 +523,52 @@ class Detector:
             result = ((), "large_or_fragmented_colour_delta")
         else:
             result = (regions, None)
+        cache[colour] = result
+        return result
+
+    def _shared_incremental_regions(self, frame_context, colour, width, height,
+            coordinate_scale):
+        """Return one expanded changed-region set per colour and frame stream."""
+        cache = frame_context.setdefault("expanded_regions_by_colour", {})
+        if colour in cache:
+            return cache[colour]
+        regions = list(self._merge_region_boxes(frame_context.get("regions", ())))
+        if not regions:
+            cache[colour] = ()
+            return ()
+        scale_x, scale_y = coordinate_scale
+        component_boxes = []
+        for record in self.component_memory.values():
+            if record.get("colour") != colour:
+                continue
+            bbox = record.get("bbox")
+            if not bbox or len(bbox) != 4:
+                continue
+            x, y, box_width, box_height = bbox
+            component_boxes.append((int(round(x / scale_x)),
+                int(round(y / scale_y)),
+                max(1, int(round(box_width / scale_x))),
+                max(1, int(round(box_height / scale_y)))))
+        margin = 12
+        while True:
+            additions = []
+            for x, y, box_width, box_height in component_boxes:
+                box = (x, y, box_width, box_height)
+                if not any(self._boxes_intersect(box, region) for region in regions):
+                    continue
+                left, top = max(0, x - margin), max(0, y - margin)
+                right, bottom = min(width, x + box_width + margin), min(
+                    height, y + box_height + margin)
+                additions.append((left, top, right - left, bottom - top))
+            merged = self._merge_region_boxes([*regions, *additions])
+            if len(merged) == len(regions) and all(
+                    first == second for first, second in zip(merged, regions)):
+                break
+            regions = list(merged)
+            if sum(box[2] * box[3] for box in regions) > width * height * .45:
+                regions = None
+                break
+        result = None if regions is None else tuple(regions)
         cache[colour] = result
         return result
 
@@ -820,11 +881,15 @@ class Detector:
                     self.track_appearance_templates.pop(key, None)
         self.appearance_templates.setdefault(descriptor,
             deque(maxlen=MAX_APPEARANCE_EXAMPLES)).append(sample)
-        self._incremental_view_metadata.pop(descriptor, None)
+        for key in tuple(self._incremental_view_metadata):
+            if key and key[0] == descriptor:
+                self._incremental_view_metadata.pop(key, None)
         for record in self.component_memory.values():
             views = record.get("detector_views")
             if isinstance(views, dict):
-                views.pop(descriptor, None)
+                for key in tuple(views):
+                    if key and key[0] == descriptor:
+                        views.pop(key, None)
         if track_id is not None:
             self.track_appearance_templates.setdefault((descriptor, int(track_id)),
                 deque(maxlen=MAX_APPEARANCE_EXAMPLES)).append(sample)
@@ -897,7 +962,10 @@ class Detector:
 
     def has_track(self, descriptor, identifier):
         """Whether a descriptor track is still inside its active/dormant lifetime."""
-        return int(identifier) in self._states.get(tuple(descriptor), {})
+        descriptor = tuple(descriptor)
+        return any(int(identifier) in states for key, states in self._states.items()
+            if key == descriptor or isinstance(key, tuple) and key and
+                key[0] == descriptor)
 
     def has_component(self, component_id):
         """Whether any detector track still owns a physical component identity."""
@@ -1241,12 +1309,16 @@ class Detector:
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV) if hsv is None else hsv
         height, width = hsv.shape[:2]
         descriptor = tuple(descriptor)
+        coordinate_scale_pair = (source_scale_x, source_scale_y)
+        view_key = self._view_key(descriptor, bgr, coordinate_scale_pair)
+        tracking_key = self._tracking_key(descriptor, bgr,
+            coordinate_scale_pair)
         frame_context = (self._prepare_incremental_frame(bgr, now, observation_id)
             if incremental
             else {"observation_id": now, "previous_observation_id": None,
                 "previous_frame": None, "regions": (), "full_frame": True,
                 "reason": "incremental_disabled_for_call", "changed_fraction": 1.0})
-        previous_candidate_cache = (self._previous_component_view(descriptor)
+        previous_candidate_cache = (self._previous_component_view(view_key)
             if incremental else None)
         same_observation_cache = (previous_candidate_cache is not None and
             previous_candidate_cache["observation_id"] == now and
@@ -1261,7 +1333,8 @@ class Detector:
                 frame_context["previous_observation_id"] and
             previous_candidate_cache.get("frame_identity") ==
                 frame_context.get("previous_frame_identity"))
-        frame_token = (id(bgr), now)
+        frame_token = (now, str(observation_id)
+            if observation_id is not None else None)
         if self._component_frame_token != frame_token:
             self._component_frame_token = frame_token
             self._component_ids_by_frame_bbox = {}
@@ -1288,7 +1361,15 @@ class Detector:
             (self.incremental_detection_enabled and not frame_context["full_frame"] and
                 prior_observation_cache))
             )
-        regions = (() if same_observation_cache else frame_context["regions"])
+        regions = (() if same_observation_cache else
+            self._shared_incremental_regions(frame_context, colour, width, height,
+                coordinate_scale_pair))
+        if regions is None:
+            can_increment = False
+            regions = ()
+            if detector_profile is not None:
+                detector_profile["incremental_fallback_reason"] = \
+                    "shared_colour_region_expansion_too_large"
         if (can_increment and previous_candidate_cache is not None and
                 not same_observation_cache):
             colour_regions, colour_fallback_reason = \
@@ -1300,6 +1381,8 @@ class Detector:
                         colour_fallback_reason
             elif colour_regions:
                 regions = self._merge_region_boxes((*regions, *colour_regions))
+                frame_context.setdefault("expanded_regions_by_colour", {})[
+                    colour] = tuple(regions)
                 combined_fraction = sum(box[2] * box[3] for box in regions) / max(
                     1, width * height)
                 if len(regions) > 48 or combined_fraction > .45:
@@ -1325,29 +1408,6 @@ class Detector:
                 prior_rows = previous_candidate_cache["candidates"]
                 old_appearance = previous_candidate_cache["appearance"]
                 old_origins = previous_candidate_cache.get("origins", {})
-                expanded_regions = list(regions)
-                margin = 12
-                while True:
-                    additions = []
-                    for row in prior_rows:
-                        if not any(self._boxes_intersect(row[4], region)
-                                for region in expanded_regions):
-                            continue
-                        x, y, box_width, box_height = row[4]
-                        left, top = max(0, x - margin), max(0, y - margin)
-                        right, bottom = min(width, x + box_width + margin), min(
-                            height, y + box_height + margin)
-                        additions.append((left, top, right - left, bottom - top))
-                    merged_regions = self._merge_region_boxes(
-                        [*expanded_regions, *additions])
-                    if len(merged_regions) == len(expanded_regions) and all(
-                            a == b for a, b in zip(merged_regions, expanded_regions)):
-                        break
-                    expanded_regions = list(merged_regions)
-                    if sum(box[2] * box[3] for box in expanded_regions) > \
-                            width * height * .45:
-                        break
-                regions = tuple(expanded_regions)
                 if sum(box[2] * box[3] for box in regions) > width * height * .45:
                     can_increment = False
                     if detector_profile is not None:
@@ -1396,8 +1456,11 @@ class Detector:
                             local_components[3][component_index])
                         if (area >= max(int(minimum_component_area_px),
                                 int(width * height * MIN_COMPONENT_AREA_FRACTION)) and
-                                (cx == 0 or cy == 0 or cx + cw >= local_width or
-                                    cy + ch >= local_height)):
+                                ((cx == 0 and x > 0) or (cy == 0 and y > 0) or
+                                    (cx + cw >= local_width and
+                                        x + region_width < width) or
+                                    (cy + ch >= local_height and
+                                        y + region_height < height))):
                             local_edges_touch = True
                             break
                     component_sets.append((local_components, x, y))
@@ -1528,7 +1591,7 @@ class Detector:
         reused_appearance_by_bbox = reused_appearance
         association_started_at = (perf_counter()
             if operation_timings_ms is not None or detector_profile is not None else None)
-        states = self._states.setdefault(descriptor, {})
+        states = self._states.setdefault(tracking_key, {})
         for identifier, state in tuple(states.items()):
             if now - state.last_observed_at > self.max_dormant_seconds:
                 states.pop(identifier, None)
@@ -1865,7 +1928,7 @@ class Detector:
                 record["descriptor"] = tuple(descriptor)
             cache_token = (now, id(bgr), current_observation_id,
                 (source_scale_x, source_scale_y))
-            record.setdefault("detector_views", {})[descriptor] = {
+            record.setdefault("detector_views", {})[view_key] = {
                 "cache_token": cache_token,
                 "candidate": working_candidates[index],
                 "appearance": appearance_data[index],
@@ -1877,7 +1940,7 @@ class Detector:
             cache_token = (now, id(bgr),
                 str(observation_id) if observation_id is not None else None,
                 (source_scale_x, source_scale_y))
-            self._incremental_view_metadata[descriptor] = {
+            self._incremental_view_metadata[view_key] = {
                 "cache_token": cache_token,
                 "observation_id": now,
                 "observation_token": frame_context.get("observation_token"),
@@ -1901,8 +1964,8 @@ class Detector:
             elif identifier not in matched and now - state.last_observed_at > self.max_dormant_seconds:
                 states.pop(identifier, None)
                 self._component_identity_by_track.pop((descriptor, identifier), None)
-        self.tracks[descriptor] = current
-        self.dormant[descriptor] = dormant
+        self.tracks[tracking_key] = current
+        self.dormant[tracking_key] = dormant
         active_component_ids = set(self._component_identity_by_track.values())
         for memory_id, record in tuple(self.component_memory.items()):
             if (memory_id not in active_component_ids and

@@ -393,7 +393,8 @@ def test_scaled_shared_components_keep_tracker_and_memory_in_source_coordinates(
         assert len(rows) == 1
         observations.append(rows[0])
 
-    state = next(iter(detector._states[("green", None, None)].values()))
+    state = next(state for states in detector._states.values()
+        for state in states.values())
     last = observations[-1]
     assert observations[0].point == (400.0, 240.0)
     assert last.point[0] - observations[0].point[0] == pytest.approx(8.0,
@@ -403,6 +404,26 @@ def test_scaled_shared_components_keep_tracker_and_memory_in_source_coordinates(
     assert state.last_observed_point == last.point
     assert state.bbox == last.bbox
     assert detector.component_memory[last.component_id]["bbox"] == last.bbox
+
+
+def test_reduced_resolution_association_gate_matches_source_scale_distance():
+    full, reduced = Detector(), Detector()
+    descriptor = ("green", "round", "small")
+    first = np.zeros((480, 800, 3), np.uint8)
+    second = np.zeros_like(first)
+    cv2.circle(first, (200, 240), 12, (0, 255, 0), -1)
+    cv2.circle(second, (265, 240), 12, (0, 255, 0), -1)
+    full_first = full.detect(first, descriptor, now=1.0, observation_id="f1")[0]
+    full_second = full.detect(second, descriptor, now=1.1, observation_id="f2")[0]
+
+    reduced_rows = []
+    for now, frame in ((1.0, first), (1.1, second)):
+        working = cv2.resize(frame, (640, 384), interpolation=cv2.INTER_AREA)
+        reduced_rows.append(reduced.detect(working, descriptor, now=now,
+            observation_id=f"r{now}", coordinate_scale=(1.25, 1.25))[0])
+
+    assert full_second.id == full_first.id
+    assert reduced_rows[1].id == reduced_rows[0].id
 
 
 def test_same_observation_component_cache_does_not_cross_coordinate_scales():
@@ -417,8 +438,115 @@ def test_same_observation_component_cache_does_not_cross_coordinate_scales():
     assert small.point == pytest.approx((400.0, 240.0))
     assert full.point == pytest.approx((400.0, 240.0))
     assert full.component_id == small.component_id
-    state = next(iter(detector._states[("green", None, None)].values()))
-    assert state.last_observed_point == pytest.approx((400.0, 240.0))
+    states = [state for rows in detector._states.values() for state in rows.values()]
+    assert len(states) == 2
+    assert all(state.last_observed_point == pytest.approx((400.0, 240.0))
+        for state in states)
+
+
+def test_component_id_allocation_does_not_merge_nearby_distinct_same_frame_components():
+    detector = Detector()
+    descriptor = ("green", None, None)
+    first_id = detector._component_id_for(descriptor, 1, (10, 20, 20, 20),
+        now=1.0, observation_id="same-frame")
+    detector.component_memory[first_id] = {
+        "component_id": first_id, "colour": "green",
+        "bbox": (10, 20, 20, 20), "last_seen_observation": 1.0,
+        "last_seen_observation_id": "same-frame"}
+
+    # A descriptor-specific candidate can overlap the first box enough to pass
+    # the old same-observation occupancy tolerance while representing another
+    # physical component.
+    detector._component_memory_match_cache = None
+    second_id = detector._component_id_for(("green", "round", "small"), 1,
+        (16, 20, 20, 20), now=1.0, observation_id="same-frame")
+
+    assert second_id != first_id
+
+
+def test_incremental_cache_isolated_between_scaled_and_full_resolution_views(
+        monkeypatch):
+    detector = Detector()
+    first = np.zeros((480, 800, 3), np.uint8)
+    cv2.circle(first, (400, 240), 12, (0, 255, 0), -1)
+    descriptor = ("green", None, None)
+    detector.observe_components(first, now=1.0, observation_id="o1",
+        colours=("green",), max_width=640)
+    detector.detect(first.copy(), descriptor, now=1.0,
+        observation_id="o1-full")
+
+    second = first.copy()
+    second[18:28, 18:28] = (255, 255, 255)
+    original = Detector._connected_colour_components
+    shapes = []
+
+    def counted(hsv, colour, **kwargs):
+        shapes.append(hsv.shape[:2])
+        return original(hsv, colour, **kwargs)
+
+    monkeypatch.setattr(Detector, "_connected_colour_components", staticmethod(counted))
+    detector.observe_components(second, now=1.1, observation_id="o2",
+        colours=("green",), max_width=640)
+
+    assert shapes
+    assert all(shape != (384, 640) for shape in shapes)
+
+
+def test_changed_region_extraction_is_shared_across_descriptors_of_one_colour(
+        monkeypatch):
+    detector = Detector()
+    first = np.zeros((200, 320, 3), np.uint8)
+    cv2.circle(first, (50, 100), 9, (0, 255, 0), -1)
+    cv2.circle(first, (150, 100), 30, (0, 255, 0), -1)
+    descriptors = (("green", "round", "small"), ("green", None, None))
+    first_hsv = cv2.cvtColor(first, cv2.COLOR_BGR2HSV)
+    for descriptor in descriptors:
+        detector.detect(first, descriptor, hsv=first_hsv, now=1.0,
+            observation_id="o1", component_cache={})
+
+    second = np.zeros_like(first)
+    cv2.circle(second, (100, 100), 9, (0, 255, 0), -1)
+    cv2.circle(second, (150, 100), 30, (0, 255, 0), -1)
+    second_hsv = cv2.cvtColor(second, cv2.COLOR_BGR2HSV)
+    original = Detector._connected_colour_components
+    extracted_shapes = []
+
+    def counted(hsv, colour, **kwargs):
+        extracted_shapes.append(hsv.shape[:2])
+        return original(hsv, colour, **kwargs)
+
+    monkeypatch.setattr(Detector, "_connected_colour_components", staticmethod(counted))
+    cache = {}
+    profiles = []
+    for descriptor in descriptors:
+        profile = {"p03_calls": [], "p06_calls": []}
+        detector.detect(second, descriptor, hsv=second_hsv, now=1.1,
+            observation_id="o2", component_cache=cache,
+            pipeline_profile=profile)
+        profiles.append(profile["p03_calls"][0])
+
+    assert len(extracted_shapes) == 2
+    assert extracted_shapes[0] != second.shape[:2]
+    assert [row["changed_region_count"] for row in profiles] == [2, 2]
+    assert profiles[0]["component_extraction_ms"] > 0.0
+    assert profiles[1]["component_extraction_ms"] == 0.0
+
+
+def test_component_touching_screenshot_boundary_does_not_force_full_frame_fallback():
+    detector = Detector()
+    first = np.zeros((160, 220, 3), np.uint8)
+    second = first.copy()
+    cv2.rectangle(second, (0, 55), (22, 78), (0, 255, 0), -1)
+    descriptor = ("green", None, None)
+    detector.detect(first, descriptor, now=1.0, observation_id="o1")
+    profile = {"p03_calls": [], "p06_calls": []}
+
+    detector.detect(second, descriptor, now=1.1, observation_id="o2",
+        pipeline_profile=profile)
+
+    call = profile["p03_calls"][0]
+    assert call["incremental_mode"] == "changed_regions"
+    assert call["incremental_fallback_reason"] is None
 
 
 def test_component_identity_deduplicates_matching_guidance_rows():
@@ -573,7 +701,8 @@ def test_incremental_descriptor_views_are_stored_in_component_registry():
     assert first
     assert not hasattr(detector, "_incremental_candidates")
     component = detector.component_memory[first[0].component_id]
-    view = component["detector_views"][descriptor]
+    view = component["detector_views"][detector._view_key(descriptor, frame,
+        (1.0, 1.0))]
     assert view["candidate"][4] == first[0].bbox
     assert view["object"].component_id == first[0].component_id
     assert view["origin"]["source_observation_id"] == "registry-first"
@@ -10146,7 +10275,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.93-GCA-Starter"
+    assert label == "V4.5.94-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
