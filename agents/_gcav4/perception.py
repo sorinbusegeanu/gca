@@ -1964,6 +1964,7 @@ class Detector:
                                grouped_components=None):
         colour, shape, size = descriptor
         candidates = []
+        candidate_descriptor_fits = {}
         shape_size_validation_ms = 0.0
         label_count = 0
         for components, offset_x, offset_y in component_sets:
@@ -2032,6 +2033,9 @@ class Detector:
                     float(point[1]) + offset_y), max(box_width, box_height), area,
                     confidence, (x + offset_x, y + offset_y,
                         box_width, box_height)))
+                candidate_descriptor_fits[(x + offset_x, y + offset_y,
+                    box_width, box_height)] = .5 * float(evaluation["shape_fit"]) + \
+                    .5 * float(evaluation["size_fit"])
 
             # Nearby same-colour fragments can form any described object shape.
             # Pair gates use relative component scale and local distance; the
@@ -2125,11 +2129,14 @@ class Detector:
                         continue
                     area = sum(row[5] for row in group)
                     confidence = float(evaluation["confidence"])
-                    individual_confidence = max((candidate[3]
+                    individual_descriptor_fit = max((candidate_descriptor_fits.get(
+                        candidate[4], 0.0)
                         for candidate in candidates
                         if candidate[4] in {(row[1] + offset_x, row[2] + offset_y,
                                 row[3], row[4]) for row in group}), default=0.0)
-                    if confidence <= individual_confidence + .01:
+                    grouped_descriptor_fit = .5 * float(evaluation["shape_fit"]) + \
+                        .5 * float(evaluation["size_fit"])
+                    if grouped_descriptor_fit <= individual_descriptor_fit + .01:
                         continue
                     points = np.column_stack(np.nonzero(pixels))
                     if grouped_components is not None:
@@ -2150,6 +2157,7 @@ class Detector:
                         float(top + points[:, 0].mean() + offset_y)),
                         max(box_width, box_height), area, confidence,
                         grouped_bbox))
+                    candidate_descriptor_fits[grouped_bbox] = grouped_descriptor_fit
                 if grouped_fragment_boxes:
                     candidates = [row for row in candidates if not any(
                         row[4] == (x + offset_x, y + offset_y, box_width, box_height)

@@ -2078,7 +2078,17 @@ def test_player_action_correlation_ignores_displacement_outside_action_interval(
     result = controller._player([stale, current], ("ArrowRight",), (1.0, 1.1))
     assert result is current
     assert controller.track_votes[1] == 0
-    assert controller.track_votes[2] == 1
+    assert controller.track_votes[2] == pytest.approx(.95)
+
+
+def test_player_motion_votes_decay_during_temporary_component_occlusion():
+    from agents._gcav4.behaviour import BehaviourController
+
+    controller = BehaviourController()
+    controller.track_votes = {7007: 2.0, 7008: .5}
+
+    assert controller._player([], ()) is None
+    assert controller.track_votes == pytest.approx({7007: 1.7, 7008: .425})
 
 
 def test_right_click_observation_target_is_passed_to_motion_localization(monkeypatch):
@@ -2124,7 +2134,7 @@ def test_running_mouse_execution_correlates_descriptor_displacement(monkeypatch)
 
     assert controller.last_descriptor_action_alignment > .9
     assert controller.track_votes[7007] == pytest.approx(
-        controller.last_descriptor_action_alignment)
+        controller.last_descriptor_action_alignment * .95)
     assert controller.action_intervals["mouse-running"] == (1.0, 1.2)
 
 
@@ -2160,7 +2170,7 @@ def test_mouse_target_correlates_descriptor_displacement_with_action_interval():
     assert controller._player([candidate], (), (1.0, 1.1),
         mouse_target=(70.0, 50.0)) is candidate
     assert controller.last_descriptor_action_alignment == pytest.approx(1.0)
-    assert controller.track_votes[7007] == pytest.approx(1.0)
+    assert controller.track_votes[7007] == pytest.approx(.95)
 
 
 def test_mouse_action_evidence_can_start_reacquisition_discovery():
@@ -3648,6 +3658,14 @@ def test_grouped_descriptor_has_persistent_registry_identity_and_current_state(
 
 def test_target_selection_preserves_distinct_nested_object_inside_player_region():
     from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    player = Object(1, (100.0, 100.0), 24, .95, None,
+        bbox=(88, 88, 24, 24), component_id=17)
+    nested = Object(2, (100.0, 100.0), 6, .95, None,
+        bbox=(97, 97, 6, 6), component_id=17)
+    assert not BehaviourController._same_tracked_component(player, nested,
+        ("yellow", "round", "medium"), ("white", "round", "tiny"))
 
     frame = np.zeros((200, 300, 3), np.uint8)
     cv2.circle(frame, (100, 100), 12, (0, 255, 255), -1)
@@ -6750,6 +6768,51 @@ def test_v9_object_classes_merge_and_effects_bind_to_measured_indicators():
             "expected_change": "maintain"}]
 
 
+def test_v9_class_removals_free_capacity_before_row_ordered_additions():
+    from types import SimpleNamespace
+    from itertools import product
+    from agents._gcav4.strategy import Strategy
+
+    descriptors = list(product(("red", "orange", "yellow", "green"),
+        (None, "round", "rectangular", "elongated"), ("tiny", "small", "medium")))[:48]
+    existing = {f"class-{index}": {"id": f"class-{index}",
+        "colour": descriptor[0], "shape": descriptor[1], "size": descriptor[2],
+        "behaviour": "collect", "priority": .5}
+        for index, descriptor in enumerate(descriptors)}
+    policy = SimpleNamespace(behaviour=SimpleNamespace(strategy=None,
+            viewport=(300, 200)), _v9_objects=existing, _v9_object_aliases={},
+        strategy_controls=lambda: ({"ArrowRight"}, set()),
+        _initial_discrete_movement=False, _game_info={"controls": ""},
+        _episode_memory=[], _gameplay_plan="", _objective_indicators=[])
+    addition = {"id": "replacement", "colour": "blue", "shape": "round",
+        "size": "large", "behaviour": "collect", "priority": .7}
+    removal = {"id": "class-0", "remove": True}
+
+    for rows in ((addition, removal), (removal, addition)):
+        policy._v9_objects = dict(existing)
+        response = Strategy._normalize_v9_response(policy,
+            {"objects": rows, "measurements": {}}, ())
+        assert "class-0" not in response["_v9_objects"]
+        assert "replacement" in response["_v9_objects"]
+        assert len(response["_v9_objects"]) == 48
+        assert not any("capacity 48" in row["reason"]
+            for row in response["_object_rejections"])
+
+
+def test_bootstrap_rules_compaction_uses_actual_heading_offset():
+    from agents._gcav4.strategy import Strategy
+
+    bootstrap = ("Game: test\n\nRules:\n" + "rules " * 1000 +
+        "\n\nControls:\nArrowRight")
+    fitted = Strategy._fit_bootstrap_message("system", bootstrap,
+        model="test")
+
+    assert fitted.startswith("Game: test\n\nRules:\n")
+    assert "[game rules compacted]" in fitted
+    assert "\n\nControls:\nArrowRight" in fitted
+    assert not fitted.startswith("Game: test\n\nRules:\nrules\n")
+
+
 def test_v9_schema_is_descriptor_only_and_strips_retired_grounding_fields():
     from agents._gcav4.prompt_v9 import response_schema, validate
 
@@ -7230,7 +7293,7 @@ def test_player_correlation_votes_once_per_tracked_object_per_observation():
     controller.install(_strategy())
     item = Object(44, (40, 40), 10, .8, (5, 0))
     assert controller._player([item], ("ArrowRight",)) is item
-    assert controller.track_votes[44] == 1.0
+    assert controller.track_votes[44] == pytest.approx(.9)
 
 
 def test_outcome_feedback_deduplicates_same_record_and_keeps_latest_measurements():
@@ -8375,12 +8438,13 @@ def test_strategy_sampling_frequency_caps_history_and_attaches_sampled_frames(mo
             image_bytes=_frame(), screenshot_path=None), active=True)
         await strategy.inflight
         selected_ids = [row[0] for row in captured[-1][0]]
-        assert selected_ids[-1] == "current"
+        assert selected_ids[-1] == "sampled"
+        assert "too-soon" not in selected_ids and "current" not in selected_ids
         assert len(selected_ids) <= captured[-1][1]
         assert len(captured[-1][0]) <= captured[-1][1]
         assert captured[-1][1] == 2
-        assert strategy.source["source_observation_id"] == "current"
-        assert strategy.source["source_timestamp_s"] == 1.7
+        assert strategy.source["source_observation_id"] == "sampled"
+        assert strategy.source["source_timestamp_s"] == 1.6
 
     asyncio.run(exercise())
 
@@ -10819,7 +10883,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.102-GCA-Starter"
+    assert label == "V4.5.104-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

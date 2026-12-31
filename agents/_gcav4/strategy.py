@@ -559,7 +559,13 @@ class Strategy:
         end = bootstrap.find("\n\nControls:", start)
         if start < 0 or end < 0:
             return bootstrap
-        body_start = start + len("Game rules:\n")
+        heading_end = start + len("Rules:")
+        if bootstrap[heading_end:heading_end + 2] == "\r\n":
+            body_start = heading_end + 2
+        elif bootstrap[heading_end:heading_end + 1] == "\n":
+            body_start = heading_end + 1
+        else:
+            return bootstrap
         rules = bootstrap[body_start:end]
         fixed = bootstrap[:body_start] + "{}" + bootstrap[end:]
         if count(system_prompt, fixed) > stable_budget:
@@ -782,12 +788,20 @@ class Strategy:
                 identifier = aliases[identifier]
             return identifier
 
-        for row in response.get("objects", ()):
+        response_objects = tuple(response.get("objects", ()))
+        # Apply removals first so replacing a class at capacity is independent
+        # of the ordering of rows in the strategic response.
+        for row in response_objects:
+            if row.get("remove") is not True:
+                continue
+            identifier = canonical(row["id"])
+            objects.pop(identifier, None)
+            aliases = {alias: target for alias, target in aliases.items()
+                if alias != identifier and canonical(target) != identifier}
+
+        for row in response_objects:
             identifier = canonical(row["id"])
             if row.get("remove") is True:
-                objects.pop(identifier, None)
-                aliases = {alias: target for alias, target in aliases.items()
-                    if alias != identifier and canonical(target) != identifier}
                 continue
             previous = objects.get(identifier)
             descriptor_alias = False
@@ -1291,11 +1305,6 @@ class Strategy:
             if float(row[0]) >= cutoff and context_id == generation:
                 entries_by_id[row[1]] = (*row[:3], context_id,
                     self._prepared_frame_cache.get(str(row[1])))
-        # The strategic snapshot below describes this observation's localization,
-        # targets, and action feedback. Pair it with this same screenshot even
-        # when the sampling interval did not retain the frame in history.
-        entries_by_id[observation_id] = (now, observation_id, frame, generation,
-            self._prepared_frame_cache.get(observation_id))
         entries = list(entries_by_id.values())
         if not entries:
             return

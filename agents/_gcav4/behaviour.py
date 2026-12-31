@@ -328,6 +328,16 @@ class BehaviourController:
     def _same_tracked_component(cls, player, obj, player_descriptor, descriptor):
         if (player.component_id is not None and
                 player.component_id == obj.component_id):
+            player_descriptor = tuple(player_descriptor or ())
+            descriptor = tuple(descriptor or ())
+            if player_descriptor == descriptor:
+                return True
+            if player.bbox is not None and obj.bbox is not None:
+                _iou, contained = cls._box_overlap(player.bbox, obj.bbox)
+                player_area = max(1.0, float(player.bbox[2] * player.bbox[3]))
+                object_area = max(1.0, float(obj.bbox[2] * obj.bbox[3]))
+                if contained >= .95 and object_area <= .5 * player_area:
+                    return False
             return True
         return cls._same_physical_detection(player, obj, player_descriptor, descriptor)
 
@@ -783,6 +793,10 @@ class BehaviourController:
     def _player(self, objects, keys, action_interval=None, *, mouse_target=None,
             previous_player_point=None):
         self.last_descriptor_continuity_confirmed = False
+        # Keep evidence across brief occlusion, but let absent components lose
+        # influence at the same per-observation rate as present tracks.
+        self.track_votes = {identity: score * .85
+            for identity, score in self.track_votes.items()}
         if not objects:
             self.last_descriptor_action_alignment = 0.0
             return None
@@ -795,7 +809,7 @@ class BehaviourController:
         votes = {}
         for item in objects:
             identity = (item.component_id if item.component_id is not None else item.id)
-            prior = self.track_votes.get(identity, 0.0) * .85
+            prior = self.track_votes.get(identity, 0.0)
             alignment = None
             temporal_match = self._displacement_matches_interval(item, action_interval)
             item_direction = direction
@@ -814,8 +828,10 @@ class BehaviourController:
                 if hypot(*delta) >= 2:
                     alignment = float(np.dot(item_direction, delta) /
                         (hypot(*item_direction) * hypot(*delta)))
-            votes[identity] = prior + (max(0.0, alignment) if alignment is not None and
-                alignment >= .45 else 0.0)
+            descriptor_confidence = min(1.0, max(0.0, float(item.confidence)))
+            evidence_weight = .5 + .5 * descriptor_confidence
+            votes[identity] = prior + (max(0.0, alignment) * evidence_weight
+                if alignment is not None and alignment >= .45 else 0.0)
             if self._localization_diagnostics_enabled:
                 motion_value = self.motion_votes.get(identity)
                 details = self._localization_candidate_payload(item, "descriptor")

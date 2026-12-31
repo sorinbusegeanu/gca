@@ -10231,3 +10231,21 @@ _VERSION_EXECUTION_PROFILES["V4.5.102-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.102"}
+_VERSION_EXECUTION_PROFILES["V4.5.103-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.102-GCA-Starter"],
+    "starter_version": "V4.5.103",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.102-GCA-Starter"]["profile_description"]
+        + "; V4.5.103 uses cadence-sampled strategic screenshots, order-independent class replacement, accurate rules compaction, descriptor-fit fragment grouping, and preserves nested distinct targets"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.103"}
+_VERSION_EXECUTION_PROFILES["V4.5.104-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.103-GCA-Starter"],
+    "starter_version": "V4.5.104",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.103-GCA-Starter"]["profile_description"]
+        + "; V4.5.104 weights action-correlated localization votes by descriptor confidence and decays absent component evidence through occlusion"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.104"}
