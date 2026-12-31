@@ -10395,4 +10395,36 @@ _VERSION_EXECUTION_PROFILES["V4.5.122-GCA-Starter"] = {
         + "; V4.5.122 filters stable gray background fragments and preserves player identity during reacquisition"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.122"}
+_VERSION_EXECUTION_PROFILES["V4.5.123-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.122-GCA-Starter"],
+    "starter_version": "V4.5.123",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.122-GCA-Starter"]["profile_description"]
+        + "; V4.5.123 uses vectorized camera-compensated gray-background fragment filtering"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V4.5.124-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.123-GCA-Starter"],
+    "starter_version": "V4.5.124",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.123-GCA-Starter"]["profile_description"]
+        + "; V4.5.124 filters stable gray background pixels without a second component-labeling pass"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V4.5.125-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.124-GCA-Starter"],
+    "starter_version": "V4.5.125",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.124-GCA-Starter"]["profile_description"]
+        + "; V4.5.125 expands background adjacency over the extent of retained gray fragments"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V4.5.126-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.125-GCA-Starter"],
+    "starter_version": "V4.5.126",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.125-GCA-Starter"]["profile_description"]
+        + "; V4.5.126 removes complete small components only when camera-compensated overlap confirms background stability"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.126"}

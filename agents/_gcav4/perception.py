@@ -2632,48 +2632,39 @@ class Detector:
         if (previous_hsv is not None and previous_hsv.shape == hsv.shape and
                 camera_displacement is not None and np.any(background_mask)):
             expanded_background = cv2.dilate(background_mask,
-                np.ones((5, 5), dtype=np.uint8), iterations=1)
+                np.ones((7, 7), dtype=np.uint8), iterations=1)
             background_pixels = hsv[background_mask != 0]
             background_appearance = np.median(background_pixels, axis=0)
             prior_mask = Detector._colour_mask(previous_hsv, "gray")
-            prior_low = np.where((prior_mask != 0) &
-                (previous_hsv[:, :, 2] < 60), 255, 0).astype(np.uint8)
-            prior_count, prior_labels, prior_stats, _ = \
-                cv2.connectedComponentsWithStats(prior_low)
-            for prior_index in range(1, prior_count):
-                px, py, pw, ph, prior_area = map(int, prior_stats[prior_index])
-                if (prior_area >= minimum_background_area and
-                        (px == 0 or py == 0 or px + pw >= width or
-                            py + ph >= height)):
-                    prior_mask[prior_labels == prior_index] = 0
+            # The previous frame's connected low-value background has no
+            # foreground evidence. Removing all low-value pixels is equivalent
+            # for fragment overlap and avoids a second connected-components pass.
+            prior_mask[previous_hsv[:, :, 2] < 60] = 0
             dx, dy = map(float, camera_displacement)
             affine = np.asarray(((1.0, 0.0, dx), (0.0, 1.0, dy)),
                 dtype=np.float32)
             prior_mask = cv2.warpAffine(prior_mask, affine, (width, height),
                 flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT,
                 borderValue=0)
-            count, labels, stats, _ = cv2.connectedComponentsWithStats(result)
-            for index in range(1, count):
-                x, y, box_width, box_height, area = map(int, stats[index])
-                if area > 160 or not np.any(expanded_background[y:y + box_height,
-                        x:x + box_width][labels[y:y + box_height,
-                            x:x + box_width] == index]):
-                    continue
-                component = labels[y:y + box_height, x:x + box_width] == index
-                local_previous = prior_mask[y:y + box_height,
-                    x:x + box_width] != 0
-                overlap = float(np.count_nonzero(component & local_previous)) / \
-                    max(1, int(np.count_nonzero(component)))
-                appearance = np.median(hsv[y:y + box_height,
-                    x:x + box_width][component], axis=0)
-                hue_distance = min(abs(float(appearance[0] -
-                    background_appearance[0])), 180.0 - abs(float(
-                    appearance[0] - background_appearance[0])))
-                background_like = (hue_distance <= 12.0 and
-                    abs(float(appearance[1] - background_appearance[1])) <= 20.0 and
-                    abs(float(appearance[2] - background_appearance[2])) <= 18.0)
-                if overlap >= .72 and background_like:
-                    result[y:y + box_height, x:x + box_width][component] = 0
+            hue_distance = np.abs(hsv[:, :, 0].astype(np.float32) -
+                float(background_appearance[0]))
+            hue_distance = np.minimum(hue_distance, 180.0 - hue_distance)
+            background_like = ((hue_distance <= 12.0) &
+                (np.abs(hsv[:, :, 1].astype(np.float32) -
+                    float(background_appearance[1])) <= 20.0) &
+                (np.abs(hsv[:, :, 2].astype(np.float32) -
+                    float(background_appearance[2])) <= 18.0))
+            stable_pixels = ((result != 0) & (prior_mask != 0) &
+                (expanded_background != 0) & background_like)
+            fragment_count, fragment_labels, fragment_stats, _ = \
+                cv2.connectedComponentsWithStats(result)
+            stable_counts = np.bincount(
+                fragment_labels[stable_pixels], minlength=fragment_count)
+            fragment_areas = fragment_stats[:, 4]
+            background_fragments = ((fragment_areas <= 160) &
+                (stable_counts >= .72 * np.maximum(1, fragment_areas)))
+            background_fragments[0] = False
+            result[background_fragments[fragment_labels]] = 0
         return result
 
     def _gray_foreground_mask(self, frame_context, hsv):
