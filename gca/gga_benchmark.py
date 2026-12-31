@@ -10323,4 +10323,12 @@ _VERSION_EXECUTION_PROFILES["V4.5.113-GCA-Starter"] = {
         + "; V4.5.113 completes cumulative staged localization, selective batch component association, and indexed one-to-one environment region updates"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.113"}
+_VERSION_EXECUTION_PROFILES["V4.5.114-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.113-GCA-Starter"],
+    "starter_version": "V4.5.114",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.113-GCA-Starter"]["profile_description"]
+        + "; V4.5.114 preserves authoritative displacement across descriptor views and caches extraction and spatial prediction work"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.114"}

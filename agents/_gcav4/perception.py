@@ -192,6 +192,8 @@ class Detector:
         self._component_boxes_by_frame_id = {}
         self._registered_component_spatial_cache = {}
         self._component_memory_match_cache = None
+        self._component_prediction_radius_cache = {}
+        self._component_prediction_radius_cache_observation = None
         self._component_frame_token = None
         self._component_registry_observation_by_colour = {}
         self._component_registry_source_fingerprint = {}
@@ -233,6 +235,8 @@ class Detector:
                      "_component_registry_source_fingerprint",
                      "_component_registry_tracking_by_colour",
                      "component_id_aliases", "environment_regions",
+                     "_component_prediction_radius_cache",
+                     "_component_prediction_radius_cache_observation",
                      "_environment_component_snapshots",
                      "_component_geometry_cache",
                      "lightweight_component_records",
@@ -265,10 +269,17 @@ class Detector:
             abs(np.log(max(1.0, ah) / max(1.0, bh))))
         return overlap, distance, scale, size_error
 
-    def _nearby_component_memory(self, colour, bbox, *, now=None):
+    def _nearby_component_memory(self, colour, bbox, *, now=None,
+            observation_id=None):
         """Return an exact superset of colour-compatible spatial memory matches."""
         cache = (self._component_memory_match_cache
             if self._component_memory_match_cache is not None else {})
+        observation_token = (("id", str(observation_id))
+            if observation_id is not None else
+            ("timestamp", float(now)) if now is not None else ("none",))
+        if observation_token != self._component_prediction_radius_cache_observation:
+            self._component_prediction_radius_cache.clear()
+            self._component_prediction_radius_cache_observation = observation_token
         if colour not in cache:
             buckets = {}
             for component_id, record in self.component_memory.items():
@@ -292,6 +303,15 @@ class Detector:
                 centres = boxes[:, :2] + boxes[:, 2:] * .5
                 indexed.append((float(2 ** bucket), rows, cKDTree(centres)))
             cache[colour] = tuple(indexed)
+            bucket_signatures = {(id(tree), float(bucket_dimension), tuple(
+                (int(component_id), tuple(previous_bbox)) for component_id,
+                previous_bbox, _previous_observation_id in rows))
+                for bucket_dimension, rows, tree in indexed}
+            self._component_prediction_radius_cache = {
+                key: value for key, value in
+                self._component_prediction_radius_cache.items()
+                if key[0] != colour or (key[1] in bucket_signatures and
+                    key[2] == observation_token)}
 
         x, y, width, height = (float(value) for value in bbox)
         centre = (x + width * .5, y + height * .5)
@@ -307,17 +327,26 @@ class Detector:
             # Tracking predictions can legitimately move farther than the
             # geometry-only identity gate between observations. Keep indexed
             # lookup as a conservative superset of both gates.
-            prediction_radius = 0.0
-            if now is not None:
-                for component_id, _previous_bbox, _previous_observation_id in rows:
-                    record = self.component_memory.get(component_id, {})
-                    state = record.get("tracking_state")
-                    if isinstance(state, _TrackState):
-                        dt = max(0.0, float(now) - float(state.timestamp))
-                        velocity = hypot(float(state.state[2, 0]),
-                            float(state.state[3, 0]))
-                        prediction_radius = max(prediction_radius, velocity * dt +
-                            4.0 * max(0, int(state.missed)))
+            bucket_identity = (id(tree), float(bucket_dimension), tuple(
+                (int(component_id), tuple(previous_bbox)) for component_id,
+                previous_bbox, _previous_observation_id in rows))
+            radius_cache_key = (colour, bucket_identity, observation_token)
+            prediction_radius = self._component_prediction_radius_cache.get(
+                radius_cache_key)
+            if prediction_radius is None:
+                prediction_radius = 0.0
+                if now is not None:
+                    for component_id, _previous_bbox, _previous_observation_id in rows:
+                        record = self.component_memory.get(component_id, {})
+                        state = record.get("tracking_state")
+                        if isinstance(state, _TrackState):
+                            dt = max(0.0, float(now) - float(state.timestamp))
+                            velocity = hypot(float(state.state[2, 0]),
+                                float(state.state[3, 0]))
+                            prediction_radius = max(prediction_radius,
+                                velocity * dt + 4.0 * max(0, int(state.missed)))
+                self._component_prediction_radius_cache[radius_cache_key] = \
+                    prediction_radius
             gate_radius = max(gate_radius, prediction_radius)
             radius = max(overlap_radius, gate_radius +
                 .5 * max(current_dimension, bucket_dimension))
@@ -558,7 +587,8 @@ class Detector:
                     if observation_id is not None else None)
                 matches = []
                 for existing_id, previous_bbox, previous_observation_id in \
-                        self._nearby_component_memory(colour, bbox, now=now):
+                        self._nearby_component_memory(colour, bbox, now=now,
+                            observation_id=observation_id):
                     record = self.component_memory.get(existing_id)
                     if record is None or record.get("component_kind") == "group":
                         continue
@@ -730,6 +760,9 @@ class Detector:
             by_colour.setdefault(colour, []).append((index, tuple(map(int, bbox))))
         current_id = str(observation_id) if observation_id is not None else None
         for colour, rows in by_colour.items():
+            if rows:
+                self._nearby_component_memory(colour, rows[0][1], now=now,
+                    observation_id=observation_id)
             used_ids = set()
             unmatched = []
             for index, bbox in rows:
@@ -744,7 +777,8 @@ class Detector:
             candidate_edges = [[] for _ in unmatched]
             for local_index, (_index, bbox) in enumerate(unmatched):
                 for identity, previous_bbox, previous_observation_id in \
-                        self._nearby_component_memory(colour, bbox, now=now):
+                        self._nearby_component_memory(colour, bbox, now=now,
+                            observation_id=observation_id):
                     if identity in used_ids or self.component_memory.get(identity, {}).get(
                             "component_kind") == "group":
                         continue
@@ -836,7 +870,8 @@ class Detector:
                 if observation_id is not None else None)
             matches = []
             for existing_id, previous_bbox, previous_observation_id in \
-                    self._nearby_component_memory(colour, bbox, now=now):
+                    self._nearby_component_memory(colour, bbox, now=now,
+                        observation_id=observation_id):
                 if self.component_memory.get(existing_id, {}).get(
                         "component_kind") == "group":
                     continue
@@ -901,6 +936,10 @@ class Detector:
         previous_fingerprint = record.get("visual_fingerprint")
         previous_seen_at = record.get("component_observation_timestamp")
         previous_seen_id = record.get("component_observation_id")
+        same_physical_observation = (previous_seen_id == current_observation_id
+            if current_observation_id is not None else
+            previous_seen_at is not None and
+            float(previous_seen_at) == float(now))
         visual_changed = (previous_bbox != bbox or previous_area is None or
             int(previous_area) != int(area) or
             (previous_fingerprint is not None and visual_fingerprint is not None and
@@ -932,7 +971,7 @@ class Detector:
         record["stationary_observation_count"] = (
             int(record.get("stationary_observation_count", 0)) + 1
             if same_geometry and previous_seen_at is not None and
-                float(previous_seen_at) != float(now)
+                not same_physical_observation
             else 0 if not same_geometry else int(
                 record.get("stationary_observation_count", 0)))
         record["screen_stationary"] = record["stationary_observation_count"] >= 2
@@ -940,7 +979,7 @@ class Detector:
         record["component_observation_id"] = current_observation_id
         record["component_observation_timestamp"] = float(now)
         if (len(previous_bbox) == 4 and previous_seen_at is not None and
-                float(previous_seen_at) != float(now)):
+                not same_physical_observation):
             old_point = (previous_bbox[0] + previous_bbox[2] * .5,
                 previous_bbox[1] + previous_bbox[3] * .5)
             new_point = (bbox[0] + bbox[2] * .5, bbox[1] + bbox[3] * .5)
@@ -996,9 +1035,9 @@ class Detector:
         scale_x, scale_y = coordinate_scale
         registered = {}
         for components, offset_x, offset_y in component_sets:
-            extraction_key = (id(components), colour, int(offset_x), int(offset_y),
+            extraction_cache_key = (id(components), colour, int(offset_x), int(offset_y),
                 scale_x, scale_y)
-            rows = cache.get(extraction_key)
+            rows = cache.get(extraction_cache_key)
             if rows is None:
                 rows = {}
                 _kernel_size, count_labels, labels, stats, _centres, _mask, _geometry = components
@@ -1013,14 +1052,16 @@ class Detector:
                         int(round(working_bbox[1] * scale_y)),
                         max(1, int(round(box_width * scale_x))),
                         max(1, int(round(box_height * scale_y))))
+                    component_record_key = (*extraction_cache_key,
+                        int(index))
                     extraction_reference = {
                         "observation_id": (str(observation_id)
                             if observation_id is not None else None),
                         "colour": colour, "working_bbox": working_bbox,
                         "coordinate_scale": (scale_x, scale_y),
-                        "component_index": index}
-                    extraction_key = (id(components), colour, int(offset_x),
-                        int(offset_y), scale_x, scale_y, index)
+                        "component_index": index,
+                        "component_record_key": component_record_key}
+                    extraction_key = component_record_key
                     record = {"component_id": None, "colour": colour,
                         "bbox": source_bbox,
                         "width": source_bbox[2], "height": source_bbox[3],
@@ -1033,7 +1074,7 @@ class Detector:
                         "extraction_key": extraction_key,
                         "extraction_reference": extraction_reference,
                         "record": record}
-                cache[extraction_key] = rows
+                cache[extraction_cache_key] = rows
             for row in rows.values():
                 if row.get("component_id") is None:
                     self.lightweight_component_records[row["extraction_key"]] = \
@@ -1121,6 +1162,8 @@ class Detector:
                 set(components))
         affected_rows = [(component_id, *components[component_id])
             for component_id in sorted(affected) if component_id in components]
+        affected_row_index_by_component_id = {row[0]: index
+            for index, row in enumerate(affected_rows)}
         parent = list(range(len(affected_rows)))
 
         def root(index):
@@ -1136,16 +1179,17 @@ class Detector:
 
         for index, (_component_id, record, bbox, stationarity) in enumerate(affected_rows):
             x, y, width, height = bbox
-            candidate_ids = None
+            candidate_ids = ()
             if indexed is not None:
                 rows, spatial_index, maximum_dimension = indexed
                 centre = (x + width * .5, y + height * .5)
                 radius = hypot(maximum_dimension, maximum_dimension) + max(
                     2.0, .08 * maximum_dimension)
-                candidate_ids = {rows[row_index][1] for row_index in
-                    spatial_index.query_ball_point(centre, radius)}
-            for other_index in range(index + 1, len(affected_rows)):
-                if candidate_ids is not None and affected_rows[other_index][0] not in candidate_ids:
+                candidate_ids = (rows[row_index][1] for row_index in
+                    spatial_index.query_ball_point(centre, radius))
+            for neighbour_id in candidate_ids:
+                other_index = affected_row_index_by_component_id.get(neighbour_id)
+                if other_index is None or other_index <= index:
                     continue
                 _other_id, other_record, other_bbox, other_stationarity = \
                     affected_rows[other_index]
@@ -1614,7 +1658,7 @@ class Detector:
             observation_id, appearance_cache, include_appearance_signature,
             coordinate_scale=(1.0, 1.0), source_bgr=None):
         """Resolve registered candidates independently through physical IDs."""
-        colour = descriptor[0]
+        colour, shape, size = descriptor
         current_id = str(observation_id) if observation_id is not None else None
         tracking_key = self._tracking_key(descriptor, bgr, coordinate_scale)
         states = self._states.setdefault(tracking_key, {})
@@ -1626,26 +1670,50 @@ class Detector:
             if record is None:
                 continue
             state = record.get("tracking_state")
-            delta = None
-            displacement_start_at = None
-            displacement_end_at = None
-            if state is None:
+            same_observation = (record.get("physical_observation_id") == current_id
+                if current_id is not None else
+                record.get("physical_observation_timestamp") is not None and
+                float(record["physical_observation_timestamp"]) == float(now))
+            authoritative = record.get("physical_object")
+            if same_observation and isinstance(authoritative, Object):
+                # Another descriptor has already advanced this physical
+                # component for this observation. Reuse all movement fields.
+                point = authoritative.point
+                delta = authoritative.displacement
+                displacement_start_at = authoritative.displacement_start_at
+                displacement_end_at = authoritative.displacement_end_at
+                if state is None:
+                    state = _TrackState(int(component_id),
+                        np.asarray((*point, *authoritative.velocity),
+                            dtype=float).reshape(4, 1),
+                        np.diag((9.0, 9.0, 10_000.0, 10_000.0)),
+                        float(now), float(now), tuple(map(float, point)),
+                        float(authoritative.size), float(authoritative.confidence),
+                        tuple(int(value) for value in (authoritative.bbox or bbox)))
+                    record["tracking_state"] = state
+            elif state is None:
                 state = _TrackState(int(component_id),
                     np.asarray((*point, 0.0, 0.0), dtype=float).reshape(4, 1),
                     np.diag((9.0, 9.0, 10_000.0, 10_000.0)), now, now,
                     tuple(map(float, point)), float(diameter), float(confidence),
                     tuple(int(value) for value in bbox))
                 states[state.identifier] = state
-            elif float(state.last_observed_at) != float(now):
+                delta = None
+                displacement_start_at = None
+                displacement_end_at = None
+                authoritative = state.as_object(measured_point=point)
+            else:
                 displacement_start_at = float(state.last_observed_at)
                 state.predict(now)
                 delta = tuple(a - b for a, b in
                     zip(point, state.last_observed_point))
                 state.update(point, diameter, confidence, now, bbox)
                 displacement_end_at = float(now)
-            else:
-                delta = None
-            states[state.identifier] = state
+                authoritative = state.as_object(delta, measured_point=point,
+                    displacement_start_at=displacement_start_at,
+                    displacement_end_at=displacement_end_at)
+            if not (same_observation and shape is None and size is None):
+                states[state.identifier] = state
             self._component_identity_by_track[(descriptor, state.identifier)] = \
                 int(component_id)
 
@@ -1667,17 +1735,22 @@ class Detector:
             if similarity is not None:
                 confidence = min(.99, max(.05,
                     .55 * confidence + .45 * similarity))
-            current_object = replace(state.as_object(delta,
-                measured_point=point,
-                displacement_start_at=displacement_start_at,
-                displacement_end_at=displacement_end_at), confidence=confidence,
+            if not isinstance(authoritative, Object):
+                authoritative = state.as_object(delta, measured_point=point,
+                    displacement_start_at=displacement_start_at,
+                    displacement_end_at=displacement_end_at)
+            authoritative = replace(authoritative,
+                component_id=int(component_id), observation_id=current_id,
+                source_observation_id=current_id, detected_at=float(now))
+            current_object = replace(authoritative, confidence=confidence,
                 appearance_similarity=similarity,
                 detector_provenance=descriptor,
-                appearance_signature=signature, component_id=component_id,
-                observation_id=current_id, source_observation_id=current_id,
-                detected_at=float(now))
+                appearance_signature=signature)
             current[index] = current_object
-            record.update({"tracking_state": state, "physical_object": current_object,
+            if not same_observation or not isinstance(record.get(
+                    "physical_object"), Object):
+                record["physical_object"] = authoritative
+            record.update({"tracking_state": state,
                 "descriptor": tuple(descriptor),
                 "physical_observation_id": current_id,
                 "physical_observation_timestamp": float(now),
@@ -3316,12 +3389,23 @@ class Detector:
                 record.pop("descriptor_evaluations", None)
                 record["visual_fingerprint"] = fingerprint
         registered_objects = {}
-        if shape is not None or size is not None:
+        has_current_physical_object = any(
+            (record := self.component_memory.get(
+                self._component_ids_by_frame_bbox.get((colour,
+                    tuple(map(int, candidate[4])))))) is not None and
+            isinstance(record.get("physical_object"), Object) and
+            (record.get("physical_observation_id") == current_id
+                if current_id is not None else
+                record.get("physical_observation_timestamp") is not None and
+                float(record["physical_observation_timestamp"]) == float(now))
+            for candidate in candidates)
+        if shape is not None or size is not None or has_current_physical_object:
             registered_objects = self._reuse_registered_tracking(bgr, descriptor,
                 candidates, now=now, observation_id=observation_id,
                 appearance_cache=appearance_cache,
                 include_appearance_signature=include_appearance_signature,
                 coordinate_scale=coordinate_scale_pair, source_bgr=source_frame)
+        if registered_objects:
             for index, item in tuple(registered_objects.items()):
                 origin = candidate_origins_by_index[index]
                 source_observation_id = origin.get("source_observation_id")
@@ -3359,6 +3443,11 @@ class Detector:
                     pipeline_profile.setdefault(
                         f"{profile_stage}_calls", []).append(detector_profile)
                 if pipeline_profile is not None:
+                    incremental_mode = detector_profile.get("incremental_mode")
+                    association_algorithm = (
+                        "unchanged_track_identity_reuse"
+                        if incremental_mode == "unchanged_reuse" else
+                        "shared_component_registry")
                     pipeline_profile.setdefault("p06_calls", []).append({
                         "descriptor": list(descriptor),
                         "candidate_count": len(shared_objects), "track_count": 0,
@@ -3366,7 +3455,7 @@ class Detector:
                         "spatial_query_result_count": 0,
                         "spatial_query_group_count": 0, "local_matching_ms": 0.0,
                         "local_matching_edge_count": 0, "local_matching_count": 0,
-                        "association_algorithm": "shared_component_registry"})
+                        "association_algorithm": association_algorithm})
                 cache_token = (float(now), id(bgr), current_id,
                     (source_scale_x, source_scale_y))
                 for index, item in enumerate(shared_objects):
@@ -3387,6 +3476,9 @@ class Detector:
                     "coordinate_scale": (source_scale_x, source_scale_y),
                     "component_ids": tuple(item.component_id for item in shared_objects),
                     "tracking_ready": True}
+                if shape is None and size is None:
+                    self._component_registry_tracking_by_colour[colour] = \
+                        registry_observation_token
                 self._component_memory_match_cache = None
                 return shared_objects
         reused_appearance_by_bbox = reused_appearance

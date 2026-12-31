@@ -241,6 +241,63 @@ def test_registered_descriptor_views_reuse_physical_tracking_without_assignment(
     assert detector.component_memory[expected.component_id]["physical_object"].id == expected.id
 
 
+def test_descriptor_views_preserve_authoritative_displacement_for_one_observation():
+    detector = Detector()
+    descriptor_a = ("green", "round", "small")
+    descriptor_b = ("green", None, None)
+
+    def frame(x):
+        image = np.zeros((180, 260, 3), np.uint8)
+        cv2.circle(image, (x, 80), 10, (0, 255, 0), -1)
+        return image
+
+    detector.detect(frame(50), descriptor_a, now=1.0, observation_id="move-1")
+    moved = detector.detect(frame(65), descriptor_a, now=1.2,
+        observation_id="move-2")[0]
+    record = detector.component_memory[moved.component_id]
+    physical = record["physical_object"]
+    tracking_state = record["tracking_state"]
+    state_age = tracking_state.age
+    descriptor_b_view = detector.detect(frame(65), descriptor_b, now=1.21,
+        observation_id="move-2")[0]
+
+    assert physical.displacement == (15.0, 0.0)
+    assert physical.displacement_start_at == 1.0
+    assert physical.displacement_end_at == 1.2
+    assert descriptor_b_view.displacement == physical.displacement
+    assert descriptor_b_view.displacement_start_at == physical.displacement_start_at
+    assert descriptor_b_view.displacement_end_at == physical.displacement_end_at
+    assert record["physical_object"].displacement == physical.displacement
+    assert record["tracking_state"] is tracking_state
+    assert tracking_state.age == state_age
+
+
+def test_extraction_rows_are_cached_under_extraction_level_key():
+    detector = Detector()
+    frame = np.zeros((100, 140, 3), np.uint8)
+    cv2.circle(frame, (50, 50), 8, (0, 255, 0), -1)
+    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    components = detector._connected_colour_components(hsv, "green")
+    frame_context = {}
+    registered = detector._register_component_sets([(components, 0, 0)],
+        "green", 140, 100, 1, (1.0, 1.0), 1.0, "cache-o1",
+        frame_context, frame)
+    row = next(iter(registered[(id(components), 0, 0)].values()))
+    row["component_id"] = 77
+    row["record"]["visual_attributes"]["shape_features"] = (0.9, 8, 0.8)
+
+    repeated = detector._register_component_sets([(components, 0, 0)],
+        "green", 140, 100, 1, (1.0, 1.0), 1.0, "cache-o1",
+        frame_context, frame)
+
+    extraction_key = (id(components), "green", 0, 0, 1.0, 1.0)
+    assert tuple(frame_context["registered_component_extractions"]) == (extraction_key,)
+    reused = next(iter(repeated[(id(components), 0, 0)].values()))
+    assert reused is row
+    assert reused["component_id"] == 77
+    assert reused["record"]["visual_attributes"]["shape_features"] == (0.9, 8, 0.8)
+
+
 def test_component_identity_reconciliation_migrates_registry_state_and_caches():
     detector = Detector()
     descriptor = ("green", "round", "small")
@@ -3709,6 +3766,20 @@ def test_motion_displacement_bounds_scale_with_resolution_and_observation_gap():
     assert low_maximum == pytest.approx(45.0)
 
 
+def test_shared_movement_eligibility_uses_source_frame_dimensions():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    moving = Object(1, (100, 100), 20, .9, (50, 0),
+        displacement_start_at=1.0, displacement_end_at=1.2)
+
+    assert cpu._eligible_movement_observation([moving], ("ArrowRight",),
+        (1.0, 1.2), frame_shape=(900, 1600, 3)) is True
+    assert cpu._eligible_movement_observation([moving], ("ArrowRight",),
+        (1.0, 1.2)) is False
+
+
 def test_accepted_descriptor_confidence_uses_same_downstream_floor():
     from agents._gcav4.perception import DESCRIPTOR_CONFIDENCE_MIN, Detector
 
@@ -3928,6 +3999,32 @@ def test_physical_batch_assignment_resolves_competing_ids_one_to_one():
 
     assert assigned == [second["component_id"], first["component_id"]]
     assert len(set(assigned)) == 2
+
+
+def test_component_prediction_radius_is_cached_once_per_colour_bucket_observation():
+    from agents._gcav4.perception import _TrackState
+
+    detector = Detector()
+    record = detector._register_physical_component("green", (20, 20, 12, 12),
+        area=100, now=1.0, observation_id="radius-o1")
+    state = _TrackState(record["component_id"],
+        np.asarray((26.0, 26.0, 10.0, 0.0), dtype=float).reshape(4, 1),
+        np.eye(4), 1.0, 1.0, (26.0, 26.0), 12.0, .9, (20, 20, 12, 12))
+    record["tracking_state"] = state
+    detector._component_memory_match_cache = {}
+
+    detector._nearby_component_memory("green", (30, 20, 12, 12), now=1.2,
+        observation_id="radius-o2")
+    cached = dict(detector._component_prediction_radius_cache)
+    state.state[2, 0] = 1000.0
+    detector._nearby_component_memory("green", (31, 20, 12, 12), now=1.2,
+        observation_id="radius-o2")
+
+    assert len(detector._component_prediction_radius_cache) == 1
+    assert detector._component_prediction_radius_cache == cached
+    detector._nearby_component_memory("green", (32, 20, 12, 12), now=1.3,
+        observation_id="radius-o3")
+    assert next(iter(detector._component_prediction_radius_cache))[-1] == ("id", "radius-o3")
 
 
 def test_registered_displacement_and_stationarity_use_timestamps_without_ids():
@@ -7657,7 +7754,7 @@ def test_observe_compares_descriptor_and_action_correlated_player_identity():
     correlated_match = Object(90, (120, 80), 14, .84, (8, 0), bbox=(113, 73, 14, 14))
     controller.detector.detect = lambda *_args, **_kwargs: [descriptor_match]
     calls = []
-    controller._player = lambda objects, keys, action_interval=None: descriptor_match
+    controller._player = lambda objects, keys, action_interval=None, **_kwargs: descriptor_match
     def motion(frame, keys, action_interval=None):
         calls.append(tuple(keys))
         return correlated_match
@@ -11379,7 +11476,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.113-GCA-Starter"
+    assert label == "V4.5.114-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

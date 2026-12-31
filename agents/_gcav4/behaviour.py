@@ -835,7 +835,7 @@ class BehaviourController:
             "displacement": displacement}
 
     def _player(self, objects, keys, action_interval=None, *, mouse_target=None,
-            previous_player_point=None):
+            previous_player_point=None, frame_shape=None):
         self.last_descriptor_continuity_confirmed = False
         self._sync_player_hypothesis_ids()
         # Keep evidence across brief occlusion, but let absent components lose
@@ -843,7 +843,8 @@ class BehaviourController:
         vote_token = (self.observation_id if self.observation_id is not None
             else float(self.now))
         eligible_observation = self._eligible_movement_observation(
-            objects, keys, action_interval, mouse_target=mouse_target)
+            objects, keys, action_interval, frame_shape=frame_shape,
+            mouse_target=mouse_target)
         new_observation = (eligible_observation and
             vote_token != self._last_player_vote_observation_token)
         if new_observation:
@@ -987,7 +988,7 @@ class BehaviourController:
         return None
 
     def _eligible_movement_observation(self, objects, keys, action_interval, *,
-            mouse_target=None):
+            frame_shape=None, mouse_target=None):
         """Whether this observation contains displacement for a confirmed action."""
         if action_interval is None or not (keys or mouse_target is not None):
             return False
@@ -996,7 +997,7 @@ class BehaviourController:
             if (delta is None or not self._displacement_matches_interval(
                     item, action_interval)):
                 continue
-            minimum, maximum = self._motion_displacement_bounds(item)
+            minimum, maximum = self._motion_displacement_bounds(item, frame_shape)
             magnitude = hypot(*delta)
             if minimum <= magnitude <= maximum:
                 return True
@@ -1136,15 +1137,9 @@ class BehaviourController:
                     magnitude > 0 and hypot(*direction) > 0 else -1.0)
             return minimum <= magnitude <= maximum and alignment >= .78
         has_action_evidence = any(explains_action(item) for item in candidates)
-        temporal_evidence = (action_interval is not None and any(
-            item.displacement is not None and
-            self._displacement_matches_interval(item, action_interval) and
-            self._motion_displacement_bounds(item, frame.shape)[0] <=
-                hypot(*item.displacement) <=
-                self._motion_displacement_bounds(item, frame.shape)[1]
-            for item in candidates))
-        eligible_observation = bool(temporal_evidence and
-            (keys or mouse_target is not None))
+        eligible_observation = self._eligible_movement_observation(candidates,
+            keys, action_interval, frame_shape=frame.shape,
+            mouse_target=mouse_target)
         new_observation = bool(eligible_observation and observation_token !=
             self._last_motion_vote_observation_token)
         if new_observation:
@@ -1712,7 +1707,8 @@ class BehaviourController:
             player_kwargs = ({"mouse_target": mouse_target}
                 if mouse_target is not None else {})
             candidate = self._player(detect(player["identity"]), keys,
-                action_interval if motion_action_confirmed else None, **player_kwargs)
+                action_interval if motion_action_confirmed else None,
+                frame_shape=frame.shape, **player_kwargs)
             descriptor_candidate = candidate
             descriptor_action_alignment = self.last_descriptor_action_alignment
             run_motion, motion_reason = self._motion_detection_decision(
