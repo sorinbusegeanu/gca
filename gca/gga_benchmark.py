@@ -10139,3 +10139,12 @@ _VERSION_EXECUTION_PROFILES["V4.5.92-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.92"}
+_VERSION_EXECUTION_PROFILES["V4.5.93-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.92-GCA-Starter"],
+    "starter_version": "V4.5.93",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.92-GCA-Starter"]["profile_description"] +
+        "; V4.5.93 stores incremental detector views in the shared component registry"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.93"}

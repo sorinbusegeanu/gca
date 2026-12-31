@@ -24,6 +24,7 @@ def test_component_memory_uses_detector_identity_and_descriptor_association():
     assert memory["descriptor"] == ("green", "round", "small")
     assert memory["descriptors"] == (("green", "round", "small"),)
     assert memory["last_seen_observation"] == 1.0
+    memory["semantics"]["physical-component-test"] = {"role": "test"}
 
     moved = np.zeros_like(frame)
     cv2.circle(moved, (73, 60), 9, (0, 255, 0), -1)
@@ -32,6 +33,8 @@ def test_component_memory_uses_detector_identity_and_descriptor_association():
     assert updated[0].component_id == component.component_id
     assert detector.component_memory[component.component_id]["bbox"] == updated[0].bbox
     assert detector.component_memory[component.component_id]["last_seen_observation"] == 1.1
+    assert detector.component_memory[component.component_id]["semantics"][
+        "physical-component-test"] == {"role": "test"}
 
 
 def test_detector_applies_absolute_and_relative_component_area_thresholds():
@@ -559,6 +562,29 @@ def test_incremental_detector_reuses_shape_and_appearance_for_stable_components(
     assert appearance_calls == []
 
 
+def test_incremental_descriptor_views_are_stored_in_component_registry():
+    frame = np.zeros((160, 220, 3), np.uint8)
+    cv2.circle(frame, (90, 80), 12, (0, 255, 0), -1)
+    detector = Detector()
+    descriptor = ("green", "round", "small")
+    first = detector.detect(frame, descriptor, now=1.0,
+        observation_id="registry-first")
+
+    assert first
+    assert not hasattr(detector, "_incremental_candidates")
+    component = detector.component_memory[first[0].component_id]
+    view = component["detector_views"][descriptor]
+    assert view["candidate"][4] == first[0].bbox
+    assert view["object"].component_id == first[0].component_id
+    assert view["origin"]["source_observation_id"] == "registry-first"
+
+    second = detector.detect(frame.copy(), descriptor, now=1.1,
+        observation_id="registry-second")
+    assert [(item.component_id, item.bbox) for item in second] == [
+        (item.component_id, item.bbox) for item in first]
+    assert second[0].reused_unchanged
+
+
 def test_incremental_detector_forces_periodic_and_resize_reconciliation(monkeypatch):
     frame = np.zeros((120, 180, 3), np.uint8)
     cv2.circle(frame, (60, 60), 9, (0, 255, 0), -1)
@@ -603,6 +629,20 @@ def test_incremental_detector_reconciles_spawned_and_disappeared_components():
         (item.id, item.bbox) for item in expected]
     assert initial[0].id in {item.id for item in actual}
     assert initial[1].id not in {item.id for item in actual}
+    moved = min(actual, key=lambda item: abs(item.point[0] - 74) +
+        abs(item.point[1] - 81))
+    spawned = min(actual, key=lambda item: abs(item.point[0] - 185) +
+        abs(item.point[1] - 100))
+    assert moved.component_id == initial[0].component_id
+    assert spawned.component_id not in {item.component_id for item in initial}
+
+    third = np.zeros_like(first)
+    cv2.circle(third, (75, 82), 9, (0, 255, 0), -1)
+    cv2.circle(third, (230, 160), 9, (0, 255, 0), -1)
+    reappeared = incremental.detect(third, descriptor, now=1.2)
+    restored = min(reappeared, key=lambda item: abs(item.point[0] - 230) +
+        abs(item.point[1] - 160))
+    assert restored.component_id == initial[1].component_id
 
 
 def test_detector_reuses_colour_components_without_changing_descriptor_results(monkeypatch):
@@ -10106,7 +10146,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.92-GCA-Starter"
+    assert label == "V4.5.93-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

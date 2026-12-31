@@ -201,7 +201,7 @@ class Detector:
         # scans are separate image streams. Keep their frame-delta histories
         # independent while sharing physical component memory and identities.
         self._incremental_frame_streams = {}
-        self._incremental_candidates = {}
+        self._incremental_view_metadata = {}
 
     def __deepcopy__(self, memo):
         """Copy episode-local tracker state while rebuilding its ID counter."""
@@ -221,7 +221,7 @@ class Detector:
                      "incremental_detection_enabled",
                      "incremental_full_reconcile_interval",
                      "_incremental_frame_streams",
-                     "_incremental_candidates"):
+                     "_incremental_view_metadata"):
             setattr(clone, name, copy.deepcopy(getattr(self, name), memo))
         clone.ids = count(clone._last_identifier + 1)
         clone.component_ids = count(clone._last_component_identifier + 1)
@@ -286,6 +286,26 @@ class Detector:
                 selected[component_id] = (previous_bbox, previous_observation_id)
         return tuple((component_id, *row) for component_id, row in sorted(
             selected.items()))
+
+    def _previous_component_view(self, descriptor):
+        """Rebuild a transient descriptor view from persistent component records."""
+        metadata = self._incremental_view_metadata.get(tuple(descriptor))
+        if metadata is None:
+            return None
+        token = metadata["cache_token"]
+        rows = []
+        for component_id in metadata["component_ids"]:
+            record = self.component_memory.get(component_id)
+            view = (record.get("detector_views", {}).get(tuple(descriptor))
+                if record is not None else None)
+            if not isinstance(view, dict) or view.get("cache_token") != token:
+                return None
+            rows.append(view)
+        return {**metadata,
+            "candidates": tuple(row["candidate"] for row in rows),
+            "appearance": {row["candidate"][4]: row["appearance"] for row in rows},
+            "origins": {row["candidate"][4]: row["origin"] for row in rows},
+            "objects": tuple(row["object"] for row in rows)}
 
     def _component_id_for(self, descriptor, track_id, bbox, *, now=None,
             observation_id=None):
@@ -800,7 +820,11 @@ class Detector:
                     self.track_appearance_templates.pop(key, None)
         self.appearance_templates.setdefault(descriptor,
             deque(maxlen=MAX_APPEARANCE_EXAMPLES)).append(sample)
-        self._incremental_candidates.pop(descriptor, None)
+        self._incremental_view_metadata.pop(descriptor, None)
+        for record in self.component_memory.values():
+            views = record.get("detector_views")
+            if isinstance(views, dict):
+                views.pop(descriptor, None)
         if track_id is not None:
             self.track_appearance_templates.setdefault((descriptor, int(track_id)),
                 deque(maxlen=MAX_APPEARANCE_EXAMPLES)).append(sample)
@@ -1222,7 +1246,7 @@ class Detector:
             else {"observation_id": now, "previous_observation_id": None,
                 "previous_frame": None, "regions": (), "full_frame": True,
                 "reason": "incremental_disabled_for_call", "changed_fraction": 1.0})
-        previous_candidate_cache = (self._incremental_candidates.get(descriptor)
+        previous_candidate_cache = (self._previous_component_view(descriptor)
             if incremental else None)
         same_observation_cache = (previous_candidate_cache is not None and
             previous_candidate_cache["observation_id"] == now and
@@ -1839,9 +1863,22 @@ class Detector:
                 "reused_unchanged": reused_unchanged})
             if record.get("descriptor") is None:
                 record["descriptor"] = tuple(descriptor)
+            cache_token = (now, id(bgr), current_observation_id,
+                (source_scale_x, source_scale_y))
+            record.setdefault("detector_views", {})[descriptor] = {
+                "cache_token": cache_token,
+                "candidate": working_candidates[index],
+                "appearance": appearance_data[index],
+                "origin": candidate_origins_by_index[index],
+                "object": current_object,
+            }
             current.append(current_object)
         if incremental:
-            self._incremental_candidates[descriptor] = {
+            cache_token = (now, id(bgr),
+                str(observation_id) if observation_id is not None else None,
+                (source_scale_x, source_scale_y))
+            self._incremental_view_metadata[descriptor] = {
+                "cache_token": cache_token,
                 "observation_id": now,
                 "observation_token": frame_context.get("observation_token"),
                 "frame_identity": id(bgr),
@@ -1850,12 +1887,7 @@ class Detector:
                 "source_observation_id": (str(observation_id)
                     if observation_id is not None else None),
                 "detected_at": now,
-                "candidates": working_candidates,
-                "appearance": {row[4]: appearance_data[index]
-                    for index, row in enumerate(working_candidates)},
-                "origins": {row[4]: candidate_origins_by_index[index]
-                    for index, row in enumerate(working_candidates)},
-                "objects": tuple(current),
+                "component_ids": tuple(item.component_id for item in current),
             }
         dormant = {}
         for identifier, state in tuple(states.items()):
