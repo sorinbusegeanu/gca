@@ -12271,7 +12271,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.131-GCA-Starter"
+    assert label == "V4.5.132-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

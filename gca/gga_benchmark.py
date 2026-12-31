@@ -10467,4 +10467,12 @@ _VERSION_EXECUTION_PROFILES["V4.5.131-GCA-Starter"] = {
         + "; V4.5.131 caches base gray foreground separately for temporal background classification"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.131"}
+_VERSION_EXECUTION_PROFILES["V4.5.132-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.131-GCA-Starter"],
+    "starter_version": "V4.5.132",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.131-GCA-Starter"]["profile_description"]
+        + "; V4.5.132 reuses source-resolution component labels across descriptor and changed-region evaluation"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.132"}

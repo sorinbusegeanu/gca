@@ -2988,7 +2988,8 @@ class Detector:
                                registered_components=None,
                                grouped_components=None, source_dimensions=None,
                                coordinate_scale=(1.0, 1.0),
-                               source_geometry_mask=None):
+                               source_geometry_mask=None,
+                               source_component_labels=None):
         colour, shape, size = descriptor
         source_width, source_height = (source_dimensions or (width, height))
         scale_x, scale_y = map(float, coordinate_scale)
@@ -3119,32 +3120,40 @@ class Detector:
                 source_component_bounds = {}
                 if source_geometry_mask is not None and (scale_x != 1.0 or
                         scale_y != 1.0):
-                    source_components_key = "source_geometry_components"
-                    source_components = geometry_cache.get(source_components_key)
-                    if source_components is None:
-                        source_components = cv2.connectedComponentsWithStats(
-                            np.asarray(source_geometry_mask, dtype=np.uint8), 8)
-                        geometry_cache[source_components_key] = source_components
-                    source_count, source_labels, source_stats, _ = source_components
-                    for fragment_index, fragment_x, fragment_y, \
-                            fragment_width, fragment_height, _area in eligible_fragments:
-                        source_left = max(0, int(floor((fragment_x + offset_x) * scale_x)))
-                        source_top = max(0, int(floor((fragment_y + offset_y) * scale_y)))
-                        source_right = min(source_labels.shape[1], int(ceil(
-                            (fragment_x + offset_x + fragment_width) * scale_x)))
-                        source_bottom = min(source_labels.shape[0], int(ceil(
-                            (fragment_y + offset_y + fragment_height) * scale_y)))
-                        overlap = source_labels[source_top:source_bottom,
-                            source_left:source_right]
-                        ids, counts = np.unique(overlap[overlap > 0],
-                            return_counts=True)
-                        if len(ids):
-                            source_id = int(ids[int(np.argmax(counts))])
-                            if source_id < source_count:
-                                sx, sy, sw, sh = map(int,
-                                    source_stats[source_id, :4])
-                                source_component_bounds[fragment_index] = (
-                                    sx, sy, sw, sh)
+                    bounds_cache = geometry_cache.setdefault(
+                        "source_component_bounds", {})
+                    bounds_cache_key = (int(offset_x), int(offset_y),
+                        float(scale_x), float(scale_y))
+                    source_component_bounds = bounds_cache.get(bounds_cache_key)
+                    if source_component_bounds is None:
+                        if source_component_labels is None:
+                            source_component_labels = \
+                                cv2.connectedComponentsWithStats(
+                                    np.asarray(source_geometry_mask,
+                                        dtype=np.uint8), 8)[:3]
+                        source_count, source_labels, source_stats = \
+                            source_component_labels
+                        source_component_bounds = {}
+                        for fragment_index, fragment_x, fragment_y, \
+                                fragment_width, fragment_height, _area in eligible_fragments:
+                            source_left = max(0, int(floor((fragment_x + offset_x) * scale_x)))
+                            source_top = max(0, int(floor((fragment_y + offset_y) * scale_y)))
+                            source_right = min(source_labels.shape[1], int(ceil(
+                                (fragment_x + offset_x + fragment_width) * scale_x)))
+                            source_bottom = min(source_labels.shape[0], int(ceil(
+                                (fragment_y + offset_y + fragment_height) * scale_y)))
+                            overlap = source_labels[source_top:source_bottom,
+                                source_left:source_right]
+                            ids, counts = np.unique(overlap[overlap > 0],
+                                return_counts=True)
+                            if len(ids):
+                                source_id = int(ids[int(np.argmax(counts))])
+                                if source_id < source_count:
+                                    sx, sy, sw, sh = map(int,
+                                        source_stats[source_id, :4])
+                                    source_component_bounds[fragment_index] = (
+                                        sx, sy, sw, sh)
+                        bounds_cache[bounds_cache_key] = source_component_bounds
 
                 def root(index):
                     while parent[index] != index:
@@ -3477,6 +3486,7 @@ class Detector:
             gray_foreground_mask = self._gray_mask_for_resolution(
                 entry_frame_context, source_gray_mask, width, height)
         source_geometry_mask = None
+        source_component_labels = None
         if (shape is not None and coordinate_scale_pair != (1.0, 1.0) and
                 source_hsv is not None and
                 source_hsv.shape[:2] == (int(round(height * source_scale_y)),
@@ -3488,20 +3498,16 @@ class Detector:
             if source_geometry_components is None:
                 if colour == "gray":
                     source_geometry_colour_mask = source_gray_mask
-                    source_kernel = min(7, max(3,
-                        round(min(source_hsv.shape[:2]) / 150) | 1))
-                    source_kernel_shape = cv2.getStructuringElement(
-                        cv2.MORPH_ELLIPSE, (source_kernel, source_kernel))
-                    source_geometry_mask = cv2.morphologyEx(
-                        source_geometry_colour_mask, cv2.MORPH_CLOSE,
-                        source_kernel_shape)
-                    source_geometry_components = (None, None, None, None,
-                        None, source_geometry_mask)
+                    source_geometry_components = self._connected_colour_components(
+                        source_hsv, colour, colour_mask=source_geometry_colour_mask)
                 else:
                     source_geometry_components = self._connected_colour_components(
                         source_hsv, colour)
                 component_cache[source_geometry_key] = source_geometry_components
             source_geometry_mask = source_geometry_components[5]
+            if source_geometry_components[1] is not None:
+                source_component_labels = (int(source_geometry_components[1]),
+                    source_geometry_components[2], source_geometry_components[3])
         previous_candidate_cache = (self._previous_component_view(view_key)
             if incremental else None)
         same_observation_frame = (previous_candidate_cache is not None and
@@ -3680,7 +3686,8 @@ class Detector:
                         source_dimensions=(int(round(width * source_scale_x)),
                             int(round(height * source_scale_y))),
                         coordinate_scale=coordinate_scale_pair,
-                        source_geometry_mask=source_geometry_mask))
+                        source_geometry_mask=source_geometry_mask,
+                        source_component_labels=source_component_labels))
                     for row in candidates:
                         candidate_origins.setdefault(row[4], {
                             "source_observation_id": observation_id,
@@ -3747,7 +3754,8 @@ class Detector:
                 source_dimensions=(int(round(width * source_scale_x)),
                     int(round(height * source_scale_y))),
                 coordinate_scale=coordinate_scale_pair,
-                source_geometry_mask=source_geometry_mask)
+                source_geometry_mask=source_geometry_mask,
+                source_component_labels=source_component_labels)
             candidate_origins = {row[4]: {"source_observation_id": observation_id,
                 "detected_at": now} for row in candidates}
             if detector_profile is not None and filter_profile is not None:
