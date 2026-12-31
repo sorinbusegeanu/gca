@@ -1844,7 +1844,8 @@ class Detector:
             colours=COLOURS, operation_timings_ms=None, component_cache=None,
             template_mask_cache=None, appearance_cache=None,
             template_gray_cache=None, pipeline_profile=None, profile_stage="p04",
-            max_width=640, track=True):
+            max_width=640, track=True, associate_lightweight=False,
+            component_ids=None):
         """Return incremental component views from the shared detector collection."""
         if now is None:
             now = monotonic()
@@ -1856,6 +1857,10 @@ class Detector:
         working_token = (id(bgr), float(now),
             None if max_width is None else int(max_width))
         frame_context = self._prepare_incremental_frame(bgr, now, observation_id)
+        source_hsv = frame_context.get("source_hsv")
+        if source_hsv is None:
+            source_hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+            frame_context["source_hsv"] = source_hsv
         source_fingerprint = self._source_frame_fingerprint(bgr, frame_context,
             representation="source")
         if scale < 1.0:
@@ -1888,7 +1893,7 @@ class Detector:
             if pipeline_profile is not None else None)
         source_coordinate_scale = (source_width / working.shape[1],
             source_height / working.shape[0])
-        for colour in dict.fromkeys(colours):
+        for colour in colours:
             registered_token = self._component_registry_observation_by_colour.get(
                 colour)
             registered_current = (isinstance(registered_token, tuple) and
@@ -1942,6 +1947,13 @@ class Detector:
                                 source_observation_id=current_id,
                                 detected_at=float(now)))
                 observed.extend(rows)
+                if component_ids is not None:
+                    selected_ids = {self._resolve_component_alias(int(value))
+                        for value in component_ids}
+                    observed = [item for item in observed
+                        if item.component_id is not None and
+                        self._resolve_component_alias(int(item.component_id))
+                            in selected_ids]
                 if profile_rows is not None:
                     profile_rows.append({"colour": colour,
                         "candidate_count": len(rows),
@@ -1959,9 +1971,17 @@ class Detector:
                 template_gray_cache=template_gray_cache,
                 include_appearance_signature=False,
                 pipeline_profile=pipeline_profile, profile_stage=profile_stage,
-                track=track)
+                track=track, source_frame_context=frame_context,
+                source_hsv=source_hsv,
+                associate_lightweight=associate_lightweight,
+                component_ids=component_ids)
             self._component_registry_source_fingerprint[colour] = \
                 source_fingerprint
+            if component_ids is not None:
+                selected_ids = {self._resolve_component_alias(int(value))
+                    for value in component_ids}
+                rows = [item for item in rows if item.component_id is not None and
+                    self._resolve_component_alias(int(item.component_id)) in selected_ids]
             observed.extend(rows)
             if profile_rows is not None:
                 profile_rows.append({"colour": colour, "candidate_count": len(rows)})
@@ -2000,7 +2020,7 @@ class Detector:
         return tuple(merged)
 
     def _incremental_colour_delta_regions(self, current_hsv, frame_context,
-            colour):
+            colour, *, source_hsv=None):
         """Find colour-membership changes omitted by the coarse BGR delta gate."""
         cache = frame_context.setdefault("colour_delta_regions", {})
         if colour in cache:
@@ -2015,6 +2035,12 @@ class Detector:
             previous_hsv = cv2.cvtColor(previous_frame, cv2.COLOR_BGR2HSV)
             frame_context["previous_hsv"] = previous_hsv
         if colour == "gray":
+            current_gray_hsv = (current_hsv if source_hsv is None else
+                source_hsv)
+            if previous_hsv.shape[:2] != current_gray_hsv.shape[:2]:
+                previous_hsv = cv2.resize(previous_hsv,
+                    (current_gray_hsv.shape[1], current_gray_hsv.shape[0]),
+                    interpolation=cv2.INTER_LINEAR)
             previous_context_id = frame_context.get(
                 "previous_frame_context_id")
             previous_foreground_masks = frame_context.setdefault(
@@ -2024,21 +2050,24 @@ class Detector:
                     int(previous_hsv.shape[1]), int(previous_hsv.shape[0]))
                 previous_mask = previous_foreground_masks.get(previous_mask_key)
                 if previous_mask is None:
-                    previous_mask = self._gray_foreground_mask({
-                        "frame_context_id": int(previous_context_id),
-                        "foreground_masks": previous_foreground_masks},
-                        previous_hsv)
+                    previous_mask = self._neutral_gray_foreground_mask(
+                        previous_hsv, self._colour_mask(previous_hsv, "gray"))
+                    previous_foreground_masks[previous_mask_key] = previous_mask
             else:
                 previous_mask = self._neutral_gray_foreground_mask(previous_hsv,
                     self._colour_mask(previous_hsv, "gray"))
-            current_mask = self._gray_foreground_mask(frame_context, current_hsv)
+            current_mask = self._gray_foreground_mask(frame_context,
+                current_gray_hsv)
+            previous_bgr = previous_frame
+            current_bgr = frame_context.get("current_frame")
         else:
             previous_mask = self._colour_mask(previous_hsv, colour)
             current_mask = self._colour_mask(current_hsv, colour)
+            previous_bgr = previous_frame
+            current_bgr = frame_context.get("current_frame")
         changed = cv2.bitwise_xor(previous_mask, current_mask)
         # Include appearance changes inside occupied colour pixels. A sprite
         # can change shade or texture while remaining in the same HSV mask.
-        current_bgr = frame_context.get("current_frame")
         if current_bgr is not None and current_bgr.shape == previous_frame.shape:
             pixel_delta = np.any(cv2.absdiff(previous_frame, current_bgr) > 12,
                 axis=2).astype(np.uint8) * cv2.bitwise_or(previous_mask, current_mask)
@@ -2076,15 +2105,19 @@ class Detector:
         return result
 
     def _shared_incremental_regions(self, frame_context, colour, width, height,
-            coordinate_scale, *, current_hsv):
+            coordinate_scale, *, current_hsv, source_hsv=None):
         """Combine deltas, then expand and cache one region set per colour."""
         cache = frame_context.setdefault("expanded_regions_by_colour", {})
         scale_key = tuple(float(value) for value in coordinate_scale)
         cache_key = (colour, int(width), int(height), scale_key)
         if cache_key in cache:
             return cache[cache_key]
-        colour_regions, fallback_reason = self._incremental_colour_delta_regions(
-            current_hsv, frame_context, colour)
+        if source_hsv is None:
+            colour_regions, fallback_reason = self._incremental_colour_delta_regions(
+                current_hsv, frame_context, colour)
+        else:
+            colour_regions, fallback_reason = self._incremental_colour_delta_regions(
+                current_hsv, frame_context, colour, source_hsv=source_hsv)
         # Compatibility for small direct callers that provide an already
         # colour-filtered region set without a frame pair. Runtime contexts
         # always carry both frames and use computed colour-specific deltas.
@@ -2096,6 +2129,13 @@ class Detector:
             cache[cache_key] = result
             return result
         regions = list(colour_regions)
+        if colour == "gray":
+            scale_x, scale_y = coordinate_scale
+            if scale_x != 1.0 or scale_y != 1.0:
+                regions = [(int(round(x / scale_x)), int(round(y / scale_y)),
+                    max(1, int(round(box_width / scale_x))),
+                    max(1, int(round(box_height / scale_y))))
+                    for x, y, box_width, box_height in regions]
         if not regions:
             result = {"regions": (), "fallback_reason": None}
             cache[cache_key] = result
@@ -2607,6 +2647,7 @@ class Detector:
 
     @staticmethod
     def _neutral_gray_foreground_mask(hsv, mask, *, previous_hsv=None,
+                                      previous_foreground_mask=None,
                                       camera_displacement=None):
         """Remove the connected dark background and its stable gray fragments."""
         height, width = mask.shape[:2]
@@ -2635,11 +2676,13 @@ class Detector:
                 np.ones((7, 7), dtype=np.uint8), iterations=1)
             background_pixels = hsv[background_mask != 0]
             background_appearance = np.median(background_pixels, axis=0)
-            prior_mask = Detector._colour_mask(previous_hsv, "gray")
-            # The previous frame's connected low-value background has no
-            # foreground evidence. Removing all low-value pixels is equivalent
-            # for fragment overlap and avoids a second connected-components pass.
-            prior_mask[previous_hsv[:, :, 2] < 60] = 0
+            prior_mask = (Detector._neutral_gray_foreground_mask(previous_hsv,
+                Detector._colour_mask(previous_hsv, "gray"))
+                if previous_foreground_mask is None else
+                np.asarray(previous_foreground_mask, dtype=np.uint8))
+            if prior_mask.shape != hsv.shape[:2]:
+                prior_mask = cv2.resize(prior_mask,
+                    (width, height), interpolation=cv2.INTER_NEAREST)
             dx, dy = map(float, camera_displacement)
             affine = np.asarray(((1.0, 0.0, dx), (0.0, 1.0, dy)),
                 dtype=np.float32)
@@ -2668,7 +2711,7 @@ class Detector:
         return result
 
     def _gray_foreground_mask(self, frame_context, hsv):
-        """Return the context-cached gray foreground mask for a full frame."""
+        """Return the source-resolution gray foreground mask for this frame."""
         frame_context_id = int(frame_context["frame_context_id"])
         height, width = hsv.shape[:2]
         key = (frame_context_id, int(width), int(height))
@@ -2676,17 +2719,45 @@ class Detector:
         mask = masks.get(key)
         if mask is None:
             previous_hsv = None
+            previous_foreground_mask = None
             previous_frame = frame_context.get("previous_frame")
-            if previous_frame is not None and previous_frame.shape[:2] == hsv.shape[:2]:
+            if previous_frame is not None:
                 previous_hsv = frame_context.get("previous_hsv")
                 if previous_hsv is None:
                     previous_hsv = cv2.cvtColor(previous_frame, cv2.COLOR_BGR2HSV)
                     frame_context["previous_hsv"] = previous_hsv
+                previous_context_id = frame_context.get("previous_frame_context_id")
+                previous_masks = frame_context.setdefault(
+                    "previous_foreground_masks", {})
+                if previous_context_id is not None:
+                    previous_key = (int(previous_context_id),
+                        int(previous_hsv.shape[1]), int(previous_hsv.shape[0]))
+                    previous_foreground_mask = previous_masks.get(previous_key)
+                    if previous_foreground_mask is None:
+                        previous_foreground_mask = self._neutral_gray_foreground_mask(
+                            previous_hsv,
+                            self._colour_mask(previous_hsv, "gray"))
+                        previous_masks[previous_key] = previous_foreground_mask
             mask = self._neutral_gray_foreground_mask(hsv,
                 self._colour_mask(hsv, "gray"), previous_hsv=previous_hsv,
+                previous_foreground_mask=previous_foreground_mask,
                 camera_displacement=self.camera_displacement)
             masks[key] = mask
         return mask
+
+    @staticmethod
+    def _gray_mask_for_resolution(frame_context, source_mask, width, height):
+        """Cache nearest-neighbour representations of the source classification."""
+        key = ("gray_representation", int(frame_context["frame_context_id"]),
+            int(width), int(height))
+        representations = frame_context.setdefault("foreground_mask_representations", {})
+        result = representations.get(key)
+        if result is None:
+            result = (source_mask if source_mask.shape == (height, width) else
+                cv2.resize(source_mask, (width, height),
+                    interpolation=cv2.INTER_NEAREST))
+            representations[key] = result
+        return result
 
     @staticmethod
     def _connected_colour_components(hsv, colour, *, profile=None,
@@ -2950,39 +3021,50 @@ class Detector:
                 cells = {}
                 cell_size = 16
                 for index, x, y, box_width, box_height, area in eligible_fragments:
-                    component_aspect = min(box_width, box_height) / max(
-                        1.0, max(box_width, box_height))
-                    margin = (max(3.0, .50 * min(box_width, box_height))
+                    source_box_width = box_width * scale_x
+                    source_box_height = box_height * scale_y
+                    component_aspect = min(source_box_width, source_box_height) / max(
+                        1.0, max(source_box_width, source_box_height))
+                    margin_source = (max(3.0, .50 * min(source_box_width,
+                        source_box_height))
                         if shape == "round" and component_aspect <= .55 else
-                        max(3.0, .10 * min(box_width, box_height)))
-                    min_cell_x = floor((x - margin) / cell_size)
-                    max_cell_x = floor((x + box_width + margin) / cell_size)
-                    min_cell_y = floor((y - margin) / cell_size)
-                    max_cell_y = floor((y + box_height + margin) / cell_size)
+                        max(3.0, .10 * min(source_box_width, source_box_height)))
+                    margin_x = margin_source / scale_x
+                    margin_y = margin_source / scale_y
+                    min_cell_x = floor((x - margin_x) / cell_size)
+                    max_cell_x = floor((x + box_width + margin_x) / cell_size)
+                    min_cell_y = floor((y - margin_y) / cell_size)
+                    max_cell_y = floor((y + box_height + margin_y) / cell_size)
                     nearby = set()
                     for cell_x in range(min_cell_x, max_cell_x + 1):
                         for cell_y in range(min_cell_y, max_cell_y + 1):
                             nearby.update(cells.get((cell_x, cell_y), ()))
                     for other_index in sorted(nearby):
                         _, ox, oy, ow, oh, _ = by_index[other_index]
-                        first_scale = max(box_width, box_height)
-                        other_scale = max(ow, oh)
+                        first_width_source = box_width * scale_x
+                        first_height_source = box_height * scale_y
+                        other_width_source = ow * scale_x
+                        other_height_source = oh * scale_y
+                        first_scale = max(first_width_source, first_height_source)
+                        other_scale = max(other_width_source, other_height_source)
                         if max(first_scale, other_scale) / max(1.0,
                                 min(first_scale, other_scale)) > 2.5:
                             continue
                         gap_x = max(0, ox - (x + box_width),
-                            x - (ox + ow))
+                            x - (ox + ow)) * scale_x
                         gap_y = max(0, oy - (y + box_height),
-                            y - (oy + oh))
-                        pair_scale = min(hypot(box_width, box_height),
-                            hypot(ow, oh))
+                            y - (oy + oh)) * scale_y
+                        pair_scale = min(hypot(first_width_source,
+                            first_height_source), hypot(other_width_source,
+                            other_height_source))
                         paired_slender_fragments = (shape == "round" and
-                            min(box_width, box_height) / max(box_width,
-                                box_height, 1) <= .55 and
-                            min(ow, oh) / max(ow, oh, 1) <= .55)
+                            min(first_width_source, first_height_source) /
+                                max(first_width_source, first_height_source, 1) <= .55 and
+                            min(other_width_source, other_height_source) /
+                                max(other_width_source, other_height_source, 1) <= .55)
                         gap_limit = max(4.0,
                             (.50 if paired_slender_fragments else .45) *
-                            pair_scale)
+                            pair_scale) + 2.0 * max(scale_x, scale_y)
                         if hypot(gap_x, gap_y) > gap_limit:
                             continue
                         # Pairwise grouping only establishes spatial continuity.
@@ -3111,13 +3193,16 @@ class Detector:
                pipeline_profile=None, profile_stage="p03",
                incremental=True, observation_id=None,
                minimum_component_area_px=MIN_COMPONENT_AREA_PX,
-               coordinate_scale=1.0, _registry_population=False, track=True):
+               coordinate_scale=1.0, _registry_population=False, track=True,
+               source_frame_context=None, source_hsv=None,
+               associate_lightweight=False, component_ids=None):
         if (not isinstance(descriptor, (tuple, list)) or len(descriptor) != 3 or
                 descriptor[0] not in COLOURS or
                 descriptor[1] is not None and descriptor[1] not in SHAPES or
                 descriptor[2] is not None and descriptor[2] not in SIZES):
             raise ValueError("invalid visual object descriptor")
         colour, shape, size = descriptor
+        component_cache_was_supplied = component_cache is not None
         component_cache = {} if component_cache is None else component_cache
         template_mask_cache = ({} if template_mask_cache is None else
             template_mask_cache)
@@ -3151,8 +3236,14 @@ class Detector:
         registered_components = {}
         # Establish the frame context before any registry-backed fast return so
         # all paths advance the same incremental stream and provenance state.
-        entry_frame_context = self._prepare_incremental_frame(bgr, now,
-            observation_id)
+        use_source_context = (colour == "gray" and source_frame_context is not None)
+        entry_frame_context = (source_frame_context if use_source_context
+            else self._prepare_incremental_frame(bgr, now, observation_id))
+        if not component_cache_was_supplied:
+            component_cache = entry_frame_context.setdefault(
+                "component_extraction_cache", {})
+        if source_hsv is None and use_source_context:
+            source_hsv = entry_frame_context.get("source_hsv")
         frame_fingerprint = self._source_frame_fingerprint(bgr,
             entry_frame_context, representation=("source" if
                 coordinate_scale_pair == (1.0, 1.0) else "resized"))
@@ -3209,8 +3300,13 @@ class Detector:
             {**entry_frame_context, "previous_observation_id": None,
                 "previous_frame": None, "regions": (), "full_frame": True,
                 "reason": "incremental_disabled_for_call", "changed_fraction": 1.0})
-        gray_foreground_mask = (self._gray_foreground_mask(entry_frame_context, hsv)
-            if colour == "gray" else None)
+        gray_foreground_mask = None
+        if colour == "gray":
+            gray_source_hsv = hsv if source_hsv is None else source_hsv
+            source_gray_mask = self._gray_foreground_mask(entry_frame_context,
+                gray_source_hsv)
+            gray_foreground_mask = self._gray_mask_for_resolution(
+                entry_frame_context, source_gray_mask, width, height)
         previous_candidate_cache = (self._previous_component_view(view_key)
             if incremental else None)
         same_observation_frame = (previous_candidate_cache is not None and
@@ -3270,7 +3366,8 @@ class Detector:
         if (can_increment and previous_candidate_cache is not None and
                 not same_observation_cache):
             region_result = self._shared_incremental_regions(frame_context, colour,
-                width, height, coordinate_scale_pair, current_hsv=hsv)
+                width, height, coordinate_scale_pair, current_hsv=hsv,
+                source_hsv=source_hsv)
             regions = region_result["regions"]
             if regions is None:
                 can_increment = False
@@ -3320,8 +3417,9 @@ class Detector:
                     round(min(width, height) / 150) | 1))
                 for region in regions if can_increment else ():
                     x, y, region_width, region_height = region
-                    region_key = (frame_fingerprint, id(hsv),
-                        "changed_region", colour, region)
+                    region_key = (frame_fingerprint,
+                        "changed_region", colour, tuple(hsv.shape), hsv.dtype.str,
+                        region)
                     local_components = (component_cache.get(region_key)
                         if component_cache is not None else None)
                     local_profile = {} if detector_profile is not None else None
@@ -3411,7 +3509,7 @@ class Detector:
                                 int(row.get("component_label_count", 0))
                                 for row in local_profiles)
         if not can_increment:
-            cache_key = (frame_fingerprint, id(hsv), colour,
+            cache_key = (frame_fingerprint, "full_frame", colour,
                 tuple(hsv.shape), hsv.dtype.str)
             components = (component_cache.get(cache_key)
                 if component_cache is not None else None)
@@ -3488,6 +3586,30 @@ class Detector:
                 detector_profile["appearance_template_ms"] = 0.0
         if use_cached_candidates:
             candidate_origins = previous_candidate_cache.get("origins", {})
+        if component_ids is not None:
+            allowed_ids = {self._resolve_component_alias(int(value))
+                for value in component_ids}
+            filtered_candidates = []
+            filtered_origins = {}
+            for row in candidates:
+                x, y, box_width, box_height = row[4]
+                source_bbox = (int(round(x * source_scale_x)),
+                    int(round(y * source_scale_y)),
+                    max(1, int(round(box_width * source_scale_x))),
+                    max(1, int(round(box_height * source_scale_y))))
+                component_id = self._component_ids_by_frame_bbox.get(
+                    (colour, source_bbox))
+                if component_id is None:
+                    component_id = self._registered_component_id_for(
+                        colour, source_bbox)
+                if component_id is not None and self._resolve_component_alias(
+                        component_id) in allowed_ids:
+                    filtered_candidates.append(row)
+                    filtered_origins[row[4]] = candidate_origins.get(row[4], {
+                        "source_observation_id": observation_id,
+                        "detected_at": now})
+            candidates = filtered_candidates
+            candidate_origins = filtered_origins
         if detector_profile is not None:
             detector_profile["candidate_count"] = len(candidates)
         working_candidates = tuple(candidates)
@@ -3580,11 +3702,114 @@ class Detector:
         if not track:
             lightweight = []
             current_id = str(observation_id) if observation_id is not None else None
+            promoted_records = {}
+            if associate_lightweight and candidates:
+                selected_rows = []
+                candidate_rows = []
+                extraction_rows = {row["extraction_key"]: row
+                    for rows in registered_components.values()
+                    for row in rows.values()}
+                extraction_rows_by_bbox = {}
+                for row in extraction_rows.values():
+                    extraction_rows_by_bbox.setdefault(tuple(row["bbox"]), row)
+                candidate_only = []
+                for point, diameter, area, confidence, bbox in candidates:
+                    source_bbox = tuple(map(int, bbox))
+                    row = extraction_rows_by_bbox.get(source_bbox)
+                    if row is None:
+                        candidate_only.append((source_bbox, int(area)))
+                        candidate_rows.append((source_bbox, None))
+                    else:
+                        selected_rows.append(row)
+                        candidate_rows.append((source_bbox, row))
+                entries = [(colour, tuple(row["bbox"]),
+                    int(row["record"]["pixel_area"]), "colour")
+                    for row in selected_rows]
+                entries.extend((colour, bbox, area, "colour")
+                    for bbox, area in candidate_only)
+                assigned_ids = self._associate_physical_component_batch(entries,
+                    now=now, observation_id=observation_id)
+                row_ids = {}
+                for row, component_id in zip(selected_rows, assigned_ids):
+                    prior = self.component_memory.get(component_id)
+                    prior_bbox = tuple(prior.get("bbox") or ()) if prior else ()
+                    prior_id = prior.get("component_observation_id") if prior else None
+                    prior_time = prior.get("component_observation_timestamp") if prior else None
+                    record = self._register_physical_component(colour,
+                        row["bbox"], area=int(row["record"]["pixel_area"]),
+                        now=now, observation_id=observation_id,
+                        assigned_component_id=component_id,
+                        frame_context_id=entry_frame_context["frame_context_id"])
+                    same_observation = (prior_id == current_id if current_id is not None
+                        else prior_time is not None and float(prior_time) == float(now))
+                    if len(prior_bbox) == 4 and not same_observation:
+                        prior_position = (prior_bbox[0] + prior_bbox[2] * .5,
+                            prior_bbox[1] + prior_bbox[3] * .5)
+                        record["lightweight_previous_position"] = prior_position
+                        record["lightweight_previous_timestamp"] = float(prior_time)
+                    record["lightweight_position"] = (
+                        row["bbox"][0] + row["bbox"][2] * .5,
+                        row["bbox"][1] + row["bbox"][3] * .5)
+                    record["lightweight_observation_id"] = current_id
+                    record["lightweight_observation_timestamp"] = float(now)
+                    record["lightweight_frame_context_id"] = int(
+                        entry_frame_context["frame_context_id"])
+                    record["lightweight"] = True
+                    row_ids[row["extraction_key"]] = int(component_id)
+                for row, component_id in zip(candidate_only,
+                        assigned_ids[len(selected_rows):]):
+                    bbox, area = row
+                    prior = self.component_memory.get(component_id)
+                    prior_bbox = tuple(prior.get("bbox") or ()) if prior else ()
+                    prior_id = prior.get("component_observation_id") if prior else None
+                    prior_time = prior.get("component_observation_timestamp") if prior else None
+                    record = self._register_physical_component(colour, bbox,
+                        area=area, now=now, observation_id=observation_id,
+                        assigned_component_id=component_id,
+                        frame_context_id=entry_frame_context["frame_context_id"])
+                    same_observation = (prior_id == current_id if current_id is not None
+                        else prior_time is not None and float(prior_time) == float(now))
+                    if len(prior_bbox) == 4 and not same_observation:
+                        record["lightweight_previous_position"] = (
+                            prior_bbox[0] + prior_bbox[2] * .5,
+                            prior_bbox[1] + prior_bbox[3] * .5)
+                        record["lightweight_previous_timestamp"] = float(prior_time)
+                    record["lightweight_position"] = (bbox[0] + bbox[2] * .5,
+                        bbox[1] + bbox[3] * .5)
+                    record["lightweight_observation_id"] = current_id
+                    record["lightweight_observation_timestamp"] = float(now)
+                    record["lightweight_frame_context_id"] = int(
+                        entry_frame_context["frame_context_id"])
+                    record["lightweight"] = True
+                    row_ids[bbox] = int(component_id)
+                for bbox, row in candidate_rows:
+                    if row is not None:
+                        promoted_records[bbox] = self.component_memory.get(
+                            row_ids[row["extraction_key"]])
+                    else:
+                        promoted_records[bbox] = self.component_memory.get(
+                            row_ids[bbox])
             for index, (point, diameter, area, confidence, bbox) in enumerate(candidates):
+                source_bbox = tuple(map(int, bbox))
+                record = promoted_records.get(source_bbox)
+                component_id = (int(record["component_id"]) if record is not None
+                    else None)
+                displacement = None
+                start_timestamp = end_timestamp = None
+                if record is not None:
+                    previous_position = record.get("lightweight_previous_position")
+                    previous_timestamp = record.get("lightweight_previous_timestamp")
+                    if previous_position is not None and previous_timestamp is not None:
+                        displacement = (float(point[0] - previous_position[0]),
+                            float(point[1] - previous_position[1]))
+                        start_timestamp, end_timestamp = (float(previous_timestamp),
+                            float(now))
                 lightweight.append(Object(-(index + 1), tuple(map(float, point)),
-                    float(diameter), float(confidence), None,
-                    bbox=tuple(map(int, bbox)),
-                    component_id=None, observation_id=current_id,
+                    float(diameter), float(confidence), displacement,
+                    bbox=source_bbox,
+                    displacement_start_at=start_timestamp,
+                    displacement_end_at=end_timestamp,
+                    component_id=component_id, observation_id=current_id,
                     source_observation_id=current_id, detected_at=float(now)))
             cache_token = (float(now), id(bgr), current_id,
                 (source_scale_x, source_scale_y))
@@ -3595,7 +3820,9 @@ class Detector:
                     frame_context["frame_context_id"]),
                 "coordinate_scale": (source_scale_x, source_scale_y),
                 "source_observation_id": current_id, "detected_at": float(now),
-                "component_ids": (), "lightweight_objects": tuple(lightweight)}
+                "component_ids": tuple(item.component_id for item in lightweight
+                    if item.component_id is not None),
+                "lightweight_objects": tuple(lightweight)}
             self._incremental_view_metadata[view_key]["tracking_ready"] = False
             self._component_registry_observation_by_colour[colour] = \
                 registry_observation_token

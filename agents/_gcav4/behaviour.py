@@ -1082,43 +1082,76 @@ class BehaviourController:
             if reuse_observation else ())
         candidates = list(shared_candidates or ())
         discovered_colours = set(primary_colours)
-        if stage >= 2:
-            player_colour_candidates = list(self.detector.observe_components(small, hsv=hsv,
+        expected_direction = None
+        movement = self._movement_bindings() if keys else ()
+        if movement:
+            expected_direction = tuple(sum(DIRECTION[row["direction"]][axis]
+                for row in movement if row["key"] in keys) for axis in (0, 1))
+
+        def provisional_matches_action(item):
+            delta = item.displacement
+            if (item.component_id is None or delta is None or
+                    not self._displacement_matches_interval(item, action_interval)):
+                return False
+            minimum, maximum = self._motion_displacement_bounds(item, frame.shape)
+            magnitude = hypot(*delta)
+            direction = expected_direction
+            if direction is None and mouse_target is not None:
+                previous_point = tuple(point - shift for point, shift in
+                    zip(item.point, delta))
+                toward_target = tuple(target - point for target, point in
+                    zip(mouse_target, previous_point))
+                target_distance = hypot(*toward_target)
+                direction = (tuple(value / target_distance for value in toward_target)
+                    if target_distance > 1.0 else None)
+            alignment = (sum(a * b for a, b in zip(delta, direction)) /
+                (magnitude * hypot(*direction)) if direction is not None and
+                    magnitude > 0 and hypot(*direction) > 0 else -1.0)
+            return minimum <= magnitude <= maximum and alignment >= .78
+
+        def discover(colours):
+            if not colours:
+                return []
+            lightweight = self.detector.observe_components(small, hsv=hsv,
                 now=self.now, observation_id=self.observation_id,
-                colours=primary_colours, track=True,
+                colours=colours, track=False, associate_lightweight=True,
+                operation_timings_ms=operation_timings_ms,
+                component_cache=component_cache,
+                template_mask_cache=template_mask_cache,
+                template_gray_cache=template_gray_cache,
+                appearance_cache=appearance_cache,
+                pipeline_profile=pipeline_profile, profile_stage="p04")
+            # Unchanged or action-incompatible components keep only lightweight
+            # registry positions. Full appearance and tracking work is reserved
+            # for candidates with fresh, interval-valid, aligned displacement.
+            eligible_ids = {self.detector._resolve_component_alias(
+                int(item.component_id)) for item in lightweight
+                if provisional_matches_action(item)}
+            if not eligible_ids:
+                return []
+            return list(self.detector.observe_components(small, hsv=hsv,
+                now=self.now, observation_id=self.observation_id,
+                colours=colours, track=True, component_ids=eligible_ids,
                 operation_timings_ms=operation_timings_ms,
                 component_cache=component_cache,
                 template_mask_cache=template_mask_cache,
                 template_gray_cache=template_gray_cache,
                 appearance_cache=appearance_cache,
                 pipeline_profile=pipeline_profile, profile_stage="p04"))
+
+        if stage >= 2:
+            player_colour_candidates = discover(primary_colours)
             candidates.extend(player_colour_candidates)
         if stage >= 3:
             stage_three_colours = tuple(colour for colour in registered_colours
                 if colour not in discovered_colours)
-            registered_candidates = list(self.detector.observe_components(small, hsv=hsv,
-                now=self.now, observation_id=self.observation_id,
-                colours=stage_three_colours, track=True,
-                operation_timings_ms=operation_timings_ms,
-                component_cache=component_cache,
-                template_mask_cache=template_mask_cache,
-                template_gray_cache=template_gray_cache,
-                appearance_cache=appearance_cache,
-                pipeline_profile=pipeline_profile, profile_stage="p04"))
+            registered_candidates = discover(stage_three_colours)
             candidates.extend(registered_candidates)
             discovered_colours.update(stage_three_colours)
         if stage >= 4:
             remaining_colours = tuple(colour for colour in COLOURS
                 if colour not in discovered_colours)
-            expanded_candidates = list(self.detector.observe_components(small, hsv=hsv,
-                now=self.now, observation_id=self.observation_id,
-                colours=remaining_colours, track=True,
-                operation_timings_ms=operation_timings_ms,
-                component_cache=component_cache,
-                template_mask_cache=template_mask_cache,
-                template_gray_cache=template_gray_cache,
-                appearance_cache=appearance_cache,
-                pipeline_profile=pipeline_profile, profile_stage="p04"))
+            expanded_candidates = discover(remaining_colours)
             candidates.extend(expanded_candidates)
         current_by_id = {}
         for item in candidates:
@@ -1132,11 +1165,6 @@ class BehaviourController:
             if previous is None or current_is_fresher and not previous_is_fresher:
                 current_by_id[identity] = item
         candidates = list(current_by_id.values())
-        expected_direction = None
-        movement = self._movement_bindings() if keys else ()
-        if movement:
-            expected_direction = tuple(sum(DIRECTION[row["direction"]][axis]
-                for row in movement if row["key"] in keys) for axis in (0, 1))
         def explains_action(item):
             delta = item.displacement
             if (action_interval is None or delta is None or

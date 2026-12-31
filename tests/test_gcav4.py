@@ -770,6 +770,34 @@ def test_scaled_shared_components_keep_tracker_and_memory_in_source_coordinates(
     assert detector.component_memory[last.component_id]["bbox"] == last.bbox
 
 
+def test_lightweight_motion_discovery_associates_ids_and_promotes_only_selected():
+    detector = Detector()
+    frames = []
+    lightweight = []
+    for observation_id, now, x in (("light-1", 1.0, 30),
+            ("light-2", 1.1, 35)):
+        frame = np.zeros((120, 160, 3), np.uint8)
+        cv2.circle(frame, (x, 60), 8, (0, 255, 0), -1)
+        frames.append(frame)
+        rows = detector.observe_components(frame, now=now,
+            observation_id=observation_id, colours=("green",), max_width=None,
+            track=False, associate_lightweight=True)
+        assert len(rows) == 1
+        lightweight.append(rows[0])
+
+    first, current = lightweight
+    assert current.component_id == first.component_id
+    assert current.displacement == pytest.approx((5.0, 0.0), abs=1.0)
+    assert current.displacement_start_at == pytest.approx(1.0)
+    assert current.displacement_end_at == pytest.approx(1.1)
+    promoted = detector.observe_components(frames[-1], now=1.1,
+        observation_id="light-2", colours=("green",), max_width=None,
+        track=True, component_ids={current.component_id})
+    assert len(promoted) == 1
+    assert promoted[0].component_id == current.component_id
+    assert promoted[0].displacement == pytest.approx((5.0, 0.0), abs=1.0)
+
+
 def test_reduced_resolution_association_gate_matches_source_scale_distance():
     full, reduced = Detector(), Detector()
     descriptor = ("green", "round", "small")
@@ -3726,6 +3754,17 @@ def test_red_round_descriptor_uses_combined_fragment_extent_and_keeps_neighbours
     assert {row.bbox for row in detected} == {
         (80, 80, 36, 51), (190, 80, 36, 51)}
 
+    reduced = cv2.resize(frame, (144, 96), interpolation=cv2.INTER_AREA)
+    reduced_detected = Detector().detect(reduced,
+        ("red", "round", "small"), now=1.0,
+        observation_id="red-paired-fragments-reduced",
+        coordinate_scale=(2.5, 2.5), incremental=False)
+    assert len(reduced_detected) == len(detected)
+    assert [row.bbox[:2] for row in reduced_detected] == \
+        [row.bbox[:2] for row in detected]
+    for full_row, reduced_row in zip(detected, reduced_detected):
+        assert reduced_row.bbox[2:] == pytest.approx(full_row.bbox[2:], abs=3)
+
 
 def test_two_partial_round_fragments_form_one_object():
     frame = np.zeros((200, 300, 3), np.uint8)
@@ -3929,15 +3968,25 @@ def test_motion_stage_candidate_population_is_cumulative_and_deduplicated():
     cpu.observation_id, cpu.now = "cumulative-motion", 2.0
     frame = np.zeros((120, 160, 3), np.uint8)
     shared = Object(1, (20, 20), 10, .5, None, component_id=101)
-    yellow = Object(2, (40, 20), 10, .5, None, component_id=102)
-    red = Object(3, (60, 20), 10, .5, None, component_id=103)
-    blue = Object(4, (80, 20), 10, .5, None, component_id=104)
-    def components_for_colours(_frame, **kwargs):
+    yellow = Object(2, (40, 20), 10, .5, (5, 0),
+        displacement_start_at=1.9, displacement_end_at=2.0,
+        component_id=102)
+    red = Object(3, (60, 20), 10, .5, (5, 0),
+        displacement_start_at=1.9, displacement_end_at=2.0,
+        component_id=103)
+    blue = Object(4, (80, 20), 10, .5, (5, 0),
+        displacement_start_at=1.9, displacement_end_at=2.0,
+        component_id=104)
+    def components_for_colours(_frame, *, track=True, component_ids=None, **kwargs):
         by_colour = {"yellow": yellow, "red": red, "blue": blue}
-        return tuple(by_colour[colour] for colour in kwargs["colours"]
+        rows = tuple(by_colour[colour] for colour in kwargs["colours"]
             if colour in by_colour)
+        if track:
+            allowed = set(component_ids or ())
+            return tuple(row for row in rows if row.component_id in allowed)
+        return rows
     cpu.detector.observe_components = components_for_colours
-    cpu._motion_player_for_observation(frame, (), None,
+    cpu._motion_player_for_observation(frame, ("ArrowRight",), (1.9, 2.0),
         hsv=np.zeros_like(frame), component_cache={}, template_mask_cache={},
         template_gray_cache={}, appearance_cache={}, colours=("yellow",),
         shared_candidates=(shared,), discovery_stage=4,
@@ -4214,6 +4263,31 @@ def test_gray_foreground_background_discrimination_is_cached_per_frame_context(
 
     assert len(result) == 1
     assert calls == [(180, 260), (180, 260)]
+
+
+def test_gray_source_classification_is_shared_by_reduced_extraction(monkeypatch):
+    detector = Detector()
+    frame = np.full((400, 800, 3), (45, 45, 45), dtype=np.uint8)
+    cv2.circle(frame, (300, 180), 20, (125, 125, 125), -1)
+    original = Detector._neutral_gray_foreground_mask
+    calls = []
+
+    def counted(hsv, mask, **kwargs):
+        calls.append(hsv.shape[:2])
+        return original(hsv, mask, **kwargs)
+
+    monkeypatch.setattr(Detector, "_neutral_gray_foreground_mask",
+        staticmethod(counted))
+    detector.observe_components(frame, now=1.0, observation_id="gray-source",
+        colours=("gray",), max_width=640)
+    context = next(iter(detector._incremental_frame_streams.values()))["context"]
+    source_mask = context["foreground_masks"][(
+        context["frame_context_id"], 800, 400)]
+    reduced_mask = detector._gray_mask_for_resolution(context, source_mask,
+        640, 320)
+    assert calls == [(400, 800)]
+    assert np.array_equal(reduced_mask, cv2.resize(source_mask, (640, 320),
+        interpolation=cv2.INTER_NEAREST))
 
 
 def test_incremental_context_keeps_only_previous_context_id_and_mask_cache():
@@ -8259,17 +8333,44 @@ def test_motion_player_uses_shared_component_geometry_in_source_frame():
     from agents._gcav4.perception import Object
 
     controller = BehaviourController()
+    controller.install(_strategy())
     controller.motion_id = 17
     controller.motion_votes[17] = (3.2, frozenset({(1, 0), (0, 1)}))
-    detected = Object(17, (200, 100), 24, .7, (8, -4), bbox=(188, 88, 24, 24),
-        component_id=17)
-    controller.motion_detector.observe_components = lambda *_args, **_kwargs: [detected]
-    result = controller._motion_player(np.zeros((640, 1280, 3), np.uint8), ())
+    frame = np.zeros((640, 1280, 3), np.uint8)
+    detected = Object(17, (200, 100), 24, .7, (8, 0),
+        displacement_start_at=1.0, displacement_end_at=1.2,
+        bbox=(188, 88, 24, 24), component_id=17)
+    lightweight = [
+        Object(-1, (200, 100), 24, .5, (8, 0),
+            displacement_start_at=1.0, displacement_end_at=1.2,
+            bbox=(188, 88, 24, 24), component_id=17),
+        Object(-2, (300, 100), 24, .5, (0, 8),
+            displacement_start_at=1.0, displacement_end_at=1.2,
+            bbox=(288, 88, 24, 24), component_id=18)]
+    tracking_ids = []
+
+    def observe(*_args, track=True, component_ids=None, **_kwargs):
+        if not track:
+            return lightweight
+        tracking_ids.extend(component_ids or ())
+        return [detected] if 17 in (component_ids or ()) else []
+
+    controller.motion_detector.observe_components = observe
+    controller.now = 1.2
+    controller.observation_id = "motion-observation"
+    controller._motion_preprocess_context = {"frame": frame,
+        "hsv": cv2.cvtColor(frame, cv2.COLOR_BGR2HSV),
+        "component_cache": {}, "template_mask_cache": {},
+        "template_gray_cache": {}, "appearance_cache": {},
+        "shared_candidates": (), "discovery_stage": 2,
+        "colours": ("green",), "registered_colours": ()}
+    result = controller._motion_player(frame, ("ArrowRight",), (1.0, 1.2))
     assert result.point == (200, 100)
     assert result.size == 24
     assert result.bbox == (188, 88, 24, 24)
-    assert result.displacement == (8, -4)
+    assert result.displacement == (8, 0)
     assert result.confidence > .86
+    assert tracking_ids == [17]
 
 
 def test_motion_identity_confidence_waits_for_new_action_correlated_displacement():
@@ -8282,13 +8383,26 @@ def test_motion_identity_confidence_waits_for_new_action_correlated_displacement
     controller.motion_votes[identity] = (2.2, frozenset({(1, 0), (0, 1)}))
     detected = Object(17, (100, 50), 12, .7, None, bbox=(94, 44, 12, 12),
         component_id=17)
-    controller.motion_detector.detect = lambda *_args, **_kwargs: [detected]
-    first = controller._motion_player(np.zeros((640, 1280, 3), np.uint8), ())
+    first_frame = np.zeros((640, 1280, 3), np.uint8)
+    controller._motion_preprocess_context = {"frame": first_frame,
+        "hsv": cv2.cvtColor(first_frame, cv2.COLOR_BGR2HSV),
+        "component_cache": {}, "template_mask_cache": {},
+        "template_gray_cache": {}, "appearance_cache": {},
+        "shared_candidates": (detected,), "discovery_stage": 1,
+        "colours": (), "registered_colours": ()}
+    first = controller._motion_player(first_frame, ())
     assert first is not None and first.confidence > .65
     assert controller.motion_votes[identity][0] == pytest.approx(2.2)
     controller.motion_votes[identity] = (.4, frozenset({(1, 0)}))
     controller.now = .1
-    assert controller._motion_player(np.zeros((640, 1280, 3), np.uint8), ()) is None
+    second_frame = np.zeros((640, 1280, 3), np.uint8)
+    controller._motion_preprocess_context = {"frame": second_frame,
+        "hsv": cv2.cvtColor(second_frame, cv2.COLOR_BGR2HSV),
+        "component_cache": {}, "template_mask_cache": {},
+        "template_gray_cache": {}, "appearance_cache": {},
+        "shared_candidates": (detected,), "discovery_stage": 1,
+        "colours": (), "registered_colours": ()}
+    assert controller._motion_player(second_frame, ()) is None
     assert controller.motion_id == identity
 
 
@@ -11959,7 +12073,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.126-GCA-Starter"
+    assert label == "V4.5.127-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
