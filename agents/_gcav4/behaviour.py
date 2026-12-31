@@ -838,6 +838,9 @@ class BehaviourController:
             previous_player_point=None, frame_shape=None):
         self.last_descriptor_continuity_confirmed = False
         self._sync_player_hypothesis_ids()
+        if self.track_component_id is not None:
+            self.track_component_id = self.detector._resolve_component_alias(
+                self.track_component_id)
         # Keep evidence across brief occlusion, but let absent components lose
         # influence at the same per-observation rate as present tracks.
         vote_token = (self.observation_id if self.observation_id is not None
@@ -950,6 +953,24 @@ class BehaviourController:
         if len(objects) == 1:
             identity = (objects[0].component_id if objects[0].component_id is not None
                 else objects[0].id)
+            retained_identity = self.track_component_id
+            if retained_identity is None and self.track_id is not None:
+                retained_identity = self.track_id
+            if retained_identity is not None and identity != retained_identity:
+                # A single surviving descriptor candidate is not proof that it
+                # is the previously localized player. Keep identity stable
+                # through neutral observations; action evidence must establish
+                # reacquisition after the selected component disappears.
+                retained_record = self.detector.component_memory.get(
+                    retained_identity, {})
+                retained_observable = (retained_record.get(
+                    "physical_observation_id") == str(self.observation_id)
+                    if self.observation_id is not None else
+                    retained_record.get("physical_observation_timestamp") is not None
+                    and float(retained_record["physical_observation_timestamp"]) ==
+                        float(self.now))
+                if retained_observable and not eligible_observation:
+                    return None
             continuity_limit = max(36.0, 2.0 * max(18.0, objects[0].size))
             self.last_descriptor_continuity_confirmed = bool(
                 previous_player_point is not None and
@@ -1267,6 +1288,9 @@ class BehaviourController:
                         if candidate.bbox is not None else None))
                 self.motion_discovery_stage = 1
         stage_token = (observation_token, stage)
+        # Action intervals reach this path only after confirmed dispatch. Stage
+        # progression must not depend on current-stage candidates existing;
+        # otherwise a wrong descriptor can permanently trap discovery at stage 1.
         confirmed_movement_observation = (action_interval is not None and
             (keys or mouse_target is not None))
         if result is not None:

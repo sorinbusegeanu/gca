@@ -10387,4 +10387,12 @@ _VERSION_EXECUTION_PROFILES["V4.5.121-GCA-Starter"] = {
         + "; V4.5.121 bounds incremental frame context retention and protects physical tracking state"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.121"}
+_VERSION_EXECUTION_PROFILES["V4.5.122-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.121-GCA-Starter"],
+    "starter_version": "V4.5.122",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.121-GCA-Starter"]["profile_description"]
+        + "; V4.5.122 filters stable gray background fragments and preserves player identity during reacquisition"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.122"}

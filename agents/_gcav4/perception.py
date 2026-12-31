@@ -2606,8 +2606,9 @@ class Detector:
         return mask
 
     @staticmethod
-    def _neutral_gray_foreground_mask(hsv, mask):
-        """Remove a large border-connected low-value gray background region."""
+    def _neutral_gray_foreground_mask(hsv, mask, *, previous_hsv=None,
+                                      camera_displacement=None):
+        """Remove the connected dark background and its stable gray fragments."""
         height, width = mask.shape[:2]
         low_value = np.where((mask != 0) & (hsv[:, :, 2] < 60), 255, 0).astype(
             np.uint8)
@@ -2615,12 +2616,64 @@ class Detector:
             low_value)
         result = mask.copy()
         minimum_background_area = int(mask.size * .24)
+        background_mask = np.zeros(mask.shape[:2], dtype=np.uint8)
         for index in range(1, count_low):
             x, y, box_width, box_height, area = map(int, low_stats[index])
             touches_frame = (x == 0 or y == 0 or
                 x + box_width >= width or y + box_height >= height)
             if area >= minimum_background_area and touches_frame:
+                background_mask[low_labels == index] = 255
                 result[low_labels == index] = 0
+
+        # Dark-space textures often break into small gray islands just above
+        # the background brightness cutoff. Remove only islands adjacent to
+        # the established background, similar in HSV appearance, and stable
+        # after camera compensation. Independent moving gray objects remain.
+        if (previous_hsv is not None and previous_hsv.shape == hsv.shape and
+                camera_displacement is not None and np.any(background_mask)):
+            expanded_background = cv2.dilate(background_mask,
+                np.ones((5, 5), dtype=np.uint8), iterations=1)
+            background_pixels = hsv[background_mask != 0]
+            background_appearance = np.median(background_pixels, axis=0)
+            prior_mask = Detector._colour_mask(previous_hsv, "gray")
+            prior_low = np.where((prior_mask != 0) &
+                (previous_hsv[:, :, 2] < 60), 255, 0).astype(np.uint8)
+            prior_count, prior_labels, prior_stats, _ = \
+                cv2.connectedComponentsWithStats(prior_low)
+            for prior_index in range(1, prior_count):
+                px, py, pw, ph, prior_area = map(int, prior_stats[prior_index])
+                if (prior_area >= minimum_background_area and
+                        (px == 0 or py == 0 or px + pw >= width or
+                            py + ph >= height)):
+                    prior_mask[prior_labels == prior_index] = 0
+            dx, dy = map(float, camera_displacement)
+            affine = np.asarray(((1.0, 0.0, dx), (0.0, 1.0, dy)),
+                dtype=np.float32)
+            prior_mask = cv2.warpAffine(prior_mask, affine, (width, height),
+                flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT,
+                borderValue=0)
+            count, labels, stats, _ = cv2.connectedComponentsWithStats(result)
+            for index in range(1, count):
+                x, y, box_width, box_height, area = map(int, stats[index])
+                if area > 160 or not np.any(expanded_background[y:y + box_height,
+                        x:x + box_width][labels[y:y + box_height,
+                            x:x + box_width] == index]):
+                    continue
+                component = labels[y:y + box_height, x:x + box_width] == index
+                local_previous = prior_mask[y:y + box_height,
+                    x:x + box_width] != 0
+                overlap = float(np.count_nonzero(component & local_previous)) / \
+                    max(1, int(np.count_nonzero(component)))
+                appearance = np.median(hsv[y:y + box_height,
+                    x:x + box_width][component], axis=0)
+                hue_distance = min(abs(float(appearance[0] -
+                    background_appearance[0])), 180.0 - abs(float(
+                    appearance[0] - background_appearance[0])))
+                background_like = (hue_distance <= 12.0 and
+                    abs(float(appearance[1] - background_appearance[1])) <= 20.0 and
+                    abs(float(appearance[2] - background_appearance[2])) <= 18.0)
+                if overlap >= .72 and background_like:
+                    result[y:y + box_height, x:x + box_width][component] = 0
         return result
 
     def _gray_foreground_mask(self, frame_context, hsv):
@@ -2631,8 +2684,16 @@ class Detector:
         masks = frame_context.setdefault("foreground_masks", {})
         mask = masks.get(key)
         if mask is None:
+            previous_hsv = None
+            previous_frame = frame_context.get("previous_frame")
+            if previous_frame is not None and previous_frame.shape[:2] == hsv.shape[:2]:
+                previous_hsv = frame_context.get("previous_hsv")
+                if previous_hsv is None:
+                    previous_hsv = cv2.cvtColor(previous_frame, cv2.COLOR_BGR2HSV)
+                    frame_context["previous_hsv"] = previous_hsv
             mask = self._neutral_gray_foreground_mask(hsv,
-                self._colour_mask(hsv, "gray"))
+                self._colour_mask(hsv, "gray"), previous_hsv=previous_hsv,
+                camera_displacement=self.camera_displacement)
             masks[key] = mask
         return mask
 
@@ -2898,7 +2959,11 @@ class Detector:
                 cells = {}
                 cell_size = 16
                 for index, x, y, box_width, box_height, area in eligible_fragments:
-                    margin = max(3.0, .10 * min(box_width, box_height))
+                    component_aspect = min(box_width, box_height) / max(
+                        1.0, max(box_width, box_height))
+                    margin = (max(3.0, .50 * min(box_width, box_height))
+                        if shape == "round" and component_aspect <= .55 else
+                        max(3.0, .10 * min(box_width, box_height)))
                     min_cell_x = floor((x - margin) / cell_size)
                     max_cell_x = floor((x + box_width + margin) / cell_size)
                     min_cell_y = floor((y - margin) / cell_size)
@@ -2918,8 +2983,15 @@ class Detector:
                             x - (ox + ow))
                         gap_y = max(0, oy - (y + box_height),
                             y - (oy + oh))
-                        gap_limit = max(4.0, .45 * min(
-                            hypot(box_width, box_height), hypot(ow, oh)))
+                        pair_scale = min(hypot(box_width, box_height),
+                            hypot(ow, oh))
+                        paired_slender_fragments = (shape == "round" and
+                            min(box_width, box_height) / max(box_width,
+                                box_height, 1) <= .55 and
+                            min(ow, oh) / max(ow, oh, 1) <= .55)
+                        gap_limit = max(4.0,
+                            (.50 if paired_slender_fragments else .45) *
+                            pair_scale)
                         if hypot(gap_x, gap_y) > gap_limit:
                             continue
                         # Pairwise grouping only establishes spatial continuity.
@@ -2972,6 +3044,18 @@ class Detector:
                         view[fragment_labels] = 1
                     shape_features = self._shape_features_from_mask(pixels,
                         area=int(np.count_nonzero(pixels)))
+                    # PCA over separated fragments can report a narrower
+                    # principal-axis ratio than the combined object's extent.
+                    # Group compatibility uses the union geometry's aspect;
+                    # circularity, fill and contour count still reject sparse
+                    # or unrelated neighbours.
+                    if (shape == "round" and all(
+                            min(row[3], row[4]) / max(row[3], row[4], 1) <= .55
+                            for row in group)):
+                        group_extent_aspect = min(box_width, box_height) / max(
+                            1.0, max(box_width, box_height))
+                        shape_features = (*shape_features[:3],
+                            float(group_extent_aspect), *shape_features[4:])
                     grouped_bbox = (left + offset_x, top + offset_y,
                         box_width, box_height)
                     source_grouped_bbox = (int(round(grouped_bbox[0] * scale_x)),

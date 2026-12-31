@@ -1004,6 +1004,45 @@ def test_player_component_identity_survives_descriptor_update():
     assert behavior._player([candidate], ()) is candidate
 
 
+def test_player_identity_does_not_switch_to_unrelated_single_candidate():
+    from agents._gcav4.perception import Object
+
+    behavior = BehaviourController()
+    behavior.install(_strategy(colour="green"))
+    behavior.track_id = 7
+    behavior.track_component_id = 7007
+    behavior.last_player_point = (40.0, 50.0)
+    behavior.observation_id = "player-id-retained"
+    behavior.now = 1.0
+    behavior.detector.component_memory[7007] = {
+        "component_id": 7007, "physical_observation_id": "player-id-retained",
+        "physical_observation_timestamp": 1.0}
+    unrelated = Object(8, (250, 120), 12, .95, None,
+        bbox=(244, 114, 12, 12), component_id=7008)
+
+    assert behavior._player([unrelated], ()) is None
+    assert behavior.track_component_id == 7007
+    assert behavior.track_id == 7
+
+
+def test_gray_foreground_mask_removes_stable_background_fragments_but_keeps_motion():
+    detector = Detector()
+    previous = np.zeros((160, 220, 3), dtype=np.uint8)
+    previous[:, :] = (111, 49, 52)
+    current = previous.copy()
+    previous[35:40, 45:50] = (111, 49, 70)
+    current[35:40, 45:50] = (111, 49, 70)
+    previous[90:95, 105:110] = (111, 49, 70)
+    current[90:95, 112:117] = (111, 49, 70)
+
+    foreground = Detector._neutral_gray_foreground_mask(current,
+        Detector._colour_mask(current, "gray"), previous_hsv=previous,
+        camera_displacement=(0.0, 0.0))
+
+    assert not np.any(foreground[35:40, 45:50])
+    assert np.any(foreground[90:95, 112:117])
+
+
 def test_incremental_detector_reuses_candidates_on_unchanged_frame(monkeypatch):
     frame = np.zeros((240, 320, 3), np.uint8)
     cv2.circle(frame, (90, 100), 10, (0, 255, 0), -1)
@@ -3674,6 +3713,20 @@ def test_detector_groups_fragmented_round_object_when_combined_match_is_stronger
     assert detector.component_memory[component_id]["bbox"] == moved[0].bbox
 
 
+def test_red_round_descriptor_uses_combined_fragment_extent_and_keeps_neighbours_separate():
+    frame = np.zeros((240, 360, 3), np.uint8)
+    for x in (80, 190):
+        cv2.rectangle(frame, (x, 80), (x + 35, 95), (0, 0, 255), -1)
+        cv2.rectangle(frame, (x, 115), (x + 35, 130), (0, 0, 255), -1)
+
+    detected = Detector().detect(frame, ("red", "round", "small"),
+        now=1.0, observation_id="red-paired-fragments", incremental=False)
+
+    assert len(detected) == 2
+    assert {row.bbox for row in detected} == {
+        (80, 80, 36, 51), (190, 80, 36, 51)}
+
+
 def test_two_partial_round_fragments_form_one_object():
     frame = np.zeros((200, 300, 3), np.uint8)
     mask = np.zeros(frame.shape[:2], np.uint8)
@@ -3837,6 +3890,7 @@ def test_motion_vote_is_added_once_per_observation():
 
 def test_motion_discovery_advances_after_three_confirmed_unresolved_observations():
     from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
 
     cpu = BehaviourController()
     cpu.install(_strategy())
@@ -3847,7 +3901,11 @@ def test_motion_discovery_advances_after_three_confirmed_unresolved_observations
         frame = np.zeros((120, 160, 3), np.uint8)
         kwargs = dict(hsv=np.zeros_like(frame), component_cache={},
             template_mask_cache={}, template_gray_cache={}, appearance_cache={},
-            colours=("yellow",), shared_candidates=[], discovery_stage=1)
+            colours=("yellow",), shared_candidates=[Object(100 + index,
+                (40.0 + index * 3, 50.0), 12.0, .8, (3.0, 0.0),
+                bbox=(34 + index * 3, 44, 12, 12), component_id=100 + index,
+                displacement_start_at=cpu.now - .1,
+                displacement_end_at=cpu.now)], discovery_stage=1)
         cpu._motion_player_for_observation(frame, ["ArrowRight"],
             (cpu.now - .1, cpu.now), **kwargs)
         if index == 0:
@@ -3857,7 +3915,8 @@ def test_motion_discovery_advances_after_three_confirmed_unresolved_observations
 
     assert cpu.motion_discovery_stage == 2
     assert cpu.motion_stage_failure_count == 0
-    assert cpu.motion_votes[44] == (1.25, frozenset({(1, 0)}))
+    assert cpu.motion_votes[44][0] == pytest.approx(1.25 * .87 ** 3)
+    assert cpu.motion_votes[44][1] == frozenset({(1, 0)})
 
 
 def test_motion_stage_candidate_population_is_cumulative_and_deduplicated():
@@ -4139,9 +4198,9 @@ def test_gray_foreground_background_discrimination_is_cached_per_frame_context(
     calls = []
     original = detector._neutral_gray_foreground_mask
 
-    def counted(hsv, mask):
+    def counted(hsv, mask, **kwargs):
         calls.append(tuple(hsv.shape[:2]))
-        return original(hsv, mask)
+        return original(hsv, mask, **kwargs)
 
     monkeypatch.setattr(detector, "_neutral_gray_foreground_mask", counted)
     first_frame = np.full((180, 260, 3), (52, 45, 42), np.uint8)
@@ -4246,9 +4305,9 @@ def test_gray_delta_populates_missing_previous_context_mask_cache(monkeypatch):
     calls = []
     original = detector._neutral_gray_foreground_mask
 
-    def counted(hsv, mask):
+    def counted(hsv, mask, **kwargs):
         calls.append(tuple(hsv.shape[:2]))
-        return original(hsv, mask)
+        return original(hsv, mask, **kwargs)
 
     monkeypatch.setattr(detector, "_neutral_gray_foreground_mask", counted)
     detector._incremental_colour_delta_regions(
@@ -11900,7 +11959,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.121-GCA-Starter"
+    assert label == "V4.5.122-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
