@@ -1520,20 +1520,29 @@ class BehaviourController:
                         self.tracking_confidence *= .65
                         self.inconsistent_actions += 1
                         if self.inconsistent_actions >= 3:
-                            self.track_id = None
-                            self.track_component_id = None
-                            self.track_votes.clear()
-                            if self._localization_diagnostics_enabled:
-                                self.tracking_identity_reset_reason = \
-                                    "repeated_inconsistent_action_displacement"
-                            if motion_selected and candidate.detector_provenance is not None:
-                                rejected_motion_id = candidate.component_id
-                                self.motion_votes.pop(rejected_motion_id, None)
-                                if self.motion_id == rejected_motion_id:
-                                    self.motion_id = None
-                            motion_player = None
-                            self.reacquisition_pending = True
-                            candidate = None
+                            same_continuous_component = bool(
+                                candidate.component_id is not None and
+                                candidate.component_id == self.track_component_id and
+                                self.last_descriptor_continuity_confirmed)
+                            if same_continuous_component:
+                                # Wrong-way or blocked movement is action evidence,
+                                # not a reason to forget a visually continuous player.
+                                self.inconsistent_actions = 0
+                            else:
+                                self.track_id = None
+                                self.track_component_id = None
+                                self.track_votes.clear()
+                                if self._localization_diagnostics_enabled:
+                                    self.tracking_identity_reset_reason = \
+                                        "repeated_inconsistent_action_displacement"
+                                if motion_selected and candidate.detector_provenance is not None:
+                                    rejected_motion_id = candidate.component_id
+                                    self.motion_votes.pop(rejected_motion_id, None)
+                                    if self.motion_id == rejected_motion_id:
+                                        self.motion_id = None
+                                motion_player = None
+                                self.reacquisition_pending = True
+                                candidate = None
             if candidate is not None:
                 if self.reacquisition_pending:
                     reacquired = (movement_validated or motion_selected or

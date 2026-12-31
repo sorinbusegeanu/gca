@@ -188,6 +188,8 @@ class Detector:
         self._component_identity_by_track = {}
         self._last_component_identifier = 1_000_000_000
         self._component_ids_by_frame_bbox = {}
+        self._component_boxes_by_frame_id = {}
+        self._component_memory_match_cache = None
         self._component_frame_token = None
         self._shared_working_frame_token = None
         self._shared_working_frame = None
@@ -212,6 +214,7 @@ class Detector:
                      "_last_identifier", "component_memory",
                      "_component_identity_by_track",
                      "_last_component_identifier", "_component_ids_by_frame_bbox",
+                     "_component_boxes_by_frame_id",
                      "_component_frame_token",
                      "_shared_working_frame_token", "_shared_working_frame",
                      "_shared_working_hsv", "_shared_source_frame",
@@ -241,6 +244,49 @@ class Detector:
             abs(np.log(max(1.0, ah) / max(1.0, bh))))
         return overlap, distance, scale, size_error
 
+    def _nearby_component_memory(self, colour, bbox, *, now=None):
+        """Return an exact superset of colour-compatible spatial memory matches."""
+        cache = (self._component_memory_match_cache
+            if self._component_memory_match_cache is not None else {})
+        if colour not in cache:
+            buckets = {}
+            for component_id, record in self.component_memory.items():
+                if record.get("colour") != colour:
+                    continue
+                previous_seen = record.get("last_seen_observation")
+                if (now is not None and isinstance(previous_seen, (int, float)) and
+                        float(now) - float(previous_seen) > self.max_dormant_seconds):
+                    continue
+                previous_bbox = tuple(record.get("bbox") or ())
+                if len(previous_bbox) != 4:
+                    continue
+                max_dimension = max(1.0, float(previous_bbox[2]),
+                    float(previous_bbox[3]))
+                bucket = int(np.ceil(np.log2(max_dimension)))
+                buckets.setdefault(bucket, []).append((int(component_id),
+                    previous_bbox, record.get("last_seen_observation_id")))
+            indexed = []
+            for bucket, rows in sorted(buckets.items()):
+                boxes = np.asarray([row[1] for row in rows], dtype=float)
+                centres = boxes[:, :2] + boxes[:, 2:] * .5
+                indexed.append((float(2 ** bucket), rows, cKDTree(centres)))
+            cache[colour] = tuple(indexed)
+
+        x, y, width, height = (float(value) for value in bbox)
+        centre = (x + width * .5, y + height * .5)
+        current_dimension = max(width, height)
+        selected = {}
+        for bucket_dimension, rows, tree in cache[colour]:
+            overlap_radius = hypot((width + bucket_dimension) * .5,
+                (height + bucket_dimension) * .5)
+            gate_radius = max(18.0, .75 * max(current_dimension, bucket_dimension))
+            radius = max(overlap_radius, gate_radius)
+            for index in tree.query_ball_point(centre, radius):
+                component_id, previous_bbox, previous_observation_id = rows[index]
+                selected[component_id] = (previous_bbox, previous_observation_id)
+        return tuple((component_id, *row) for component_id, row in sorted(
+            selected.items()))
+
     def _component_id_for(self, descriptor, track_id, bbox, *, now=None,
             observation_id=None):
         """Associate descriptor tracks with one persistent physical component."""
@@ -251,32 +297,27 @@ class Detector:
         bbox = tuple(int(value) for value in bbox)
         frame_key = (colour, bbox)
         frame_component_id = self._component_ids_by_frame_bbox.get(frame_key)
+        if not self._component_boxes_by_frame_id and self._component_ids_by_frame_bbox:
+            for (frame_colour, frame_bbox), existing_id in \
+                    self._component_ids_by_frame_bbox.items():
+                if frame_colour == colour:
+                    self._component_boxes_by_frame_id.setdefault(existing_id, []).append(
+                        frame_bbox)
         if component_id is None:
             component_id = frame_component_id
             if component_id is None:
                 current_observation_id = (str(observation_id)
                     if observation_id is not None else None)
                 matches = []
-                frame_component_boxes = {}
-                for (frame_colour, frame_bbox), existing_id in \
-                        self._component_ids_by_frame_bbox.items():
-                    if frame_colour == colour:
-                        frame_component_boxes.setdefault(existing_id, []).append(
-                            frame_bbox)
-                for existing_id, record in self.component_memory.items():
-                    if record.get("colour") != colour:
-                        continue
-                    previous_bbox = tuple(record.get("bbox") or ())
-                    if len(previous_bbox) != 4:
-                        continue
-                    previous_seen = record.get("last_seen_observation")
-                    if (now is not None and isinstance(previous_seen, (int, float)) and
-                            float(now) - float(previous_seen) > self.max_dormant_seconds):
+                for existing_id, previous_bbox, previous_observation_id in \
+                        self._nearby_component_memory(colour, bbox, now=now):
+                    record = self.component_memory.get(existing_id)
+                    if record is None:
                         continue
                     overlap, distance, scale, size_error = \
                         self._component_box_similarity(bbox, previous_bbox)
                     same_observation = (current_observation_id is not None and
-                        record.get("last_seen_observation_id") == current_observation_id)
+                        previous_observation_id == current_observation_id)
                     gate = max(4.0, .12 * scale) if same_observation else max(
                         18.0, .75 * scale)
                     if distance > gate and overlap < (.20 if same_observation else .08):
@@ -287,7 +328,8 @@ class Detector:
                     # not reuse the same ID unless its own current box matches.
                     occupied_elsewhere = any(
                         overlap < .50 or distance > .35 * scale
-                        for occupied in frame_component_boxes.get(existing_id, ())
+                        for occupied in self._component_boxes_by_frame_id.get(
+                            existing_id, ())
                         for overlap, distance, scale, _size_error in (
                             self._component_box_similarity(bbox, occupied),))
                     if same_observation and occupied_elsewhere:
@@ -302,6 +344,9 @@ class Detector:
                     self._last_component_identifier = component_id
             self._component_identity_by_track[track_key] = component_id
         self._component_ids_by_frame_bbox[frame_key] = component_id
+        boxes = self._component_boxes_by_frame_id.setdefault(component_id, [])
+        if bbox not in boxes:
+            boxes.append(bbox)
         return component_id
 
     def observe_components(self, bgr, *, hsv=None, now=None, observation_id=None,
@@ -1143,6 +1188,10 @@ class Detector:
         now = float(now)
         self._last_timestamp = now
         detector_started_at = perf_counter() if pipeline_profile is not None else None
+        # Component memory can be extended between detector calls within one
+        # observation. Rebuild its spatial snapshot once for this call, then
+        # reuse it for every candidate in the descriptor.
+        self._component_memory_match_cache = {}
         detector_profile = ({"descriptor": list(descriptor), "colour": colour,
             "component_cache_hit": False, "component_label_count": 0,
             "candidate_count_before_template": 0, "candidate_count": 0,
@@ -1154,7 +1203,11 @@ class Detector:
             "appearance_feature_ms": 0.0, "appearance_similarity_ms": 0.0,
             "template_matching_ms": 0.0, "appearance_template_ms": 0.0,
             "association_ms": 0.0, "candidate_track_comparison_count": 0,
+            "component_identity_matching_ms": 0.0,
+            "component_identity_lookup_count": 0,
             "potential_candidate_track_pair_count": 0,
+            "association_reused_candidate_count": 0,
+            "association_candidate_count": 0, "association_track_count": 0,
             "eligibility_check_count": 0, "track_history_lookup_count": 0,
             "track_history_lookup_avoided_count": 0,
             "cost_calculation_count": 0, "eligibility_check_ms": 0.0,
@@ -1188,6 +1241,7 @@ class Detector:
         if self._component_frame_token != frame_token:
             self._component_frame_token = frame_token
             self._component_ids_by_frame_bbox = {}
+            self._component_boxes_by_frame_id = {}
         if same_observation_cache and previous_candidate_cache.get("objects") is not None:
             current = list(previous_candidate_cache["objects"])
             if detector_profile is not None:
@@ -1514,6 +1568,28 @@ class Detector:
             if not unchanged_track_reuse:
                 associated.clear()
                 matched.clear()
+        elif (can_increment and previous_candidate_cache is not None and regions and
+                previous_candidate_cache.get("objects")):
+            cached_by_bbox = {}
+            for cached_row, cached_object in zip(
+                    previous_candidate_cache.get("candidates", ()),
+                    previous_candidate_cache.get("objects", ())):
+                cached_by_bbox[tuple(cached_row[4])] = cached_object
+            for index, row in enumerate(candidates):
+                bbox = tuple(row[4])
+                if any(self._boxes_intersect(bbox, region) for region in regions):
+                    continue
+                cached_object = cached_by_bbox.get(bbox)
+                state = states.get(cached_object.id) if cached_object is not None else None
+                if state is not None:
+                    associated[index] = state
+                    matched.add(state.identifier)
+            unchanged_track_reuse = len(associated) == len(candidates)
+        reused_candidate_indices = set(associated)
+        available_track_indices = [index for index, state in enumerate(previous)
+            if state.identifier not in matched]
+        association_candidate_indices = [index for index in range(len(candidates))
+            if index not in reused_candidate_indices]
 
         appearance_started_at = perf_counter() if detector_profile is not None else None
         appearance_scores = [self._appearance_similarity(
@@ -1523,15 +1599,15 @@ class Detector:
         if appearance_started_at is not None:
             detector_profile["appearance_similarity_ms"] += (perf_counter() -
                 appearance_started_at) * 1000.0
-        if candidates and previous and not unchanged_track_reuse:
+        if association_candidate_indices and available_track_indices:
             spatial_query_started_at = perf_counter() if detector_profile is not None else None
             predicted_points = [tuple(float(value) for value in state.state[:2, 0])
                 for state in previous]
             track_slacks = [min(16.0, state.missed * 4.0 +
                 .15 * hypot(state.state[2, 0] / source_scale_x,
                     state.state[3, 0] / source_scale_y)) for state in previous]
-            group_count = min(8, max(1, (len(previous) + 127) // 128))
-            ordered_tracks = sorted(range(len(previous)), key=lambda track_index: (
+            group_count = min(8, max(1, (len(available_track_indices) + 127) // 128))
+            ordered_tracks = sorted(available_track_indices, key=lambda track_index: (
                 previous[track_index].size,
                 track_slacks[track_index], track_index))
             group_width = max(1, (len(ordered_tracks) + group_count - 1) // group_count)
@@ -1545,8 +1621,10 @@ class Detector:
                     cKDTree([predicted_points[i] for i in track_indices]),
                     maximum_track_size, maximum_prediction_slack))
             spatial_query_results = 0
-            candidate_points = np.asarray([row[0] for row in candidates], dtype=float)
-            candidate_diameters = [row[1] for row in candidates]
+            candidate_points = np.asarray([candidates[index][0]
+                for index in association_candidate_indices], dtype=float)
+            candidate_diameters = [candidates[index][1]
+                for index in association_candidate_indices]
             comparisons = 0
             eligibility_checks = 0
             cost_calculations = 0
@@ -1558,15 +1636,16 @@ class Detector:
                     max(14.0, min(limit,
                     1.5 * (working_candidates[index][1] + maximum_track_size) +
                         12.0)) + maximum_prediction_slack)
-                    for index in range(len(candidate_diameters))],
+                    for index in association_candidate_indices],
                     dtype=float)
                 nearby_by_candidate = spatial_index.query_ball_point(
                     candidate_points, radii)
-                for index, nearby_tracks in enumerate(nearby_by_candidate):
+                for query_index, nearby_tracks in enumerate(nearby_by_candidate):
+                    index = association_candidate_indices[query_index]
                     spatial_query_results += len(nearby_tracks)
                     comparisons += len(nearby_tracks)
                     point = candidates[index][0]
-                    diameter = candidate_diameters[index]
+                    diameter = candidates[index][1]
                     for local_track_index in nearby_tracks:
                         eligibility_started_at = (perf_counter()
                             if detector_profile is not None else None)
@@ -1624,9 +1703,15 @@ class Detector:
             if detector_profile is not None:
                 detector_profile["candidate_track_comparison_count"] = comparisons
                 detector_profile["potential_candidate_track_pair_count"] = (
-                    len(candidates) * len(previous))
+                    len(association_candidate_indices) * len(available_track_indices))
                 detector_profile["eligibility_check_count"] = eligibility_checks
                 detector_profile["cost_calculation_count"] = cost_calculations
+                detector_profile["association_reused_candidate_count"] = len(
+                    reused_candidate_indices)
+                detector_profile["association_candidate_count"] = len(
+                    association_candidate_indices)
+                detector_profile["association_track_count"] = len(
+                    available_track_indices)
                 detector_profile["track_history_lookup_avoided_count"] = max(
                     0, cost_calculations - len(previous))
             if spatial_query_started_at is not None:
@@ -1636,6 +1721,13 @@ class Detector:
                 detector_profile["spatial_query_group_count"] = len(spatial_groups)
         elif detector_profile is not None:
             detector_profile["spatial_query_ms"] = 0.0
+            detector_profile["potential_candidate_track_pair_count"] = 0
+            detector_profile["association_reused_candidate_count"] = len(
+                reused_candidate_indices)
+            detector_profile["association_candidate_count"] = len(
+                association_candidate_indices)
+            detector_profile["association_track_count"] = len(
+                available_track_indices)
         if include_appearance_signature:
             for index in range(len(candidates)):
                 appearance_for(index)
@@ -1696,8 +1788,14 @@ class Detector:
                 displacement_end_at = now
             signature = (appearance_data[index][1]
                 if include_appearance_signature else None)
+            component_identity_started_at = (perf_counter()
+                if detector_profile is not None else None)
             component_id = self._component_id_for(descriptor, state.identifier, bbox,
                 now=now, observation_id=observation_id)
+            if component_identity_started_at is not None:
+                detector_profile["component_identity_matching_ms"] += (
+                    perf_counter() - component_identity_started_at) * 1000.0
+                detector_profile["component_identity_lookup_count"] += 1
             origin = candidate_origins_by_index[index]
             source_observation_id = origin.get("source_observation_id")
             detected_at = origin.get("detected_at", now)
@@ -1792,6 +1890,9 @@ class Detector:
                 detector_started_at) * 1000.0
             p06_profile.update({"descriptor": list(descriptor),
                 "candidate_count": len(candidates), "track_count": len(previous),
+                "association_candidate_count": len(association_candidate_indices),
+                "association_reused_candidate_count": len(reused_candidate_indices),
+                "association_track_count": len(available_track_indices),
                 "eligible_pair_count": sum(len(edges) for edges in candidate_edges),
                 "spatial_query_result_count": int(detector_profile.get(
                     "spatial_query_result_count", 0)),
@@ -1799,7 +1900,10 @@ class Detector:
                     "spatial_query_group_count", 0)),
                 "association_algorithm": ("unchanged_track_identity_reuse"
                     if unchanged_track_reuse else
+                    "partial_unchanged_track_identity_reuse"
+                    if reused_candidate_indices else
                     "deterministic_local_matching")})
             pipeline_profile.setdefault("p06_calls", []).append(p06_profile)
             pipeline_profile.setdefault(f"{profile_stage}_calls", []).append(detector_profile)
+        self._component_memory_match_cache = None
         return current

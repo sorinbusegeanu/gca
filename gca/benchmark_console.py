@@ -67,6 +67,7 @@ def write_step3_operation_timing_report(
         ("p03_template_matching_ms", "P03 full-frame template matching"),
         ("p03_appearance_similarity_ms", "P03 appearance similarity"),
         ("p03_association_ms", "P03 detector association"),
+        ("p03_component_identity_matching_ms", "P03 physical component identity matching"),
         ("p03_eligibility_check_ms", "P03 association eligibility checks"),
         ("p03_track_history_lookup_ms", "P03 track-history lookup"),
         ("p03_cost_calculation_ms", "P03 association cost calculation"),
@@ -158,6 +159,15 @@ def write_step3_operation_timing_report(
                         "eligible_pair_count": sum(float(row.get(
                             "eligible_pair_count", 0.0)) for row in p06_calls
                             if isinstance(row, Mapping)),
+                        "association_candidate_count": sum(float(row.get(
+                            "association_candidate_count", 0.0)) for row in p06_calls
+                            if isinstance(row, Mapping)),
+                        "association_reused_candidate_count": sum(float(row.get(
+                            "association_reused_candidate_count", 0.0)) for row in p06_calls
+                            if isinstance(row, Mapping)),
+                        "association_track_count": sum(float(row.get(
+                            "association_track_count", 0.0)) for row in p06_calls
+                            if isinstance(row, Mapping)),
                         "spatial_query_result_count": sum(float(row.get(
                             "spatial_query_result_count", 0.0)) for row in p06_calls
                             if isinstance(row, Mapping)),
@@ -195,6 +205,7 @@ def write_step3_operation_timing_report(
                         "descriptor_filter_ms", "shape_size_validation_ms",
                         "appearance_feature_ms", "appearance_template_ms",
                         "template_matching_ms", "appearance_similarity_ms", "association_ms",
+                        "component_identity_matching_ms",
                         "eligibility_check_ms", "track_history_lookup_ms",
                         "cost_calculation_ms", "assignment_preparation_ms")
                     for field in p03_fields:
@@ -215,6 +226,9 @@ def write_step3_operation_timing_report(
                             if isinstance(row, Mapping))
                         for field in ("candidate_track_comparison_count",
                             "potential_candidate_track_pair_count",
+                            "association_reused_candidate_count",
+                            "association_candidate_count", "association_track_count",
+                            "component_identity_lookup_count",
                             "spatial_query_result_count", "eligibility_check_count",
                             "track_history_lookup_count",
                             "track_history_lookup_avoided_count",
@@ -308,7 +322,9 @@ def write_step3_operation_timing_report(
                 sums = {field: sum(row.get(field, 0.0) for row in workloads) /
                     len(workloads) for field in ("candidate_count", "track_count",
                         "spatial_query_result_count", "spatial_query_group_count",
-                        "eligible_pair_count", "component_count")}
+                        "eligible_pair_count", "association_candidate_count",
+                        "association_reused_candidate_count", "association_track_count",
+                        "component_count")}
                 maxima = {field: max((row.get(field, 0.0) for row in workloads),
                     default=0.0) for field in ("max_component_candidates",
                         "max_component_tracks", "max_assignment_rows",
@@ -320,6 +336,9 @@ def write_step3_operation_timing_report(
                         ("spatial_query_result_count", "Spatial-query results"),
                         ("spatial_query_group_count", "Spatial-query groups"),
                         ("eligible_pair_count", "Eligible pairs"),
+                        ("association_candidate_count", "Candidates requiring association"),
+                        ("association_reused_candidate_count", "Candidates reusing association"),
+                        ("association_track_count", "Tracks considered for association"),
                         ("component_count", "Connected components")):
                     if field == "component_count" and sums[field] == 0:
                         continue
@@ -343,6 +362,10 @@ def write_step3_operation_timing_report(
                 association_measures = (
                     ("candidate_track_comparison_count", "Candidate-track comparisons"),
                     ("potential_candidate_track_pair_count", "Potential candidate-track pairs"),
+                    ("association_candidate_count", "Candidates requiring association"),
+                    ("association_reused_candidate_count", "Candidates reusing association"),
+                    ("association_track_count", "Tracks considered for association"),
+                    ("component_identity_lookup_count", "Physical component identity lookups"),
                     ("spatial_query_result_count", "Spatial-query results"),
                     ("eligibility_check_count", "Eligibility checks"),
                     ("track_history_lookup_count", "Track-history lookups"),

@@ -502,6 +502,35 @@ def test_incremental_detector_changed_region_matches_full_detection(monkeypatch)
         (item.id, item.bbox, item.confidence) for item in expected]
 
 
+def test_incremental_detection_reuses_unchanged_track_associations(monkeypatch):
+    first = np.zeros((240, 320, 3), np.uint8)
+    second = np.zeros_like(first)
+    for image, moved_x in ((first, 90), (second, 94)):
+        cv2.circle(image, (moved_x, 100), 10, (0, 255, 0), -1)
+        cv2.circle(image, (235, 165), 10, (0, 255, 0), -1)
+    descriptor = ("green", "round", "small")
+    incremental, full = Detector(), Detector()
+    full.incremental_detection_enabled = False
+    incremental.detect(first, descriptor, now=1.0)
+    full.detect(first, descriptor, now=1.0)
+
+    profile = {"p03_calls": [], "p06_calls": []}
+    actual = incremental.detect(second, descriptor, now=1.1,
+        observation_id="changed", pipeline_profile=profile)
+    expected = full.detect(second, descriptor, now=1.1,
+        observation_id="changed")
+
+    by_box = lambda rows: sorted((item.id, item.component_id, item.bbox,
+        item.confidence, item.displacement) for item in rows)
+    assert by_box(actual) == by_box(expected)
+    call = profile["p03_calls"][0]
+    assert call["association_reused_candidate_count"] == 1
+    assert call["association_candidate_count"] == 1
+    assert call["association_track_count"] == 1
+    assert profile["p06_calls"][0]["association_algorithm"] == \
+        "partial_unchanged_track_identity_reuse"
+
+
 def test_incremental_detector_reuses_shape_and_appearance_for_stable_components(monkeypatch):
     frame = np.zeros((240, 320, 3), np.uint8)
     cv2.circle(frame, (90, 100), 10, (0, 255, 0), -1)
@@ -1176,6 +1205,41 @@ def test_tracking_uncertainty_reuses_current_player_descriptor_candidates(monkey
     assert profile["p04"]["motion_candidate_source"] == "shared_descriptor_candidates"
     assert len(shared) == 1
     assert shared[0]
+
+
+def test_visually_continuous_player_identity_survives_wrong_way_action_feedback(monkeypatch):
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    controller.player = Object(5, (100.0, 100.0), 20.0, .95, None,
+        bbox=(90, 90, 20, 20), component_id=100)
+    controller.last_player_point = (100.0, 100.0)
+    controller.track_id = 5
+    controller.track_component_id = 100
+    controller.track_votes = {100: 2.0}
+    controller.inconsistent_actions = 2
+    controller.action_intervals["wrong-way"] = (1.0, 1.1)
+    candidate = Object(5, (96.0, 100.0), 20.0, .95, (-4.0, 0.0),
+        displacement_start_at=1.0,
+        displacement_end_at=1.1, bbox=(86, 90, 20, 20),
+        component_id=100, observation_id="obs-2", source_observation_id="obs-2")
+    monkeypatch.setattr(controller.detector, "detect",
+        lambda *args, **kwargs: [candidate])
+    monkeypatch.setattr(controller, "_motion_player_for_observation",
+        lambda *args, **kwargs: None)
+
+    controller.observe(_frame(), 1.1,
+        previous_step={"keys": ["ArrowRight"], "duration_ms": 100},
+        previous_action_id="wrong-way", physical="completed",
+        action_dispatch_confirmed=True, diagnostics=True)
+
+    assert controller.player is not None
+    assert controller.player.component_id == 100
+    assert controller.track_component_id == 100
+    assert controller.track_id == 5
+    assert controller.reacquisition_pending is False
+    assert controller.tracking_identity_reset_reason is None
 
 
 def test_incremental_frame_histories_are_isolated_by_resolution():
@@ -9921,7 +9985,7 @@ def test_action_correlated_motion_disambiguates_player_descriptor_candidates():
     assert cpu._player([wrong, correct], ("ArrowRight",)).id == correct.id
 
 
-def test_inconsistent_confirmed_movement_reduces_localization_confidence_and_reacquires():
+def test_inconsistent_movement_reduces_confidence_without_dropping_continuous_identity():
     from agents._gcav4.behaviour import BehaviourController
 
     cpu = BehaviourController()
@@ -9933,16 +9997,9 @@ def test_inconsistent_confirmed_movement_reduces_localization_confidence_and_rea
             previous_action_id=f"move-{index}" if index else None,
             physical="completed" if index else None)
     assert cpu.tracking_confidence < .5
-    assert cpu.player is None
-    from agents._gcav4.perception import Object
-    def correlated_player(_objects, _keys, action_interval=None):
-        cpu.last_descriptor_action_alignment = 1.0
-        cpu.track_votes[99] = 2.0
-        return Object(99, (145, 100), 14, .9, (10, 0), bbox=(138, 93, 14, 14))
-    cpu._player = correlated_player
-    cpu.observe(_frame((145, 100)), 1.4, previous_step=_step("ArrowRight"),
-        previous_action_id="reacquire", physical="completed")
-    assert cpu.player is not None and cpu.player.confidence >= .6
+    assert cpu.player is not None
+    assert cpu.player.component_id == cpu.track_component_id
+    assert cpu.reacquisition_pending is False
 
 
 def test_reliable_confirmed_movement_updates_validated_effect():
@@ -10010,7 +10067,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.87-GCA-Starter"
+    assert label == "V4.5.90-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

@@ -10094,3 +10094,30 @@ _VERSION_EXECUTION_PROFILES["V4.5.87-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.87"}
+_VERSION_EXECUTION_PROFILES["V4.5.88-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.87-GCA-Starter"],
+    "starter_version": "V4.5.88",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.87-GCA-Starter"]["profile_description"] +
+        "; V4.5.88 reuses unchanged candidate-track associations in incremental frames"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.88"}
+_VERSION_EXECUTION_PROFILES["V4.5.89-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.88-GCA-Starter"],
+    "starter_version": "V4.5.89",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.88-GCA-Starter"]["profile_description"] +
+        "; V4.5.89 preserves a visually continuous player identity despite inconsistent action displacement"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.89"}
+_VERSION_EXECUTION_PROFILES["V4.5.90-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.89-GCA-Starter"],
+    "starter_version": "V4.5.90",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.89-GCA-Starter"]["profile_description"] +
+        "; V4.5.90 spatially indexes component memory for P03 identity matching"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.90"}
