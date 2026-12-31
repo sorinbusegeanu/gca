@@ -1,200 +1,144 @@
 # GCA V4 architecture
 
-**Scope:** The independent GCA V4 agent in `agents/_gcav4/`, registered as V4.5.2. This document describes the current runtime architecture; Git records implementation history.
-
 ## 1. Purpose and principles
 
-GCA V4 is a **generalist browser-game agent** designed to maximize score from public game rules and screenshots. The strategic LLM interprets the game and supplies persistent behavioural guidance; the CPU observes current frames, chooses and executes individual actions, and learns from outcomes. LLM response latency therefore does not determine movement timing.
+GCA V4 is an independent generalist gaming agent that maximizes game score using public game rules, available controls, screenshots and execution feedback.
 
-- **Independent version:** V4 has its own agent package, copied at inception from V3.x. Both versions may evolve independently. The game runtime, action dispatcher, and ABTI benchmark remain shared infrastructure.
-- **Descriptor-based strategy:** The strategic LLM defines gameplay object classes by colour, shape and size, and assigns each class a behaviour and priority. The CPU independently detects, localizes and tracks individual instances of those classes, then decides how to move.
-- **Current-frame decisions:** The CPU re-detects player and targets after action effects are observed rather than following stale LLM coordinates or movement sequences.
-- **Exploration always available:** UCB selects actions before valid guidance exists and contributes to selection thereafter.
-- **Game-independent mechanisms:** The same perception, action selection, navigation, and feedback mechanisms apply across games. Blarglike is the initial end-to-end validation game.
+- **Strategic reasoning:** The LLM interprets objectives, identifies gameplay object classes and supplies behavioural guidance.
+- **Native execution:** The CPU localizes objects, selects supported actions and learns from observed outcomes while strategic inference runs asynchronously.
+- **Generalization:** Perception, navigation, learning and execution use shared game-independent mechanisms.
+- **Simplification and reuse:** Shared state and existing mechanisms serve multiple consumers. Each physical component has one authoritative identity in the target perception architecture.
+- **Evidence-driven decisions:** Current observations and confirmed execution outcomes guide actions and strategic updates.
 
-## 2. Runtime components
+## 2. Agent harness
 
-### 2.1 Instructions and memory
+| Building block | Responsibility |
+|---|---|
+| Instructions | Public rules, available controls, strategic system prompt and response contract |
+| Memory | Episode knowledge, persistent strategic lessons, current strategy and CPU perception state |
+| Tools | Visual perception, lifecycle recognition, OCR, spatial evaluation and execution verification |
+| Execution environment | GGA game runtime, screenshot observations, game clock and native input dispatch |
+| Checks | Strategic response validation, visual grounding, source freshness and action-effect verification |
+| Enforcement | Supported controls, lifecycle ownership, CPU action selection and context boundaries |
 
-- **Public game rules and available controls** come from runtime metadata. The CPU initializes supported controls and executes actions; V9 does not define bindings, movement modes or named actions.
-- **System, bootstrap, and dynamic prompts:** `prompt_v9.py` defines V9's strategic responsibilities, four consolidated strategic principles and its five-field incremental contract (`player`, `objects`, `measurements`, `memory`, and `gameplay_failures`). Game identity, rules and controls form the stable episode prompt. The dynamic prompt carries current strategy, recent measurements, execution feedback and memory; chronological screenshots are attached separately. `strategy.py` compacts the complete text request to 3,000 tokens; screenshots are budgeted separately.
-- **Persistent strategic state:** V9 returns only changed player/object descriptions, visible measurements and new knowledge. `Strategy` merges object updates and measurements into CPU state; `BehaviourController` evaluates spatial relationships and executes actions using prioritized behaviours.
-- **Episode and semantic memory:** V4 uses `agents/_gcav4/episode_memory.py` for validated, budgeted episode updates and compaction, and `agents/_gcav4/strategic_memory.py` for bounded persistent lessons. Relevant memory is deduplicated in asynchronous V9 requests. Evaluation and competition open the transferable memory for reading. Training callers can set `gcastarter_training_memory` to `true` in the agent configuration to consolidate lessons backed by verified outcomes at episode completion.
+The GGA runtime provides observations and executes returned actions. GCA V4 owns its policy and gameplay state independently of V3.
 
-### 2.2 Tools
-
-| Tool / mechanism | Responsibility | Current V4.5.2 status |
-|---|---|---|
-| Screenshot observation | Obtain the current rendered frame and source observation ID | Shared runtime, active |
-| OpenCV perception | Named-colour HSV segmentation, confidence-weighted shape/size cues, connected components, learned appearance matching and time-bounded tracking | `perception.py`, active |
-| Start/restart recognition | Identify title, restart and recovery controls from visible text and screen evidence | `start_restart.py`, active |
-| Tesseract OCR | Recognize start/restart text asynchronously and bind results to source frames | `gameplay.py`, active; requires local Tesseract |
-| Strategic LLM | Define gameplay object classes by colour, shape and size; assign behaviour and priority; report visible measurements and add useful knowledge | `strategy.py` and `prompt_v9.py`, active |
-| Native input dispatch | Execute UCB keyboard/mouse actions and target-bound named gameplay actions through the shared GGA runtime | Active; named actions use validated supported keys/buttons |
-| Execution verification | Correlate dispatched actions with execution status and before/after observations | Shared GGA action outcome plus V4 movement and target feedback |
-| Spatial evaluation | Score action-conditioned player-target geometry and route feasibility | Direct bounding-box distance, overlap, interaction range and navigation outcomes |
-| Movement dynamics | Learn displacement, velocity, acceleration, deceleration, momentum and rotation from validated movement | Action-conditioned short-horizon trajectories in `behaviour.py` |
-
-**OCR division of responsibility:** Tesseract handles start/restart; the LLM reads score, resources, and gameplay failure messages. OpenCV handles gameplay objects and movement. PaddleOCR and gameplay-measurement OCR tools are absent from V4.
-
-### 2.3 Execution environment
-
-The official GGA runtime owns game execution, screenshots, allowed controls, action dispatch, and the game clock. The V4 policy is registered separately from the V3 agent. `agents/_gcav4/agent.py` owns the CPU explorer, strategy scheduler, behaviour controller, and episode lifecycle. `agents/_gcav4/gameplay.py` coordinates candidate scoring, action dispatch and score/reward plumbing.
-
-Strategic calls use the configured LLM backend asynchronously; the first request is submitted as soon as active gameplay is established, without waiting for the recurring request interval, and the CPU continues selecting actions during inference. Requests default to four chronological screenshots: the newest frame plus up to three representative earlier frames selected for visual change. The LLM defines reusable gameplay object classes from visual descriptors (colour, shape and size), behaviour and priority. Independently, the CPU detects, localizes and tracks individual object instances in each current frame and uses those observations to choose supported actions. ABTI invokes the game and evaluates raw game score. V4.5.2 gameplay performance is not yet benchmarked.
-
-### 2.4 Control flow
+## 3. Runtime architecture
 
 ```mermaid
 flowchart TD
-  G[Game runtime: screenshot and public rules] --> L[Lifecycle recognition: start / restart]
-  G --> P[OpenCV: player and targets]
-  G --> S[Asynchronous V9 LLM request]
-  S --> V[Validate and install persistent guidance]
-  V --> B[Behavioural attraction / repulsion]
+  G[GGA runtime] --> O[Current observation and action feedback]
+  O --> L[Lifecycle recognition]
+  O --> P[CPU perception]
+  O --> S[Asynchronous strategic LLM]
+  S --> V[Validated strategic state]
+  V --> B[Behaviour evaluation]
   P --> B
-  L --> A{Active gameplay?}
-  A -->|Yes| U[UCB action values]
-  B --> C[Blend behavioural and UCB scores]
-  U --> C
-  C --> E[Select native action]
-  E --> X[Shared input dispatcher]
-  X --> G
-  G --> F[Observed movement, objectives and score]
+  O --> U[UCB exploration and reward]
+  B --> A[CPU action selection]
+  U --> A
+  L --> A
+  A --> G
+  O --> F[Outcome verification]
   F --> U
   F --> S
-  A -->|Start / restart| R[Recovery input]
-  R --> X
+  M[Episode and persistent memory] <--> S
 ```
 
-1. Receive a current frame, context and previous action result.
-2. Recognize lifecycle state and handle a start/restart opportunity when present.
-3. While active, update the CPU explorer and OpenCV-based player/target observations.
-4. Harvest completed V9 inference and atomically apply player/object updates, measurements and new memory; prepare later requests asynchronously. Context invalidation clears lifecycle-bound prompt state while the single in-flight request finishes; stale-context evidence is filtered before application.
-5. Evaluate action-conditioned player-target geometry and short-horizon trajectories, then combine their behavioural value with existing UCB scores.
-6. Dispatch one native action. Observe completion and fresh visual effects before selecting the next discrete movement.
-7. Attribute objective outcomes to their originating action and target; retain uncertain combat/interaction effects until indicator evidence confirms or rejects them.
+Lifecycle recognition determines whether gameplay or recovery owns the controls. During gameplay, the CPU combines behavioural guidance with UCB action values. UCB provides exploration when guidance is unavailable or ineffective. The runtime returns execution feedback and fresh observations for subsequent decisions.
 
-### 2.5 Checks
+Strategic inference uses configurable scheduling, including an initial wait, and a single in-flight request. The CPU continues acting during inference. Confirmed lifecycle transitions establish context boundaries for observations, measurements and action feedback.
 
-- **V9 response validation:** `prompt_v9.validate` checks the five-field incremental schema, visual descriptors, behaviour priorities, bounded measurements, new knowledge and observed gameplay failures. Unsupported fields such as action bindings and behaviour sequences are rejected.
-- **Visual grounding:** Behaviour scoring depends on locating the controlled player and relevant current-frame targets. Multiple matching objects are tracked locally; action-correlated displacement helps disambiguate the player.
-- **Action effectiveness:** The controller separates confirmed input, movement, visual effect, achievement, inconclusive effect and gameplay failure. Resource and combat/interaction evidence is deduplicated and correlated to action, target and measurement interval. The explorer learns from observed reward and verified target outcomes.
-- **Lifecycle and source freshness:** Recovery checks use the current scene or validated screenshot evidence. Context changes require a confirmed lifecycle transition. A response crossing a confirmed restart may update reusable guidance, controls and player identity; measurements, screenshot-derived spatial guidance and action feedback stay bound to their source context.
-- **Execution synchronization:** For discrete movement, the controller waits for movement completion/stability before generating another guided movement. Continuous motion is adjusted from fresh observations.
+## 4. Strategic LLM and memory
 
-### 2.6 Enforcement
+V9 is the default strategic prompt. The episode context contains game identity, rules and controls. Dynamic requests contain current strategy, measurements, execution feedback and relevant memory, with chronological screenshots attached separately.
 
-- The CPU owns action selection and the dispatcher executes only permitted native controls.
-- Validated V9 object behaviours and priorities affect native CPU action scores. Controls come from game metadata and the LLM does not provide action bindings or executable code.
-- The lifecycle controller determines when recovery inputs have ownership; gameplay actions run when active.
-- UCB remains available whenever guidance is absent, ungrounded or ineffective.
-- Episode activation clears strategic request state, player tracks, movement feedback, score baselines and lifecycle OCR evidence. The action history prioritizes pending feedback and recent unmeasured executions within its 512-record capacity. Debug request records are persisted at dispatch and linked to completion, failure, truncation or cancellation by request ID.
-- V4 owns its runtime behaviour and execution path. It reuses validated episode and semantic memory utilities by interface; V3 gameplay controllers are not runtime dependencies.
-
-## 3. V9 strategic response contract
-
-The five-field contract in `prompt_v9.py` currently contains:
-
-| Field | Meaning |
+| V9 response field | Responsibility |
 |---|---|
-| `player` | Optional visual identity/descriptor update |
-| `objects` | Incremental object class updates keyed by stable ID, with visual descriptors, a behaviour, priority, an indicator-to-expected-change mapping, or removal flag |
-| `measurements` | Finite numeric objective values, using null when unreadable |
-| `memory` | New useful knowledge as bounded text entries; the CPU deduplicates and retains existing knowledge |
-| `gameplay_failures` | Visible failures as bounded descriptions with an `observed` flag; only observed entries enter gameplay feedback |
+| `player` | Visual player descriptor: colour, shape and size |
+| `objects` | Incremental object-class definitions and updates by class ID, including visual descriptors, behaviour, priority and expected indicator effects |
+| `measurements` | Current numeric objective indicators; null represents unreadable values |
+| `memory` | New reusable gameplay knowledge |
+| `gameplay_failures` | Structured visible failure observations |
 
-The configured `--max-words` budget applies to cumulative new `memory` text. Structured player and object definitions, measurements, and gameplay failures use their own field limits.
+Object behaviours are approach, collect, avoid, attack and interact. Validated incremental updates merge into persistent strategic state. The CPU resolves individual instances and selects native controls.
 
-The LLM returns incremental class and strategy updates, not isolated movement commands or instance coordinates. `Strategy.submit` sends the newest screenshot and up to three selected prior screenshots by default; `Strategy.harvest` validates and applies valid response items independently. Each object update defines or changes a class using its visual descriptor (colour, shape and size), behaviour and priority, with optional indicator-to-expected-change mapping or removal. The CPU independently matches those class descriptors against current frames and maintains instance detections and tracks for navigation. Repeated definitions with the same visual descriptor and behaviour consolidate into one CPU guidance class. Invalid descriptors and measurement entries are discarded individually while valid updates remain applicable.
+Episode memory retains relevant knowledge within its budget. Persistent strategic memory supplies reusable lessons across episodes; training configuration permits consolidation of lessons supported by verified outcomes.
 
-## 4. CPU perception, navigation and learning
+## 5. CPU perception
 
-### 4.1 Component-centric perception — target architecture
+### 5.1 Current architecture
 
-**Status:** Planned implementation. The existing runtime description below remains applicable until the refactoring is implemented.
+OpenCV perception uses HSV colour segmentation, connected components, geometric shape and size matching, appearance matching and spatial tracking. Frame differences identify changed regions; descriptor-specific caches reuse unchanged candidates and periodic full-frame reconciliation refreshes detection.
 
-**Principles:** Simplification and reuse. Make the existing `component_memory` the primary perception data structure. Reuse existing colour segmentation, component extraction, grouping, spatial association, frame-delta processing and lifecycle mechanisms.
+The existing `component_memory` associates physical component IDs with bounding boxes, colour, descriptors and semantic information. Descriptor-local tracking and association precede registry updates. Broad motion discovery uses the same detector with colour-only descriptors, optionally at reduced resolution, and converts positions to screenshot coordinates.
 
-The registry holds one record per physical component: persistent component ID, bounding box in screenshot coordinates, colour, shape, observed displacement, last seen and associated LLM descriptors. Existing tracking and cached visual attributes support these records.
+Player localization combines visual descriptors with action-correlated movement. Camera-motion estimation supports interpretation of observed displacement.
+
+### 5.2 Target architecture: component-centric perception
+
+The existing component registry becomes the authoritative source of physical components for perception, player localization and gameplay object identification.
 
 ```mermaid
 flowchart TD
   F[Current screenshot] --> D[Frame delta and changed regions]
-  D --> E[Extract and associate affected components]
+  D --> E[Shared component extraction and association]
   E --> R[Persistent component registry]
   R --> P[Player localization and motion evidence]
   R --> O[Descriptor matching and object identification]
-  P --> B[Existing behaviour evaluation]
+  P --> B[Behaviour evaluation]
   O --> B
 ```
 
-Implementation stages:
+Each physical component has one persistent record:
 
-1. **Shared component extraction:** Extract physical components once per required colour and region for an observation. Populate the existing registry before descriptor filtering. Reuse existing grouping and association.
-2. **Incremental registry updates:** Reuse unchanged records and identities directly. Update moved, changed, newly visible and disappeared components using existing frame-delta and lifecycle mechanisms. Retain periodic full-frame reconciliation.
-3. **Shared consumers:** Descriptor detection and motion detection consume the same registered components and observed displacement. Consolidate overlapping descriptor-specific detection, tracking and cache responsibilities into the registry.
-
-Validate each stage against the matched four-game baseline using P00–P10 and the existing gameplay effectiveness metrics. P00 measures elapsed time from GGA providing the screenshot to GCA returning the action to GGA.
-
-Shape recognition, fragment grouping and player-localization accuracy improvements follow separately after the shared pipeline is operational and benchmarked.
-
-### 4.2 Existing perception, navigation and learning
-
-
-`perception.py` maps named colours to HSV ranges, segments pixels with OpenCV, finds connected components, and uses shape and size as confidence modifiers. It incrementally reuses detections in unchanged screenshot regions and periodically reconciles the full frame. Component IDs are shared across matching descriptors; the behaviour controller uses them for player continuity and duplicate-target consolidation. Track identity can be reacquired through short visual gaps using the elapsed-time bound. `behaviour.py` locates the player by colour/shape/size, fixed screen anchor or cursor; for multiple visual matches it uses recent movement correlations and shared component displacement. Camera phase correlation runs when grayscale frame-delta coverage indicates widespread movement.
-
-For each action candidate, `BehaviourController.evaluate` scores a predicted trajectory against direct player-target geometry. Distance to target bounds drives attraction, threat repulsion and interaction range; approach scoring favours entering a target region, while avoid scoring measures displacement from the occupied region and player footprint. Strategic priority, target confidence and Kalman forecast uncertainty weight each target's direct action effect. Navigation independently handles known blocked locations. The controller also publishes player-relative position, bearing, region distance, relative velocity and forecast uncertainty. Confirmed actions update action-conditioned displacement, velocity, acceleration/deceleration, momentum and rotation samples. `combine_scores` retains the existing normalized UCB/behaviour arbitration.
-
-`Detector.detect` predicts each descriptor-local track with a constant-velocity Kalman state and actual elapsed time between observations. A spatial index proposes nearby tracks; deterministic local matching consumes the lowest-cost eligible candidate-track edges, using predicted distance, bounding-box overlap, size and available appearance similarity. Its Kalman update maintains a consistent position, velocity and covariance posterior using Joseph covariance stabilization. Track metadata includes persistent ID, position, velocity, confidence, age, last observation time and uncertainty; missed detections remain available for reacquisition within a 2.5-second bound. Action-correlated player identification remains in the behaviour controller.
-
-The persistent detector ID is authoritative in behaviour evaluation. When a selected or failed target is validly reassociated to a new detector ID, target progress, failure, pending evidence and action references move to that ID one-to-one; the `Object` ID is not rewritten. Previously resolved IDs stay resolved, while a newly created detector ID remains a distinct target.
-
-`BehaviourController.observe` tracks completed movement, blocked controls, target movement and outcomes. Reliable player positions become nodes in an episode-local directed transition graph. Confirmed transitions retain their control inputs and observed execution costs; failed transitions mark a local direction blocked. Traversal costs incorporate action duration, accumulated node revisit counts and active obstacle pressure. When adaptive spatial resolution crosses its rebuild threshold, movement edges, blocked directions, frontier visits, oscillation history, and node visit totals are rebuilt against the same cell size; colliding old cells' visit counts are summed. Immediate target-distance change drives per-action progress; cumulative progress is tracked separately, and reversals following an improvement count as no sustained progress. Confirmed input with reliable localization but no displacement is reported as blocked movement and increases the affected target's failure count. Proximity (`reached`) is navigation feedback only and does not resolve collection or clear recovery failures; repeated near-target no-progress actions build toward recovery.
-
-Navigation remains reactive while direct movement makes progress, the target moves, or precise positioning is needed. Moving-target classification uses confidence-weighted velocity in screen units per second rather than per-observation displacement, so the decision is stable across observation rates. After a blocked direction, confirmed stagnation or a repeated closed transition cycle, NetworkX A* searches known traversable transitions toward the selected target. If A* can reach only the current node during recovery, frontier exploration selects a reachable alternative probe even when the player is close to the target; proximity feedback does not clear recovery eligibility or confirm collection. A* excludes active blocked and oscillating controls and penalizes revisited or obstacle-constrained nodes; target attraction ranks reachable target-adjacent goals. Frontier travel costs share one shortest-path traversal per planning cycle and reuse obstacle pressure computed for the graph. Equivalent prediction horizons reuse one navigation plan across CPU candidate actions. Predicted target positions and final mouse coordinates are clamped to the playable viewport. During A* or frontier recovery, CPU arbitration selects among viable actions matching the recovery route, so UCB exploration cannot cancel a recovery decision. Updated movement evidence can invalidate a route and trigger replanning.
-
-The CPU revalidates current object positions against each observation, evaluates spatial relationships and selects supported actions using behavioural priorities and learned action values.
-
-## 5. Reward and feedback
-
-The CPU explorer maintains UCB statistics and receives game outcome and visual evidence. V9 reports visible objective measurements; `Strategy.harvest` validates and forwards source-bound values into gameplay reward plumbing. The score is cumulative, with a last valid reading retained when a new measurement is null, subject to episode/context resets. The LLM does not report gameplay failures as a separate text field.
-
-Behaviour feedback includes immediate and cumulative distance progress, proximity, blocked movement, localization confidence and target-specific outcomes. Equivalent outcomes are sent as counts while recent achievements, failures and recovery state remain available. Collection and interaction outcomes use current visual evidence and objective changes. Resource deltas and target rewards are deduplicated by request/action identity. Critical-resource urgency remains separate from ordinary strategic priority. V9 evaluates this feedback asynchronously while the CPU continues acting.
-
-The CPU's gameplay perception independently detects, localizes and tracks individual object instances from each current frame; strategic class descriptors guide class-specific behaviour and priority weighting without supplying instance locations. Fresh detections and tracks supply locations for navigation. Expected indicator changes are evaluated only against measurement deltas correlated with target actions, and unevaluable effects do not remove otherwise valid guidance. Gameplay perception, navigation and controls remain CPU driven.
-
-## 6. Design decisions D01–D09
-
-| Decision | V4 rule |
+| Attribute | Meaning |
 |---|---|
-| D01 — Object descriptions | Use named colours with optional shape/size; CPU resolves HSV ranges and multiple matches. |
-| D02 — Player location | Support `visual`, `fixed`, and `cursor` modes; use action correlation when visual matches are ambiguous. |
-| D03 — Reliability | Continuously validate player, targets and controls; attenuate repeatedly ineffective guidance. |
-| D04 — Arbitration | Blend normalized UCB and behavioural scores; use UCB throughout gameplay. |
-| D05 — Guidance | LLM supplies `collect`, `avoid`, `approach`, `attack`, `interact`, and independent `shoot` guidance; each behavioural target carries a 0–1 priority used immediately by CPU scoring. |
-| D06 — Controls | LLM interprets rules into supported controls; CPU learns action effects from observed frames. |
-| D07 — Navigation | Use reactive movement for sustained progress and moving targets, NetworkX A* over confirmed transitions with visit/obstacle costs, and frontier exploration when no known route is available. During recovery, choose a viable route control and validate each executed transition visually. |
-| D08 — Progress | Use observed distance, disappearance, score/resource, combat and interaction changes to assess effectiveness; continue persistent goals after individual successes. |
-| D09 — Synchronization | Observe, select, execute and re-observe; synchronize discrete movement, adjust continuous movement and shooting using current feedback. |
+| Component ID | Physical identity |
+| Bounding box | Position and dimensions in screenshot coordinates |
+| Colour and shape | Visual attributes |
+| Displacement | Observed movement |
+| Last seen | Observation and lifecycle information |
+| LLM associations | Matching strategic descriptors and object classes |
 
-## 7. Package ownership
+Existing segmentation, grouping, spatial association, tracking and lifecycle mechanisms maintain the registry. Existing cached visual attributes support identification.
+
+Components are extracted once per required colour and affected region. Unchanged components retain their records and associations; moved or changed components receive updated geometry or visual attributes. New components enter the registry, disappeared components update their lifecycle state, and reappearing components can recover their identity through existing association mechanisms. Periodic full-frame reconciliation maintains consistency.
+
+Descriptor matching and motion detection consume the same registered components. Tracking and association operate on physical identity; multiple strategic descriptors may refer to one component. Descriptor evaluation uses registered visual attributes and is refreshed when relevant component attributes or strategic definitions change.
+
+## 6. Behaviour, navigation and learning
+
+The CPU evaluates current player-target geometry, observed movement and strategic priorities to score supported action candidates. Approach, collection, avoidance, attack and interaction use the relevant distance, overlap, range and expected effects. Action-conditioned movement models estimate displacement and short-horizon trajectories.
+
+Reactive navigation handles ordinary movement. Confirmed transitions form an episode-local navigation graph; blocked movement and stagnation can trigger A* route recovery or frontier exploration. Current observations validate movement and target positions.
+
+UCB and behavioural scores jointly determine the selected action. Execution feedback distinguishes confirmed input, displacement, visual effects and objective outcomes. Reward incorporates valid score measurements and verified target effects. The last valid score is retained when a measurement is unreadable, subject to context resets.
+
+## 7. Tools, checks and enforcement
+
+| Mechanism | Responsibility |
+|---|---|
+| Visual perception | Identify and track physical components and gameplay objects |
+| Lifecycle recognition | Recognize start, restart and recovery opportunities |
+| Tesseract OCR | Asynchronous lifecycle text recognition tied to source observations |
+| Strategic visual interpretation | Read score, resources and gameplay failures |
+| Spatial evaluation | Evaluate player-target relationships and action effects |
+| Execution verification | Associate dispatched actions with observed outcomes |
+
+Strategic responses are validated before application. Visual grounding uses current component observations and action-correlated evidence. Source-bound measurements and feedback respect confirmed lifecycle boundaries. The CPU selects supported native controls, with lifecycle recovery taking ownership when required. Discrete movement uses execution feedback before subsequent guided movement; continuous movement uses fresh observations.
+
+## 8. Package ownership
 
 | File | Responsibility |
 |---|---|
-| `agent.py` | Top-level V4 policy, lifecycle, backend and episode-memory wiring |
-| `prompt_v9.py` | V9 prompt, five-field incremental response contract and validation |
-| `strategy.py` | Asynchronous requests, atomic response application, outcome attribution and memory updates |
-| `perception.py` | OpenCV colour/shape/size detection, global association and Kalman tracks |
-| `behaviour.py` | Spatial costs, learned movement dynamics, navigation, sequence execution and verified target feedback |
-| `cpu.py` | Native UCB explorer and reward bookkeeping |
-| `gameplay.py` | Per-frame lifecycle coordination, candidate scoring, native dispatch and reward measurement |
-| `start_restart.py` | Lifecycle recognition and recovery decisions |
-| `episode_memory.py` | Validated episode entries, budgets, deduplication and compaction |
-| `strategic_memory.py` | Persistent semantic lesson retrieval and consolidation |
-
-V4 consumes only permitted screenshot observations, public controls and execution feedback for gameplay decisions. It does not import V3 gameplay controllers or generated script executors.
-
-## 8. Validation status
-
-V4.5.2 has focused regression coverage for V9 incremental response application, first-active request scheduling, screenshot selection and feedback aggregation. Named actions remain available only through V8. Gameplay score impact for the V9 prompt simplification has not been benchmarked.
+| `agent.py` | Policy, configuration, lifecycle and component wiring |
+| `gameplay.py` | Observation processing, action selection, lifecycle coordination and reward plumbing |
+| `perception.py` | Component extraction, visual matching, tracking and registry |
+| `behaviour.py` | Player localization, movement models, spatial evaluation, navigation and target feedback |
+| `cpu.py` | UCB exploration and reward statistics |
+| `strategy.py` | Asynchronous strategic requests and validated state updates |
+| `prompt_v9.py` | Default strategic instructions and response contract |
+| `start_restart.py` | Lifecycle recognition and recovery |
+| `episode_memory.py` | Episode knowledge and compaction |
+| `strategic_memory.py` | Persistent strategic knowledge |
