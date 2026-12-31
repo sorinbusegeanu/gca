@@ -10315,4 +10315,12 @@ _VERSION_EXECUTION_PROFILES["V4.5.112-GCA-Starter"] = {
         + "; V4.5.112 completes progressive motion localization, shared component identity, selective tracking, and stationary region processing"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.112"}
+_VERSION_EXECUTION_PROFILES["V4.5.113-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.112-GCA-Starter"],
+    "starter_version": "V4.5.113",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.112-GCA-Starter"]["profile_description"]
+        + "; V4.5.113 completes cumulative staged localization, selective batch component association, and indexed one-to-one environment region updates"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.113"}

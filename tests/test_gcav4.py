@@ -17,7 +17,7 @@ def test_component_memory_uses_detector_identity_and_descriptor_association():
     assert len(detected) == 1
     component = detected[0]
     memory = detector.component_memory[component.component_id]
-    assert component.component_id != component.id
+    assert component.component_id == component.id
     assert memory["component_id"] == component.component_id
     assert memory["bbox"] == component.bbox
     assert memory["colour"] == "green"
@@ -204,10 +204,10 @@ def test_descriptor_detection_populates_complete_visible_colour_registry_first(
     assert calls == 1
     current = [record for record in detector.component_memory.values()
         if record.get("component_observation_id") == "registry-first"]
-    assert len(current) == 2
-    assert sum(isinstance(record.get("physical_object"), Object)
-        for record in current) == 1
-    assert sum(bool(record.get("lightweight")) for record in current) == 1
+    lightweight = list(detector.lightweight_component_records.values())
+    assert len(current) == 1
+    assert len(lightweight) == 1
+    assert all(record.get("component_id") is None for record in lightweight)
     assert detector._component_registry_observation_by_colour["green"] == \
         ((1.0, "registry-first"), id(next(iter(
             detector._incremental_frame_streams.values()))["context"]))
@@ -853,10 +853,8 @@ def test_changed_region_extraction_is_shared_across_descriptors_of_one_colour(
     assert extracted_shapes[0] != second.shape[:2]
     assert profiles[0]["incremental_mode"] == "changed_regions"
     assert profiles[1]["incremental_mode"] == "changed_regions"
-    registry_population = next(row for row in profile_rows[0] if
-        row["descriptor"] == ["green", None, None])
-    assert registry_population["changed_region_count"] == 2
-    assert registry_population["component_extraction_ms"] > 0.0
+    assert len(profile_rows[0]) == len(profile_rows[1]) == 1
+    assert len(extracted_shapes) == profiles[0]["changed_region_count"]
 
 
 def test_colour_delta_is_combined_before_shared_component_region_expansion(monkeypatch):
@@ -1042,11 +1040,11 @@ def test_incremental_detection_reuses_unchanged_track_associations(monkeypatch):
     assert by_box(actual) == by_box(expected)
     call = next(row for row in profile["p03_calls"]
         if row["descriptor"] == list(descriptor))
-    assert call["association_reused_candidate_count"] == 1
-    assert call["association_candidate_count"] == 1
-    assert call["association_track_count"] == 1
+    assert call["association_reused_candidate_count"] == 2
+    assert call["association_candidate_count"] == 0
+    assert call["association_track_count"] == 0
     assert profile["p06_calls"][0]["association_algorithm"] == \
-        "partial_unchanged_track_identity_reuse"
+        "shared_component_registry"
 
 
 def test_incremental_detector_reuses_shape_and_appearance_for_stable_components(monkeypatch):
@@ -1192,7 +1190,7 @@ def test_detector_reuses_colour_components_without_changing_descriptor_results(m
                 for obj in expected_rows]
 
 
-def test_observation_populates_shared_component_registry_before_descriptor_filtering(
+def test_observation_defers_persistent_registry_association_until_after_filtering(
         monkeypatch):
     from collections import Counter
 
@@ -1225,7 +1223,9 @@ def test_observation_populates_shared_component_registry_before_descriptor_filte
     assert Counter(extracted_colours) == Counter({
         "yellow": 1, "orange": 1, "red": 1})
     assert descriptor_registry_counts
-    assert all(count > 0 for count in descriptor_registry_counts)
+    assert all(count == 0 for count in descriptor_registry_counts)
+    assert any(record.get("physical_object") is not None
+        for record in controller.detector.component_memory.values())
 
 
 def test_physical_components_are_registered_before_descriptor_filtering_and_reused():
@@ -1249,6 +1249,22 @@ def test_physical_components_are_registered_before_descriptor_filtering_and_reus
         for record in detector.component_memory.values())
     assert all(record.get("visual_attributes", {}).get("area", 0) >= 18
         for record in detector.component_memory.values())
+
+
+def test_rejected_components_remain_lightweight_and_unassociated():
+    frame = np.zeros((220, 320, 3), np.uint8)
+    cv2.circle(frame, (60, 100), 7, (0, 255, 0), -1)
+    cv2.rectangle(frame, (180, 95), (260, 105), (0, 255, 0), -1)
+    detector = Detector()
+
+    accepted = detector.detect(frame, ("green", "round", "small"),
+        now=1.0, observation_id="selective-registration")
+
+    assert len(accepted) == 1
+    assert accepted[0].bbox[0] < 100
+    assert len(detector.component_memory) == 1
+    assert tuple(next(iter(detector.component_memory.values()))["bbox"]) == \
+        accepted[0].bbox
 
 
 def test_detector_reuses_component_geometry_and_appearance_features(monkeypatch):
@@ -1307,16 +1323,15 @@ def test_detector_pipeline_profile_records_descriptor_and_assignment_work():
 
     assert len(first) == len(second) == 2
     assert [row["descriptor"] for row in profile["p03_calls"]] == [
-        ["orange", None, None], ["orange", None, None],
-        ["orange", "round", "small"]]
+        ["orange", None, None], ["orange", "round", "small"]]
     assert all(row["candidate_count"] == 2 for row in profile["p03_calls"])
     assert profile["p03_calls"][0]["component_extraction_ms"] >= 0
-    assert profile["p03_calls"][2].get("component_extraction_ms", 0) == 0
+    assert profile["p03_calls"][1].get("component_extraction_ms", 0) == 0
     assert len(profile["p06_calls"]) == 2
     assert profile["p06_calls"][0]["candidate_count"] == 2
     assert profile["p06_calls"][0]["eligible_pair_count"] == 0
     assert profile["p06_calls"][0]["association_algorithm"] == \
-        "deterministic_local_matching"
+        "partial_unchanged_track_identity_reuse"
     assert profile["p06_calls"][0]["local_matching_count"] == 0
 
 
@@ -1374,9 +1389,7 @@ def test_p06_batches_candidate_queries_per_spatial_group(monkeypatch):
 
     detector.detect(frame_b, descriptor, now=1.1)
 
-    assert query_shapes
-    assert all(ndim == 2 for ndim, _count in query_shapes)
-    assert max(count for _ndim, count in query_shapes) > 1
+    assert not query_shapes
 
 
 def test_p06_grouped_spatial_queries_keep_all_exactly_eligible_associations(monkeypatch):
@@ -1417,9 +1430,9 @@ def test_p06_grouped_spatial_queries_keep_all_exactly_eligible_associations(monk
 
     assert [(item.id, item.point, item.confidence, item.bbox) for item in actual] == [
         (item.id, item.point, item.confidence, item.bbox) for item in expected]
-    assert profile["p06_calls"][0]["spatial_query_group_count"] > 1
-    assert profile["p06_calls"][0]["eligible_pair_count"] == \
-        reference_profile["p06_calls"][0]["eligible_pair_count"]
+    assert profile["p06_calls"][0]["association_algorithm"] == \
+        "shared_component_registry"
+    assert profile["p06_calls"][0]["spatial_query_group_count"] == 0
 
 
 def test_p04_conditional_motion_runs_for_uncertain_identity_and_skips_stable_tracking():
@@ -1886,12 +1899,8 @@ def test_incremental_frame_histories_are_isolated_by_resolution():
     second = detector.detect(source_frames[1], ("green", "round", "small"),
         now=1.1, observation_id="obs-2", pipeline_profile=next_profile)
 
-    raw_call = next(row for row in next_profile["p03_calls"]
-        if row["descriptor"] == ["green", None, None])
     descriptor_call = next(row for row in next_profile["p03_calls"]
         if row["descriptor"] == ["green", "round", "small"])
-    assert raw_call["incremental_mode"] == "changed_regions"
-    assert raw_call["incremental_fallback_reason"] is None
     assert descriptor_call["incremental_mode"] == "changed_regions"
     assert first and second
     assert second[0].id == first[0].id
@@ -2113,7 +2122,7 @@ def test_player_motion_votes_decay_during_temporary_component_occlusion():
     controller.track_votes = {7007: 2.0, 7008: .5}
 
     assert controller._player([], ()) is None
-    assert controller.track_votes == pytest.approx({7007: 1.7, 7008: .425})
+    assert controller.track_votes == pytest.approx({7007: 2.0, 7008: .5})
 
 
 def test_right_click_observation_target_is_passed_to_motion_localization(monkeypatch):
@@ -3753,6 +3762,60 @@ def test_motion_vote_is_added_once_per_observation():
     assert cpu.motion_votes[44][0] == pytest.approx(first)
 
 
+def test_motion_discovery_advances_after_three_confirmed_unresolved_observations():
+    from agents._gcav4.behaviour import BehaviourController
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.motion_votes[44] = (1.25, frozenset({(1, 0)}))
+    for index in range(3):
+        cpu.now = 1.0 + index * .1
+        cpu.observation_id = f"stage-{index}"
+        frame = np.zeros((120, 160, 3), np.uint8)
+        kwargs = dict(hsv=np.zeros_like(frame), component_cache={},
+            template_mask_cache={}, template_gray_cache={}, appearance_cache={},
+            colours=("yellow",), shared_candidates=[], discovery_stage=1)
+        cpu._motion_player_for_observation(frame, ["ArrowRight"],
+            (cpu.now - .1, cpu.now), **kwargs)
+        if index == 0:
+            cpu._motion_player_for_observation(frame, ["ArrowRight"],
+                (cpu.now - .1, cpu.now), **kwargs)
+            assert cpu.motion_stage_failure_count == 1
+
+    assert cpu.motion_discovery_stage == 2
+    assert cpu.motion_stage_failure_count == 0
+    assert cpu.motion_votes[44] == (1.25, frozenset({(1, 0)}))
+
+
+def test_motion_stage_candidate_population_is_cumulative_and_deduplicated():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu._localization_diagnostics_enabled = True
+    cpu.observation_id, cpu.now = "cumulative-motion", 2.0
+    frame = np.zeros((120, 160, 3), np.uint8)
+    shared = Object(1, (20, 20), 10, .5, None, component_id=101)
+    yellow = Object(2, (40, 20), 10, .5, None, component_id=102)
+    red = Object(3, (60, 20), 10, .5, None, component_id=103)
+    blue = Object(4, (80, 20), 10, .5, None, component_id=104)
+    def components_for_colours(_frame, **kwargs):
+        by_colour = {"yellow": yellow, "red": red, "blue": blue}
+        return tuple(by_colour[colour] for colour in kwargs["colours"]
+            if colour in by_colour)
+    cpu.detector.observe_components = components_for_colours
+    cpu._motion_player_for_observation(frame, (), None,
+        hsv=np.zeros_like(frame), component_cache={}, template_mask_cache={},
+        template_gray_cache={}, appearance_cache={}, colours=("yellow",),
+        shared_candidates=(shared,), discovery_stage=4,
+        registered_colours=("red",))
+
+    assert {key.removeprefix("motion:")
+        for key in cpu._localization_candidate_details} == {
+            "101", "102", "103", "104"}
+
+
 def test_registry_distinguishes_screen_and_camera_relative_stationarity():
     detector = Detector()
     detector.camera_displacement = (5.0, 0.0)
@@ -3767,6 +3830,104 @@ def test_registry_distinguishes_screen_and_camera_relative_stationarity():
     assert second["component_id"] == component_id
     assert second["screen_stationary"] is False
     assert second["camera_relative_stationary"] is True
+
+
+def test_environment_region_split_assigns_previous_identity_to_one_group():
+    detector = Detector()
+    detector.environment_regions = {77: {"region_id": 77, "colour": "green",
+        "stationarity": "screen", "component_ids": (1, 2, 3, 4),
+        "bbox": (0, 30, 40, 6), "last_seen_observation": 1.0}}
+    detector._environment_component_snapshots = {"green": {
+        1: ((0, 30, 10, 6), "screen", (0.0, 0.0)),
+        2: ((10, 30, 10, 6), "screen", (0.0, 0.0)),
+        3: ((20, 30, 10, 6), "screen", (0.0, 0.0)),
+        4: ((30, 30, 10, 6), "screen", (0.0, 0.0))}}
+    for component_id, x in ((1, 0), (2, 10), (3, 100), (4, 110)):
+        detector.component_memory[component_id] = {"component_id": component_id,
+            "colour": "green", "component_kind": "colour",
+            "bbox": (x, 30, 10, 6), "pixel_area": 60,
+            "screen_stationary": True, "camera_relative_stationary": False,
+            "component_observation_id": "split", "registered_displacement": (0, 0)}
+
+    detector._refresh_environment_regions("green", 1.1, "split")
+    regions = [region for region in detector.environment_regions.values()
+        if region["colour"] == "green"]
+
+    assert len(regions) == 2
+    assert sum(region["region_id"] == 77 for region in regions) == 1
+    assert len({region["region_id"] for region in regions}) == 2
+
+
+def test_environment_region_merge_retires_superseded_identity():
+    detector = Detector()
+    detector.environment_regions = {
+        21: {"region_id": 21, "colour": "green", "stationarity": "screen",
+            "component_ids": (1, 2), "bbox": (0, 30, 20, 6),
+            "last_seen_observation": 1.0},
+        22: {"region_id": 22, "colour": "green", "stationarity": "screen",
+            "component_ids": (3, 4), "bbox": (100, 30, 20, 6),
+            "last_seen_observation": 1.0}}
+    detector._environment_component_snapshots = {"green": {
+        1: ((0, 30, 10, 6), "screen", (0.0, 0.0)),
+        2: ((10, 30, 10, 6), "screen", (0.0, 0.0)),
+        3: ((100, 30, 10, 6), "screen", (0.0, 0.0)),
+        4: ((110, 30, 10, 6), "screen", (0.0, 0.0))}}
+    for component_id, x in ((1, 0), (2, 10), (3, 20), (4, 30)):
+        detector.component_memory[component_id] = {"component_id": component_id,
+            "colour": "green", "component_kind": "colour",
+            "bbox": (x, 30, 10, 6), "pixel_area": 60,
+            "screen_stationary": True, "camera_relative_stationary": False,
+            "component_observation_id": "merge", "registered_displacement": (0, 0)}
+
+    detector._refresh_environment_regions("green", 1.1, "merge")
+    regions = [region for region in detector.environment_regions.values()
+        if region["colour"] == "green"]
+
+    assert len(regions) == 1
+    assert set(regions[0]["component_ids"]) == {1, 2, 3, 4}
+    assert regions[0]["region_id"] in {21, 22}
+
+
+def test_environment_region_identity_is_not_reused_across_stationarity_classes():
+    detector = Detector()
+    detector.environment_regions = {31: {"region_id": 31, "colour": "green",
+        "stationarity": "screen", "component_ids": (1, 2),
+        "bbox": (0, 30, 20, 6), "last_seen_observation": 1.0}}
+    detector._environment_component_snapshots = {"green": {
+        1: ((0, 30, 10, 6), "screen", (0.0, 0.0)),
+        2: ((10, 30, 10, 6), "screen", (0.0, 0.0))}}
+    for component_id, x in ((1, 0), (2, 10)):
+        detector.component_memory[component_id] = {"component_id": component_id,
+            "colour": "green", "component_kind": "colour",
+            "bbox": (x, 30, 10, 6), "pixel_area": 60,
+            "screen_stationary": False, "camera_relative_stationary": True,
+            "component_observation_id": "camera", "registered_displacement": (0, 0)}
+
+    detector._refresh_environment_regions("green", 1.1, "camera")
+    regions = [region for region in detector.environment_regions.values()
+        if region["colour"] == "green"]
+
+    assert len(regions) == 1
+    assert regions[0]["stationarity"] == "camera"
+    assert regions[0]["region_id"] != 31
+
+
+def test_physical_batch_assignment_resolves_competing_ids_one_to_one():
+    detector = Detector()
+    first = detector._register_physical_component("green", (0, 20, 20, 20),
+        area=300, now=1.0, observation_id="before")
+    second = detector._register_physical_component("green", (32, 20, 20, 20),
+        area=300, now=1.0, observation_id="before")
+    detector._component_ids_by_frame_bbox = {}
+    detector._component_boxes_by_frame_id = {}
+
+    assigned = detector._associate_physical_component_batch([
+        ("green", (15, 20, 20, 20), 300, "colour"),
+        ("green", (-8, 20, 20, 20), 300, "colour")],
+        now=1.1, observation_id="after")
+
+    assert assigned == [second["component_id"], first["component_id"]]
+    assert len(set(assigned)) == 2
 
 
 def test_registered_displacement_and_stationarity_use_timestamps_without_ids():
@@ -3818,18 +3979,15 @@ def test_colour_prepopulation_keeps_lightweight_records_until_promotion():
     light = detector.observe_components(frame, now=1.0,
         observation_id="light-o1", colours=("green",), max_width=260,
         track=False)
-    component_id = light[0].component_id
-    record = detector.component_memory[component_id]
-
-    assert record["lightweight"] is True
-    assert record.get("physical_object") is None
-    assert record.get("visual_fingerprint") is None
+    assert light[0].component_id is None
+    assert not detector.component_memory
 
     promoted = detector.observe_components(frame, now=1.0,
         observation_id="light-o1", colours=("green",), max_width=260,
         track=True)
 
-    assert promoted[0].component_id == component_id
+    component_id = promoted[0].component_id
+    assert component_id is not None
     assert detector.component_memory[component_id]["physical_object"] is promoted[0]
     assert detector.component_memory[component_id]["visual_fingerprint"] is not None
 
@@ -11185,20 +11343,18 @@ def test_motion_evidence_corrects_ambiguous_player_colour():
     cpu = BehaviourController()
     cpu.install(_strategy(colour="cyan"))
     cpu.observe(_frame(), 1.0)
-    cpu.observe(_frame((160, 100)), 1.1, previous_step=_step("ArrowRight"),
-                previous_action_id="move-right", physical="completed")
-    cpu.observe(_frame((160, 90)), 1.2, previous_step=_step("ArrowUp"),
-                previous_action_id="move-up", physical="completed")
-    cpu.observe(_frame((170, 90)), 1.3, previous_step=_step("ArrowRight"),
-                previous_action_id="move-right-2", physical="completed")
-    cpu.observe(_frame((170, 80)), 1.4, previous_step=_step("ArrowUp"),
-                previous_action_id="move-up-2", physical="completed")
-    cpu.observe(_frame((180, 80)), 1.5, previous_step=_step("ArrowRight"),
-                previous_action_id="move-right-3", physical="completed")
-    cpu.observe(_frame((180, 70)), 1.6, previous_step=_step("ArrowUp"),
-                previous_action_id="move-up-3", physical="completed")
+    moves = [((160, 100), "ArrowRight"), ((160, 90), "ArrowUp"),
+        ((170, 90), "ArrowRight"), ((170, 80), "ArrowUp"),
+        ((180, 80), "ArrowRight"), ((180, 70), "ArrowUp"),
+        ((190, 70), "ArrowRight"), ((190, 60), "ArrowUp"),
+        ((200, 60), "ArrowRight"), ((200, 50), "ArrowUp"),
+        ((210, 50), "ArrowRight"), ((210, 40), "ArrowUp")]
+    for index, (position, key) in enumerate(moves):
+        cpu.observe(_frame(position), 1.1 + index * .1,
+            previous_step=_step(key), previous_action_id=f"move-{index}",
+            physical="completed")
     assert cpu.localization_source == "action_correlated"
-    assert cpu.player.point == (180, 70)
+    assert cpu.player.point == (210, 40)
 
 
 def test_fixed_and_confirmed_cursor_localization():
@@ -11223,7 +11379,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.112-GCA-Starter"
+    assert label == "V4.5.113-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
