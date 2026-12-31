@@ -195,6 +195,7 @@ class Detector:
         self._component_frame_token = None
         self._component_registry_observation_by_colour = {}
         self._component_registry_source_fingerprint = {}
+        self.camera_displacement = None
         self._shared_working_frame_token = None
         self._shared_working_frame = None
         self._shared_working_hsv = None
@@ -441,6 +442,11 @@ class Detector:
         bbox = tuple(int(value) for value in bbox)
         component_id = self._component_identity_by_track.get(track_key)
         if component_id is not None:
+            record = self.component_memory.get(component_id)
+            if record is not None and record.get("colour") not in (None, colour):
+                self._component_identity_by_track.pop(track_key, None)
+                component_id = None
+        if component_id is not None:
             occupied_boxes = self._component_boxes_by_frame_id.get(component_id, ())
             if any(not self._component_occupancy_matches(bbox, occupied)
                     for occupied in occupied_boxes):
@@ -635,6 +641,7 @@ class Detector:
         bbox = tuple(int(value) for value in bbox)
         frame_key = (colour, bbox)
         component_id = self._component_ids_by_frame_bbox.get(frame_key)
+        index_changed = component_id is None
         if component_id is None:
             current_observation_id = (str(observation_id)
                 if observation_id is not None else None)
@@ -668,7 +675,8 @@ class Detector:
                 component_id = next(self.component_ids)
                 self._last_component_identifier = component_id
         self._component_ids_by_frame_bbox[frame_key] = component_id
-        self._registered_component_spatial_cache.pop(colour, None)
+        if index_changed:
+            self._registered_component_spatial_cache.pop(colour, None)
         boxes = self._component_boxes_by_frame_id.setdefault(component_id, [])
         if bbox not in boxes:
             boxes.append(bbox)
@@ -686,10 +694,14 @@ class Detector:
         previous_bbox = tuple(record.get("bbox") or ())
         previous_area = record.get("pixel_area")
         previous_fingerprint = record.get("visual_fingerprint")
+        previous_seen_at = record.get("last_seen_observation")
+        previous_seen_id = record.get("physical_observation_id")
         visual_changed = (previous_bbox != bbox or previous_area is None or
             int(previous_area) != int(area) or
             (previous_fingerprint is not None and visual_fingerprint is not None and
                 previous_fingerprint != visual_fingerprint))
+        if visual_changed and not index_changed:
+            self._registered_component_spatial_cache.pop(colour, None)
         attributes = dict(record.get("visual_attributes") or {})
         if visual_changed:
             attributes["shape_features"] = None
@@ -707,6 +719,39 @@ class Detector:
                 if visual_fingerprint is not None else {}),
             "visual_attributes": {**attributes, "width": bbox[2],
                 "height": bbox[3], "area": int(area)}})
+        previous_observation = record.get("physical_observation_id")
+        same_geometry = (previous_bbox == bbox and previous_area is not None and
+            int(previous_area) == int(area))
+        record["stationary_observation_count"] = (
+            int(record.get("stationary_observation_count", 0)) + 1
+            if same_geometry and previous_observation != current_observation_id
+            else 0 if not same_geometry else int(
+                record.get("stationary_observation_count", 0)))
+        record["screen_stationary"] = record["stationary_observation_count"] >= 2
+        record["camera_relative_stationary"] = False
+        record["physical_observation_id"] = current_observation_id
+        record["physical_observation_timestamp"] = float(now)
+        if (len(previous_bbox) == 4 and previous_seen_at is not None and
+                previous_seen_id != current_observation_id):
+            old_point = (previous_bbox[0] + previous_bbox[2] * .5,
+                previous_bbox[1] + previous_bbox[3] * .5)
+            new_point = (bbox[0] + bbox[2] * .5, bbox[1] + bbox[3] * .5)
+            registry_delta = (new_point[0] - old_point[0],
+                new_point[1] - old_point[1])
+            camera_delta = self.camera_displacement
+            record["camera_relative_stationary"] = bool(camera_delta is not None and
+                hypot(registry_delta[0] - float(camera_delta[0]),
+                    registry_delta[1] - float(camera_delta[1])) <= 2.0)
+            physical = record.get("physical_object")
+            if isinstance(physical, Object):
+                record["physical_object"] = replace(physical, point=new_point,
+                    displacement=registry_delta,
+                    displacement_start_at=float(previous_seen_at),
+                    displacement_end_at=float(now), bbox=bbox,
+                    component_id=component_id)
+            record["registered_displacement"] = registry_delta
+            record["registered_displacement_start_at"] = float(previous_seen_at)
+            record["registered_displacement_end_at"] = float(now)
         return record
 
     @staticmethod
@@ -1330,6 +1375,13 @@ class Detector:
         previous_mask = self._colour_mask(previous_hsv, colour)
         current_mask = self._colour_mask(current_hsv, colour)
         changed = cv2.bitwise_xor(previous_mask, current_mask)
+        # Include appearance changes inside occupied colour pixels. A sprite
+        # can change shade or texture while remaining in the same HSV mask.
+        current_bgr = frame_context.get("current_frame")
+        if current_bgr is not None and current_bgr.shape == previous_frame.shape:
+            pixel_delta = np.any(cv2.absdiff(previous_frame, current_bgr) > 12,
+                axis=2).astype(np.uint8) * cv2.bitwise_or(previous_mask, current_mask)
+            changed = cv2.bitwise_or(changed, pixel_delta)
         if not np.any(changed):
             result = ((), None)
             cache[colour] = result
@@ -1372,12 +1424,17 @@ class Detector:
             return cache[cache_key]
         colour_regions, fallback_reason = self._incremental_colour_delta_regions(
             current_hsv, frame_context, colour)
+        # Compatibility for small direct callers that provide an already
+        # colour-filtered region set without a frame pair. Runtime contexts
+        # always carry both frames and use computed colour-specific deltas.
+        if ("previous_frame" not in frame_context and
+                "regions" in frame_context):
+            colour_regions, fallback_reason = frame_context["regions"], None
         if fallback_reason is not None:
             result = {"regions": None, "fallback_reason": fallback_reason}
             cache[cache_key] = result
             return result
-        regions = list(self._merge_region_boxes((
-            *frame_context.get("regions", ()), *colour_regions)))
+        regions = list(colour_regions)
         if not regions:
             result = {"regions": (), "fallback_reason": None}
             cache[cache_key] = result
@@ -1436,7 +1493,6 @@ class Detector:
         if same_frame:
             return context
         sequence += 1
-        height, width = bgr.shape[:2]
         full_frame = (not self.incremental_detection_enabled or previous is None or
             previous.shape != bgr.shape or
             sequence % max(1,
@@ -1445,31 +1501,11 @@ class Detector:
             "initial_or_resize" if previous is None or previous.shape != bgr.shape else
             "periodic_reconcile" if sequence % max(1,
                 self.incremental_full_reconcile_interval) == 0 else None)
+        # Decide incrementality against each colour mask in
+        # _shared_incremental_regions(). Global pixel changes include unrelated
+        # animation and camera effects and must not force every colour to rescan.
         regions = ()
         changed_fraction = 1.0 if full_frame else 0.0
-        if not full_frame:
-            difference = cv2.absdiff(previous, bgr)
-            changed = np.any(difference > 12, axis=2).astype(np.uint8)
-            changed = cv2.dilate(changed, np.ones((3, 3), np.uint8), iterations=1)
-            changed_fraction = float(np.count_nonzero(changed)) / max(1, width * height)
-            if changed_fraction > .35:
-                full_frame, reason = True, "large_frame_delta"
-            elif np.any(changed):
-                count_labels, _labels, stats, _centres = cv2.connectedComponentsWithStats(changed)
-                margin = 12
-                boxes = []
-                for index in range(1, count_labels):
-                    x, y, box_width, box_height, area = map(int, stats[index])
-                    if area < 2:
-                        continue
-                    left, top = max(0, x - margin), max(0, y - margin)
-                    right = min(width, x + box_width + margin)
-                    bottom = min(height, y + box_height + margin)
-                    boxes.append((left, top, right - left, bottom - top))
-                regions = self._merge_region_boxes(boxes)
-                region_fraction = sum(box[2] * box[3] for box in regions) / max(1, width * height)
-                if len(regions) > 48 or region_fraction > .45:
-                    full_frame, reason, regions = True, "large_or_fragmented_delta", ()
         context = {"observation_id": now, "observation_token": observation_token,
             "source_observation_id": (str(observation_id)
                 if observation_id is not None else None),
@@ -1479,7 +1515,8 @@ class Detector:
             # not by the private copy retained for frame-delta analysis.
             "previous_frame_identity": (context.get("frame_identity")
                 if context is not None else None),
-            "previous_frame": previous, "regions": regions, "full_frame": full_frame,
+            "previous_frame": previous, "current_frame": bgr,
+            "regions": regions, "full_frame": full_frame,
             "reason": reason, "changed_fraction": changed_fraction}
         self._incremental_frame_streams[stream_key] = {
             "frame": bgr.copy(), "observation": now, "context": context,

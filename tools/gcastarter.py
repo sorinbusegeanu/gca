@@ -466,7 +466,25 @@ def _publish_screen_history(output: Path) -> tuple[str | None, str | None, str]:
         local_page = Path(output) / "html" / game_id / "screen_prompt_history.html"
         local_page.parent.mkdir(parents=True, exist_ok=True)
         local_page.write_text(page, encoding="utf-8")
-        write_history_zip(local_page, local_page.with_suffix(".zip"))
+        episode_match = re.match(
+            rf"^{re.escape(Path(output).name)}_(r\d+_\d+)_", debug_dir.name)
+        trace_path = None
+        if episode_match:
+            episode_prefix = (f"{Path(output).name}_{episode_match.group(1)}_"
+                f"{game_id}_")
+            episode_dirs = [path for path in
+                (Path(output) / "episodes").glob(f"{episode_prefix}*")
+                if path.is_dir()]
+            if len(episode_dirs) == 1:
+                trace_path = episode_dirs[0] / "trace.jsonl"
+            else:
+                print(f"ZIP attachment error: expected one episode for {game_id} "
+                      f"({episode_prefix}), found {len(episode_dirs)}", flush=True)
+        else:
+            print(f"ZIP attachment error: could not identify episode for {game_id} "
+                  f"from {debug_dir.name}", flush=True)
+        write_history_zip(local_page, local_page.with_suffix(".zip"),
+            config_path=Path(output) / "config.json", trace_path=trace_path)
         generated.append(((debug_dir / "events.jsonl").stat().st_mtime_ns,
             game_id, local_page))
 

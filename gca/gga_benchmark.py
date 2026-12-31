@@ -10283,4 +10283,28 @@ _VERSION_EXECUTION_PROFILES["V4.5.108-GCA-Starter"] = {
         + "; V4.5.108 shares current registered components across motion localization, preserves descriptor-independent fragment group identity, and aligns confidence and displacement gates"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.108"}
+_VERSION_EXECUTION_PROFILES["V4.5.109-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.108-GCA-Starter"],
+    "starter_version": "V4.5.109",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.108-GCA-Starter"]["profile_description"]
+        + "; V4.5.109 embeds original screenshot bytes in generated HTML histories and their ZIP downloads"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V4.5.110-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.109-GCA-Starter"],
+    "starter_version": "V4.5.110",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.109-GCA-Starter"]["profile_description"]
+        + "; V4.5.110 adds the run configuration and matching episode trace to each HTML history ZIP"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V4.5.111-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.110-GCA-Starter"],
+    "starter_version": "V4.5.111",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.110-GCA-Starter"]["profile_description"]
+        + "; V4.5.111 corrects incremental colour processing and action-correlated player localization"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.111"}

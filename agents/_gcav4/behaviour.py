@@ -162,6 +162,8 @@ class BehaviourController:
         self.last_descriptor_continuity_confirmed = False
         self.motion_votes = {}
         self.motion_id = None
+        self._last_motion_vote_observation_token = None
+        self._last_player_vote_observation_token = None
         self.motion_baseline_observed = False
         self.localization_source = None
         self.last_localization_diagnostics = None
@@ -270,8 +272,8 @@ class BehaviourController:
             # Action-correlated component evidence is descriptor-independent.
             # Keep it through an LLM descriptor update so reacquisition can
             # resolve the new description against existing physical identities.
-            self.motion_votes = {identity: (score * .85, history)
-                for identity, (score, history) in self.motion_votes.items()}
+            # Motion evidence belongs to physical component IDs and survives
+            # descriptor changes. Decay it once on a new eligible observation.
             self.last_player_point = None
             self.tracking_confidence = 1.0
             self.inconsistent_actions = 0
@@ -813,8 +815,12 @@ class BehaviourController:
         self.last_descriptor_continuity_confirmed = False
         # Keep evidence across brief occlusion, but let absent components lose
         # influence at the same per-observation rate as present tracks.
-        self.track_votes = {identity: score * .85
-            for identity, score in self.track_votes.items()}
+        vote_token = (self.observation_id if self.observation_id is not None
+            else float(self.now))
+        if vote_token != self._last_player_vote_observation_token:
+            self.track_votes = {identity: score * .85
+                for identity, score in self.track_votes.items()}
+            self._last_player_vote_observation_token = vote_token
         if not objects:
             self.last_descriptor_action_alignment = 0.0
             return None
@@ -955,20 +961,70 @@ class BehaviourController:
             if context is not None else None)
         shared_candidates = (context.get("shared_candidates")
             if reuse_observation else None)
+        primary_colours = (tuple(context.get("colours", COLOURS))
+            if reuse_observation else COLOURS)
         candidates = (list(shared_candidates) if shared_candidates is not None else
             list(self.detector.observe_components(small, hsv=hsv,
                 now=self.now, observation_id=self.observation_id,
-                colours=(context.get("colours", COLOURS)
-                    if reuse_observation else COLOURS),
+                colours=primary_colours,
                 operation_timings_ms=operation_timings_ms,
                 component_cache=component_cache,
                 template_mask_cache=template_mask_cache,
                 template_gray_cache=template_gray_cache,
                 appearance_cache=appearance_cache,
                 pipeline_profile=pipeline_profile, profile_stage="p04")))
-        if not keys and mouse_target is None:
+        # Search the descriptor colour first. Other colours are useful only
+        # when the registered primary candidates cannot explain the confirmed
+        # action with fresh displacement evidence.
+        expected_direction = None
+        movement = self._movement_bindings() if keys else ()
+        if movement:
+            expected_direction = tuple(sum(DIRECTION[row["direction"]][axis]
+                for row in movement if row["key"] in keys) for axis in (0, 1))
+        def explains_action(item):
+            delta = item.displacement
+            if (action_interval is None or delta is None or
+                    not self._displacement_matches_interval(item, action_interval)):
+                return False
+            minimum, maximum = self._motion_displacement_bounds(item, frame.shape)
+            magnitude = hypot(*delta)
+            direction = expected_direction
+            if direction is None and mouse_target is not None:
+                previous_point = tuple(point - movement for point, movement in
+                    zip(item.point, delta))
+                toward_target = tuple(target - point for target, point in
+                    zip(mouse_target, previous_point))
+                target_distance = hypot(*toward_target)
+                direction = (tuple(value / target_distance for value in toward_target)
+                    if target_distance > 1.0 else None)
+            alignment = (sum(a * b for a, b in zip(delta, direction)) /
+                (magnitude * hypot(*direction)) if direction is not None and
+                    magnitude > 0 and hypot(*direction) > 0 else -1.0)
+            return minimum <= magnitude <= maximum and alignment >= .78
+        has_action_evidence = any(explains_action(item) for item in candidates)
+        expansion_colours = (context.get("expansion_colours", ())
+            if reuse_observation else ())
+        if (not has_action_evidence and expansion_colours and
+                (not candidates or action_interval is not None)):
+            extra = self.detector.observe_components(small, hsv=hsv,
+                now=self.now, observation_id=self.observation_id,
+                colours=expansion_colours, operation_timings_ms=operation_timings_ms,
+                component_cache=component_cache,
+                template_mask_cache=template_mask_cache,
+                template_gray_cache=template_gray_cache,
+                appearance_cache=appearance_cache,
+                pipeline_profile=pipeline_profile, profile_stage="p04")
+            known = {_component_id(item) for item in candidates}
+            candidates.extend(item for item in extra if _component_id(item) not in known)
+        observation_token = (self.observation_id if self.observation_id is not None
+            else (float(action_interval[1]) if action_interval is not None
+                else float(self.now)))
+        new_observation = (observation_token !=
+            self._last_motion_vote_observation_token)
+        if new_observation:
             self.motion_votes = {identity: (score * .87, history)
                 for identity, (score, history) in self.motion_votes.items()}
+            self._last_motion_vote_observation_token = observation_token
         if keys or mouse_target is not None:
             directions = self._movement_bindings()
             direction = (tuple(sum(DIRECTION[row["direction"]][axis] for row in directions
@@ -977,14 +1033,11 @@ class BehaviourController:
             if ((direction is not None and hypot(*direction)) or
                     mouse_target is not None):
                 observed_ids = {_component_id(item) for item in candidates}
-                votes = {identity: (score * .87, history)
-                    for identity, (score, history) in self.motion_votes.items()
-                    if identity not in observed_ids}
+                votes = dict(self.motion_votes)
                 for item in candidates:
                     delta = item.displacement
                     identity = _component_id(item)
                     score, history = self.motion_votes.get(identity, (0.0, frozenset()))
-                    score *= .87
                     item_direction = direction
                     if (item_direction is None and mouse_target is not None and
                             delta is not None):
@@ -998,7 +1051,8 @@ class BehaviourController:
                                 for value in toward_target)
                     minimum_displacement, maximum_displacement = \
                         self._motion_displacement_bounds(item, frame.shape)
-                    if (item_direction is not None and
+                    if (new_observation and action_interval is not None and
+                            item_direction is not None and
                             hypot(*item_direction) > 0 and
                             self._displacement_matches_interval(item, action_interval) and
                             delta is not None and minimum_displacement <=
@@ -1101,7 +1155,7 @@ class BehaviourController:
     def _motion_player_for_observation(self, frame, keys, action_interval, *, hsv,
             component_cache, template_mask_cache, template_gray_cache, appearance_cache,
             operation_timings_ms=None, pipeline_profile=None, colours=COLOURS,
-            shared_candidates=None, mouse_target=None):
+            shared_candidates=None, mouse_target=None, expansion_colours=()):
         """Run motion detection with this observation's reusable image work."""
         self._motion_preprocess_context = {
             "frame": frame, "hsv": hsv,
@@ -1110,6 +1164,7 @@ class BehaviourController:
             "template_gray_cache": template_gray_cache,
             "appearance_cache": appearance_cache,
             "colours": tuple(colours),
+            "expansion_colours": tuple(expansion_colours),
             "shared_candidates": shared_candidates,
             "pipeline_profile": pipeline_profile}
         try:
@@ -1303,6 +1358,7 @@ class BehaviourController:
         p02_profile = (pipeline_profile.setdefault("p02", {})
             if pipeline_profile is not None else None)
         gray = self._estimate_camera_motion(frame, profile=p02_profile)
+        self.detector.camera_displacement = self.environment_displacement
         record_operation("camera_motion_ms", camera_started_at)
         descriptor_started_at = (time.perf_counter()
             if operation_timings_ms is not None else None)
@@ -1513,14 +1569,12 @@ class BehaviourController:
             motion_started_at = (time.perf_counter()
                 if run_motion and (operation_timings_ms is not None or
                     pipeline_profile is not None) else None)
-            motion_colours = (COLOURS if reacquisition_pending_before or
-                motion_reason in {"descriptor_missing_or_ambiguous",
-                    "motion_identity_validation"} else
-                (player_descriptor[0],) if descriptor_candidate is not None and
-                    player_descriptor is not None else COLOURS)
+            motion_colours = ((player_descriptor[0],) if player_descriptor is not None
+                else COLOURS)
             shared_motion_candidates = (detections.get(player_descriptor)
-                if motion_reason in {"tracking_uncertain", "action_evidence_validation"} and
-                    descriptor_candidate is not None else None)
+                if player_descriptor is not None else None)
+            if not shared_motion_candidates:
+                shared_motion_candidates = None
             motion_player = (self._motion_player_for_observation(frame, keys,
                 action_interval if motion_action_confirmed else None,
                 hsv=hsv, component_cache=component_cache,
@@ -1529,6 +1583,8 @@ class BehaviourController:
                 appearance_cache=appearance_cache,
                 pipeline_profile=pipeline_profile,
                 colours=motion_colours,
+                expansion_colours=tuple(colour for colour in COLOURS
+                    if colour not in motion_colours),
                 shared_candidates=shared_motion_candidates,
                 **({"mouse_target": mouse_target} if mouse_target is not None else {}),
                 **({"operation_timings_ms": operation_timings_ms}

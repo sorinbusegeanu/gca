@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import html
-from io import BytesIO
 import json
 from pathlib import Path
 import zipfile
@@ -53,25 +52,10 @@ def _image_data_uri(debug_dir: Path, screenshot_ref: Any) -> str | None:
         return None
     extension = candidate.suffix.casefold()
     mime = "image/png" if extension == ".png" else "image/jpeg"
-    try:
-        from PIL import Image
-
-        with Image.open(BytesIO(raw)) as source:
-            image_format = "PNG" if source.format == "PNG" else "JPEG"
-            width, height = source.size
-            resized = source.resize((max(1, round(width * 0.25)),
-                                     max(1, round(height * 0.25))),
-                                    Image.Resampling.LANCZOS)
-            if image_format == "JPEG" and resized.mode not in ("RGB", "L"):
-                resized = resized.convert("RGB")
-            output = BytesIO()
-            resized.save(output, format=image_format, optimize=True,
-                         **({"quality": 80} if image_format == "JPEG" else {}))
-            raw = output.getvalue()
-            mime = "image/png" if image_format == "PNG" else "image/jpeg"
-    except (ImportError, OSError, ValueError):
-        # Preserve unusual or corrupt screenshot files instead of losing them.
-        pass
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        mime = "image/png"
+    elif raw.startswith(b"\xff\xd8"):
+        mime = "image/jpeg"
     encoded = base64.b64encode(raw).decode("ascii")
     return f"data:{mime};base64,{encoded}"
 
@@ -250,11 +234,23 @@ figcaption{{padding:6px 2px}}@media(max-width:900px){{.request-columns{{grid-tem
     return page
 
 
-def write_history_zip(html_path: Path, zip_path: Path) -> Path:
-    """Store one self-contained HTML file in a downloadable ZIP archive."""
+def write_history_zip(html_path: Path, zip_path: Path, *,
+                      config_path: Path | None = None,
+                      trace_path: Path | None = None) -> Path:
+    """Store the HTML history, run configuration and episode trace in a ZIP."""
     html_path, zip_path = Path(html_path), Path(zip_path)
     zip_path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED,
                          compresslevel=6) as archive:
         archive.write(html_path, arcname="screen_prompt_history.html")
+        for source, archive_name in ((config_path, "config.json"),
+                                     (trace_path, "trace.jsonl")):
+            if source is None:
+                continue
+            source = Path(source)
+            try:
+                archive.write(source, arcname=archive_name)
+            except OSError as exc:
+                print(f"ZIP attachment error: could not add {source}: "
+                      f"{type(exc).__name__}: {exc}", flush=True)
     return zip_path

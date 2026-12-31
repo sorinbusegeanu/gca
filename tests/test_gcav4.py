@@ -369,10 +369,12 @@ def test_expanded_region_cache_is_scoped_to_coordinate_context():
     detector.component_memory[component_id] = {"component_id": component_id,
         "colour": "green", "bbox": (15, 15, 20, 20)}
     previous = np.zeros((100, 100, 3), np.uint8)
+    current = previous.copy()
+    cv2.circle(current, (18, 18), 4, (0, 255, 0), -1)
     context = {"previous_frame": previous,
         "previous_hsv": cv2.cvtColor(previous, cv2.COLOR_BGR2HSV),
-        "regions": ((12, 12, 5, 5),), "colour_delta_regions": {}}
-    current_hsv = context["previous_hsv"]
+        "current_frame": current, "regions": (), "colour_delta_regions": {}}
+    current_hsv = cv2.cvtColor(current, cv2.COLOR_BGR2HSV)
 
     full = detector._shared_incremental_regions(context, "green", 100, 100,
         (1.0, 1.0), current_hsv=current_hsv)
@@ -807,8 +809,7 @@ def test_incremental_cache_isolated_between_scaled_and_full_resolution_views(
     detector.observe_components(second, now=1.1, observation_id="o2",
         colours=("green",), max_width=640)
 
-    assert shapes
-    assert all(shape != (384, 640) for shape in shapes)
+    assert shapes == []
 
 
 def test_changed_region_extraction_is_shared_across_descriptors_of_one_colour(
@@ -859,7 +860,8 @@ def test_changed_region_extraction_is_shared_across_descriptors_of_one_colour(
 
 def test_colour_delta_is_combined_before_shared_component_region_expansion(monkeypatch):
     detector = Detector()
-    frame_context = {"regions": ((10, 10, 5, 5),), "colour_delta_regions": {}}
+    frame_context = {"previous_frame": np.zeros((80, 100, 3), np.uint8),
+        "regions": (), "colour_delta_regions": {}}
     detector.component_memory[91] = {
         "component_id": 91, "colour": "green", "bbox": (40, 20, 20, 20)}
     delta_calls = []
@@ -996,6 +998,23 @@ def test_incremental_detector_changed_region_matches_full_detection(monkeypatch)
         for shape in incremental_shapes)
     assert [(item.id, item.bbox, item.confidence) for item in actual] == [
         (item.id, item.bbox, item.confidence) for item in expected]
+
+
+def test_incremental_detector_uses_colour_delta_when_global_frame_changes():
+    first = np.zeros((240, 320, 3), np.uint8)
+    second = np.full_like(first, 35)
+    cv2.circle(first, (90, 100), 10, (0, 255, 0), -1)
+    cv2.circle(second, (94, 102), 10, (0, 255, 0), -1)
+    detector = Detector()
+    descriptor = ("green", "round", "small")
+    detector.detect(first, descriptor, now=1.0, observation_id="first")
+
+    profile = {"p03_calls": [], "p06_calls": []}
+    detector.detect(second, descriptor, now=1.1, observation_id="second",
+        pipeline_profile=profile)
+
+    assert profile["p03_calls"][0]["incremental_mode"] == "changed_regions"
+    assert profile["p03_calls"][0]["incremental_fallback_reason"] is None
 
 
 def test_incremental_detection_reuses_unchanged_track_associations(monkeypatch):
@@ -3700,8 +3719,48 @@ def test_player_descriptor_update_preserves_component_motion_votes():
     cpu.install(updated)
 
     assert cpu.motion_id == 700
-    assert cpu.motion_votes[700][0] == pytest.approx(1.7)
+    assert cpu.motion_votes[700][0] == pytest.approx(2.0)
     assert cpu.action_intervals["confirmed"] == (1.0, 1.2)
+
+
+def test_motion_vote_is_added_once_per_observation():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    cpu.install(_strategy())
+    cpu.now = 1.2
+    cpu.observation_id = "motion-2"
+    candidate = Object(44, (105.0, 100.0), 20.0, .9,
+        displacement=(5.0, 0.0), bbox=(95, 90, 20, 20),
+        displacement_start_at=1.0, displacement_end_at=1.2,
+        component_id=44)
+    frame = np.zeros((200, 300, 3), np.uint8)
+    kwargs = dict(hsv=np.zeros((200, 300, 3), np.uint8),
+        component_cache={}, template_mask_cache={}, template_gray_cache={},
+        appearance_cache={}, colours=("green",), shared_candidates=[candidate])
+    cpu._motion_player_for_observation(frame, ["ArrowRight"], (1.0, 1.2), **kwargs)
+    first = cpu.motion_votes[44][0]
+    cpu._motion_player_for_observation(frame, ["ArrowRight"], (1.0, 1.2), **kwargs)
+
+    assert first == pytest.approx(1.0)
+    assert cpu.motion_votes[44][0] == pytest.approx(first)
+
+
+def test_registry_distinguishes_screen_and_camera_relative_stationarity():
+    detector = Detector()
+    detector.camera_displacement = (5.0, 0.0)
+    first = detector._register_physical_component("green", (20, 30, 10, 10),
+        area=80, now=1.0, observation_id="static-1")
+    component_id = first["component_id"]
+    detector._component_ids_by_frame_bbox = {}
+    detector._component_boxes_by_frame_id = {}
+    second = detector._register_physical_component("green", (25, 30, 10, 10),
+        area=80, now=1.1, observation_id="static-2")
+
+    assert second["component_id"] == component_id
+    assert second["screen_stationary"] is False
+    assert second["camera_relative_stationary"] is True
 
 
 def test_shape_features_include_all_fragment_contours():
@@ -9545,6 +9604,13 @@ def test_html_resolves_nested_prepared_prompt_image_references(tmp_path):
     assert "status started" in page
     assert "data:image/jpeg;base64," in page
     assert "Screenshot file was not retained." not in page
+    import base64
+    import re
+    from io import BytesIO
+    from PIL import Image
+    image_data = re.search(r'data:image/jpeg;base64,([^" ]+)', page).group(1)
+    with Image.open(BytesIO(base64.b64decode(image_data))) as embedded:
+        assert embedded.size == (32, 32)
 
 
 def test_html_loads_response_ref_from_vlm_response_when_application_fails(tmp_path):
@@ -11075,7 +11141,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.108-GCA-Starter"
+    assert label == "V4.5.111-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
