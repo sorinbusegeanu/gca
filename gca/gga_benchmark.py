@@ -10363,4 +10363,20 @@ _VERSION_EXECUTION_PROFILES["V4.5.118-GCA-Starter"] = {
         + "; V4.5.118 requires executed-action confirmation for relocalization motion evidence"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.118"}
+_VERSION_EXECUTION_PROFILES["V4.5.119-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.118-GCA-Starter"],
+    "starter_version": "V4.5.119",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.118-GCA-Starter"]["profile_description"]
+        + "; V4.5.119 validates physical frame provenance and caches gray foreground masks"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V4.5.120-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.119-GCA-Starter"],
+    "starter_version": "V4.5.120",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.119-GCA-Starter"]["profile_description"]
+        + "; V4.5.120 accepts confirmed dispatch with a validated fallback movement interval"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.120"}

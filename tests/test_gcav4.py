@@ -1232,9 +1232,9 @@ def test_detector_reuses_colour_components_without_changing_descriptor_results(m
     original = Detector._connected_colour_components
     calls = []
 
-    def counted(hsv, colour):
+    def counted(hsv, colour, **kwargs):
         calls.append(colour)
-        return original(hsv, colour)
+        return original(hsv, colour, **kwargs)
 
     monkeypatch.setattr(Detector, "_connected_colour_components", staticmethod(counted))
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
@@ -1766,9 +1766,9 @@ def test_motion_pipeline_reuses_same_observation_colour_components(monkeypatch):
     calls = []
     original = Detector._connected_colour_components
 
-    def counted(frame_hsv, colour):
+    def counted(frame_hsv, colour, **kwargs):
         calls.append(colour)
-        return original(frame_hsv, colour)
+        return original(frame_hsv, colour, **kwargs)
 
     monkeypatch.setattr(Detector, "_connected_colour_components", staticmethod(counted))
     controller.detector.detect(frame, ("green", None, None), hsv=hsv, now=1.0,
@@ -4098,6 +4098,63 @@ def test_frame_context_ids_validate_pixels_and_scope_fingerprint_cache(monkeypat
     assert detector._source_frame_fingerprint(frame, changed_context,
         representation="resized") == changed_fingerprint
     assert len(detector._source_frame_fingerprint_cache) == 3
+
+
+def test_descriptor_view_refreshes_physical_object_when_same_observation_pixels_change():
+    detector = Detector()
+    frame = np.zeros((180, 260, 3), np.uint8)
+    cv2.circle(frame, (100, 90), 9, (0, 140, 255), -1)
+    descriptor = ("orange", "round", "small")
+    first = detector.detect(frame, descriptor, now=1.0,
+        observation_id="mutated-frame")
+    assert len(first) == 1
+    first_context_id = detector.component_memory[
+        first[0].component_id]["physical_frame_context_id"]
+
+    frame[:] = 0
+    cv2.circle(frame, (103, 90), 9, (0, 140, 255), -1)
+    second = detector.detect(frame, descriptor, now=1.0,
+        observation_id="mutated-frame")
+
+    assert len(second) == 1
+    assert second[0].component_id == first[0].component_id
+    assert second[0].bbox != first[0].bbox
+    assert second[0].point[0] > first[0].point[0]
+    assert second[0].displacement is None
+    record = detector.component_memory[second[0].component_id]
+    assert record["physical_frame_context_id"] > first_context_id
+    assert record["tracking_state"].last_observed_point == second[0].point
+
+    frame[:] = 0
+    cv2.circle(frame, (108, 90), 9, (0, 140, 255), -1)
+    third = detector.detect(frame, descriptor, now=1.1,
+        observation_id="next-observation")
+    assert third[0].component_id == first[0].component_id
+    assert third[0].displacement == pytest.approx((5.0, 0.0), abs=1.0)
+
+
+def test_gray_foreground_background_discrimination_is_cached_per_frame_context(
+        monkeypatch):
+    detector = Detector()
+    calls = []
+    original = detector._neutral_gray_foreground_mask
+
+    def counted(hsv, mask):
+        calls.append(tuple(hsv.shape[:2]))
+        return original(hsv, mask)
+
+    monkeypatch.setattr(detector, "_neutral_gray_foreground_mask", counted)
+    first_frame = np.full((180, 260, 3), (52, 45, 42), np.uint8)
+    second_frame = first_frame.copy()
+    cv2.circle(second_frame, (140, 90), 14, (175, 168, 151), -1)
+    descriptor = ("gray", "round", "small")
+    detector.detect(first_frame, descriptor, now=1.0,
+        observation_id="gray-context-1")
+    result = detector.detect(second_frame, descriptor, now=1.1,
+        observation_id="gray-context-2")
+
+    assert len(result) == 1
+    assert calls == [(180, 260), (180, 260)]
 
 
 def test_neutral_colour_mask_uses_complete_hsv_value_ranges():
@@ -7705,6 +7762,31 @@ def test_relocalization_does_not_confirm_action_that_never_reached_input():
         observation_id="same-frame-relocalization", relocalization_pass=True)
 
     assert player_calls == [((), None)]
+
+
+def test_confirmed_dispatch_uses_valid_fallback_interval_for_motion_evidence():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    step = _step("ArrowRight")
+    candidate = Object(17, (150, 95), 14, .9, None,
+        bbox=(143, 88, 14, 14))
+    controller.detector.detect = lambda *_args, **_kwargs: [candidate]
+    player_calls = []
+    motion_calls = []
+    controller._player = lambda _objects, keys, interval, **_kwargs: (
+        player_calls.append((keys, interval)) or candidate)
+    controller._motion_player = lambda _frame, keys, interval, **_kwargs: (
+        motion_calls.append((keys, interval)) or None)
+
+    controller.observe(_frame(), 1.0, previous_step=step,
+        previous_action_id="confirmed-dispatch", physical="running",
+        observation_id="dispatch-observation", action_dispatch_confirmed=True)
+
+    assert player_calls == [(("ArrowRight",), (.9, 1.0))]
+    assert motion_calls == [(("ArrowRight",), (.9, 1.0))]
 
 
 def test_lifecycle_ineligible_observation_skips_player_localization():
@@ -11643,7 +11725,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.118-GCA-Starter"
+    assert label == "V4.5.120-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

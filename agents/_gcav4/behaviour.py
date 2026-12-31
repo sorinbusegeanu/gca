@@ -1518,9 +1518,10 @@ class BehaviourController:
             localization_started_at = (time.perf_counter()
                 if operation_timings_ms is not None else None)
             motion_action_confirmed = bool(localization_eligible and previous_action_id and
-                (physical in {"running", "completed"} or action_dispatch_confirmed) and
+                ((action_interval_recorded and physical in {"running", "completed"}) or
+                    action_dispatch_confirmed) and
                 previous_step and
-                action_interval_recorded)
+                action_interval is not None)
             keys = self.movement_keys(previous_step or {}) if motion_action_confirmed else ()
             mouse_target = (self._mouse_movement_target(previous_step)
                 if motion_action_confirmed else None)
@@ -1698,7 +1699,8 @@ class BehaviourController:
                 physical == "completed")
             motion_action_confirmed = (action_confirmed or bool(
                 previous_action_id and pending_matches and previous_step and
-                action_interval_recorded and (physical == "running" or
+                action_interval is not None and
+                ((physical == "running" and action_interval_recorded) or
                     action_dispatch_confirmed)))
             keys = self.movement_keys(previous_step or {}) if motion_action_confirmed else ()
             mouse_target = (self._mouse_movement_target(previous_step)
