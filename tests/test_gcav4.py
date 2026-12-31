@@ -885,6 +885,59 @@ def test_observe_components_filters_each_colour_without_dropping_prior_rows():
         component_ids=set()) == ()
 
 
+def test_red_enemy_round_descriptor_is_resolution_consistent_in_full_and_incremental_views():
+    from pathlib import Path
+
+    source = cv2.imread(str(Path(__file__).resolve().parent / "fixtures" /
+        "asteroid_red_enemy_descriptor.png"))
+    assert source is not None and source.shape == (400, 1050, 3)
+    reduced_source = cv2.resize(source, (420, 160),
+        interpolation=cv2.INTER_AREA)
+    previous_source = source.copy()
+    previous_source[32:83, 26:64] = 0
+    previous_reduced = cv2.resize(previous_source, (420, 160),
+        interpolation=cv2.INTER_AREA)
+    source_hsv = cv2.cvtColor(source, cv2.COLOR_BGR2HSV)
+    previous_hsv = cv2.cvtColor(previous_source, cv2.COLOR_BGR2HSV)
+    descriptor = ("red", "round", "small")
+
+    source_full = Detector().detect(source, descriptor, now=1.1,
+        observation_id="red-full-frame", incremental=False)
+    reduced_full = Detector().detect(reduced_source, descriptor, now=1.1,
+        observation_id="red-reduced-frame", coordinate_scale=(2.5, 2.5),
+        source_hsv=source_hsv, incremental=False)
+    source_full_points = sorted(row.point for row in source_full)
+    reduced_full_points = sorted(row.point for row in reduced_full)
+    assert len(source_full_points) == len(reduced_full_points)
+    assert all(np.allclose(first, second, atol=2.0)
+        for first, second in zip(source_full_points, reduced_full_points))
+
+    full_detector = Detector()
+    full_detector.detect(previous_source, descriptor, now=1.0,
+        observation_id="red-before", track=True)
+    full_profile = {}
+    full = full_detector.detect(source, descriptor, now=1.1,
+        observation_id="red-after", track=True, pipeline_profile=full_profile)
+
+    reduced_detector = Detector()
+    reduced_detector.detect(previous_reduced, descriptor, now=1.0,
+        observation_id="red-before", track=True,
+        coordinate_scale=(2.5, 2.5), source_hsv=previous_hsv)
+    reduced_profile = {}
+    reduced = reduced_detector.detect(reduced_source, descriptor, now=1.1,
+        observation_id="red-after", track=True, coordinate_scale=(2.5, 2.5),
+        source_hsv=source_hsv, pipeline_profile=reduced_profile)
+
+    assert full_profile["p03_calls"][0]["incremental_mode"] == "changed_regions"
+    assert reduced_profile["p03_calls"][0]["incremental_mode"] == "changed_regions"
+    assert len(full) == len(reduced)
+    full_points = sorted(row.point for row in full)
+    reduced_points = sorted(row.point for row in reduced)
+    assert len(full_points) == len(reduced_points)
+    assert all(np.allclose(full_point, reduced_point, atol=2.0)
+        for full_point, reduced_point in zip(full_points, reduced_points))
+
+
 def test_reduced_resolution_association_gate_matches_source_scale_distance():
     full, reduced = Detector(), Detector()
     descriptor = ("green", "round", "small")
@@ -12160,7 +12213,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.128-GCA-Starter"
+    assert label == "V4.5.129-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

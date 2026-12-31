@@ -3,7 +3,7 @@ from dataclasses import dataclass, replace
 from collections import deque
 import hashlib
 from itertools import count
-from math import dist, exp, floor, hypot, pi, sqrt
+from math import ceil, dist, exp, floor, hypot, pi, sqrt
 from time import monotonic, perf_counter
 
 import cv2
@@ -2964,7 +2964,8 @@ class Detector:
                                minimum_area, *, profile=None,
                                registered_components=None,
                                grouped_components=None, source_dimensions=None,
-                               coordinate_scale=(1.0, 1.0)):
+                               coordinate_scale=(1.0, 1.0),
+                               source_geometry_mask=None):
         colour, shape, size = descriptor
         source_width, source_height = (source_dimensions or (width, height))
         scale_x, scale_y = map(float, coordinate_scale)
@@ -2972,6 +2973,27 @@ class Detector:
         candidate_descriptor_fits = {}
         shape_size_validation_ms = 0.0
         label_count = 0
+
+        def source_geometry(mask, source_bbox=None):
+            if source_geometry_mask is not None and source_bbox is not None:
+                source_x, source_y, source_width, source_height = map(int,
+                    source_bbox)
+                source_crop = source_geometry_mask[source_y:
+                    source_y + source_height, source_x:source_x + source_width]
+                if source_crop.size and np.any(source_crop):
+                    return self._shape_features_from_mask(source_crop,
+                        area=int(np.count_nonzero(source_crop)))
+            source_shape = (max(1, int(round(mask.shape[0] * scale_y)),),
+                max(1, int(round(mask.shape[1] * scale_x))))
+            if source_shape != mask.shape:
+                mask = cv2.resize(np.asarray(mask, dtype=np.uint8),
+                    (source_shape[1], source_shape[0]),
+                    interpolation=cv2.INTER_NEAREST)
+            if scale_x == 1.0 and scale_y == 1.0:
+                self._component_shape_features(labels, index, stats[index])
+            return self._shape_features_from_mask(mask,
+                area=int(np.count_nonzero(mask)))
+
         for components, offset_x, offset_y in component_sets:
             kernel_size, count_labels, labels, stats, centers, _mask, geometry_cache = components
             label_count += max(0, count_labels - 1)
@@ -3012,8 +3034,8 @@ class Detector:
                 geometry = (geometry_cache.get(index) or
                     self._component_geometry_cache.get(geometry_key))
                 if geometry is None:
-                    geometry = self._component_shape_features(labels, index,
-                        stats[index])
+                    geometry = source_geometry(fragment_mask.astype(np.uint8),
+                        source_bbox_key)
                     geometry_cache[index] = geometry
                     self._component_geometry_cache[geometry_key] = geometry
                     if len(self._component_geometry_cache) > 8192:
@@ -3071,6 +3093,35 @@ class Detector:
             if shape in SHAPES and len(eligible_fragments) > 1:
                 parent = {row[0]: row[0] for row in eligible_fragments}
                 by_index = {row[0]: row for row in eligible_fragments}
+                source_component_bounds = {}
+                if source_geometry_mask is not None and (scale_x != 1.0 or
+                        scale_y != 1.0):
+                    source_components_key = "source_geometry_components"
+                    source_components = geometry_cache.get(source_components_key)
+                    if source_components is None:
+                        source_components = cv2.connectedComponentsWithStats(
+                            np.asarray(source_geometry_mask, dtype=np.uint8), 8)
+                        geometry_cache[source_components_key] = source_components
+                    source_count, source_labels, source_stats, _ = source_components
+                    for fragment_index, fragment_x, fragment_y, \
+                            fragment_width, fragment_height, _area in eligible_fragments:
+                        source_left = max(0, int(floor((fragment_x + offset_x) * scale_x)))
+                        source_top = max(0, int(floor((fragment_y + offset_y) * scale_y)))
+                        source_right = min(source_labels.shape[1], int(ceil(
+                            (fragment_x + offset_x + fragment_width) * scale_x)))
+                        source_bottom = min(source_labels.shape[0], int(ceil(
+                            (fragment_y + offset_y + fragment_height) * scale_y)))
+                        overlap = source_labels[source_top:source_bottom,
+                            source_left:source_right]
+                        ids, counts = np.unique(overlap[overlap > 0],
+                            return_counts=True)
+                        if len(ids):
+                            source_id = int(ids[int(np.argmax(counts))])
+                            if source_id < source_count:
+                                sx, sy, sw, sh = map(int,
+                                    source_stats[source_id, :4])
+                                source_component_bounds[fragment_index] = (
+                                    sx, sy, sw, sh)
 
                 def root(index):
                     while parent[index] != index:
@@ -3087,8 +3138,12 @@ class Detector:
                 cells = {}
                 cell_size = 16
                 for index, x, y, box_width, box_height, area in eligible_fragments:
-                    source_box_width = box_width * scale_x
-                    source_box_height = box_height * scale_y
+                    source_box = source_component_bounds.get(index,
+                        (int(round((x + offset_x) * scale_x)),
+                         int(round((y + offset_y) * scale_y)),
+                         max(1, int(round(box_width * scale_x))),
+                         max(1, int(round(box_height * scale_y)))))
+                    source_box_width, source_box_height = source_box[2:]
                     component_aspect = min(source_box_width, source_box_height) / max(
                         1.0, max(source_box_width, source_box_height))
                     margin_source = (max(3.0, .50 * min(source_box_width,
@@ -3097,29 +3152,39 @@ class Detector:
                         max(3.0, .10 * min(source_box_width, source_box_height)))
                     margin_x = margin_source / scale_x
                     margin_y = margin_source / scale_y
-                    min_cell_x = floor((x - margin_x) / cell_size)
-                    max_cell_x = floor((x + box_width + margin_x) / cell_size)
-                    min_cell_y = floor((y - margin_y) / cell_size)
-                    max_cell_y = floor((y + box_height + margin_y) / cell_size)
+                    pair_search_margin_source = max(4.0,
+                        .50 * hypot(source_box_width, source_box_height)) + \
+                        2.0 * max(scale_x, scale_y)
+                    query_margin_x = margin_x + pair_search_margin_source / scale_x
+                    query_margin_y = margin_y + pair_search_margin_source / scale_y
+                    min_cell_x = floor((x - query_margin_x) / cell_size)
+                    max_cell_x = floor((x + box_width + query_margin_x) / cell_size)
+                    min_cell_y = floor((y - query_margin_y) / cell_size)
+                    max_cell_y = floor((y + box_height + query_margin_y) / cell_size)
                     nearby = set()
                     for cell_x in range(min_cell_x, max_cell_x + 1):
                         for cell_y in range(min_cell_y, max_cell_y + 1):
                             nearby.update(cells.get((cell_x, cell_y), ()))
                     for other_index in sorted(nearby):
                         _, ox, oy, ow, oh, _ = by_index[other_index]
-                        first_width_source = box_width * scale_x
-                        first_height_source = box_height * scale_y
-                        other_width_source = ow * scale_x
-                        other_height_source = oh * scale_y
+                        other_source_box = source_component_bounds.get(other_index,
+                            (int(round((ox + offset_x) * scale_x)),
+                             int(round((oy + offset_y) * scale_y)),
+                             max(1, int(round(ow * scale_x))),
+                             max(1, int(round(oh * scale_y)))))
+                        first_width_source, first_height_source = source_box[2:]
+                        other_width_source, other_height_source = other_source_box[2:]
                         first_scale = max(first_width_source, first_height_source)
                         other_scale = max(other_width_source, other_height_source)
                         if max(first_scale, other_scale) / max(1.0,
                                 min(first_scale, other_scale)) > 2.5:
                             continue
-                        gap_x = max(0, ox - (x + box_width),
-                            x - (ox + ow)) * scale_x
-                        gap_y = max(0, oy - (y + box_height),
-                            y - (oy + oh)) * scale_y
+                        gap_x = max(0, other_source_box[0] - (source_box[0] +
+                                source_box[2]), source_box[0] -
+                                (other_source_box[0] + other_source_box[2]))
+                        gap_y = max(0, other_source_box[1] - (source_box[1] +
+                                source_box[3]), source_box[1] -
+                                (other_source_box[1] + other_source_box[3]))
                         pair_scale = min(hypot(first_width_source,
                             first_height_source), hypot(other_width_source,
                             other_height_source))
@@ -3130,7 +3195,7 @@ class Detector:
                                 max(other_width_source, other_height_source, 1) <= .55)
                         gap_limit = max(4.0,
                             (.50 if paired_slender_fragments else .45) *
-                            pair_scale) + 2.0 * max(scale_x, scale_y)
+                            pair_scale) + 2.0
                         if hypot(gap_x, gap_y) > gap_limit:
                             continue
                         # Pairwise grouping only establishes spatial continuity.
@@ -3156,8 +3221,19 @@ class Detector:
                         for fragment in group:
                             features = geometry_cache.get(fragment[0])
                             if features is None:
-                                features = self._component_shape_features(
-                                    labels, fragment[0], stats[fragment[0]])
+                                fragment_x, fragment_y, fragment_width, \
+                                    fragment_height = fragment[1:5]
+                                fragment_mask = (labels[
+                                    fragment_y:fragment_y + fragment_height,
+                                    fragment_x:fragment_x + fragment_width] ==
+                                    fragment[0]).astype(np.uint8)
+                                source_fragment_bbox = (
+                                    int(round((fragment_x + offset_x) * scale_x)),
+                                    int(round((fragment_y + offset_y) * scale_y)),
+                                    max(1, int(round(fragment_width * scale_x))),
+                                    max(1, int(round(fragment_height * scale_y))))
+                                features = source_geometry(fragment_mask,
+                                    source_fragment_bbox)
                                 geometry_cache[fragment[0]] = features
                             circularity, corners, fill = features[:3]
                             aspect = features[3] if len(features) > 3 else 0.0
@@ -3181,8 +3257,15 @@ class Detector:
                         view = pixels[y - top:y - top + fragment_height,
                             x - left:x - left + fragment_width]
                         view[fragment_labels] = 1
-                    shape_features = self._shape_features_from_mask(pixels,
-                        area=int(np.count_nonzero(pixels)))
+                    grouped_bbox = (left + offset_x, top + offset_y,
+                        box_width, box_height)
+                    source_grouped_bbox = (int(round(grouped_bbox[0] * scale_x)),
+                        int(round(grouped_bbox[1] * scale_y)),
+                        max(1, int(round(grouped_bbox[2] * scale_x))),
+                        max(1, int(round(grouped_bbox[3] * scale_y)))
+                    )
+                    shape_features = source_geometry(pixels,
+                        source_grouped_bbox)
                     # PCA over separated fragments can report a narrower
                     # principal-axis ratio than the combined object's extent.
                     # Group compatibility uses the union geometry's aspect;
@@ -3191,16 +3274,13 @@ class Detector:
                     if (shape == "round" and all(
                             min(row[3], row[4]) / max(row[3], row[4], 1) <= .55
                             for row in group)):
-                        group_extent_aspect = min(box_width, box_height) / max(
-                            1.0, max(box_width, box_height))
+                        source_group_width = box_width * scale_x
+                        source_group_height = box_height * scale_y
+                        group_extent_aspect = min(source_group_width,
+                            source_group_height) / max(1.0,
+                                max(source_group_width, source_group_height))
                         shape_features = (*shape_features[:3],
                             float(group_extent_aspect), *shape_features[4:])
-                    grouped_bbox = (left + offset_x, top + offset_y,
-                        box_width, box_height)
-                    source_grouped_bbox = (int(round(grouped_bbox[0] * scale_x)),
-                        int(round(grouped_bbox[1] * scale_y)),
-                        max(1, int(round(grouped_bbox[2] * scale_x))),
-                        max(1, int(round(grouped_bbox[3] * scale_y))))
                     evaluation = self._evaluate_descriptor_geometry(descriptor,
                         source_grouped_bbox, (source_height, source_width), shape_features,
                         size_fit=size_fit)
@@ -3373,6 +3453,32 @@ class Detector:
                 gray_source_hsv)
             gray_foreground_mask = self._gray_mask_for_resolution(
                 entry_frame_context, source_gray_mask, width, height)
+        source_geometry_mask = None
+        if (shape is not None and coordinate_scale_pair != (1.0, 1.0) and
+                source_hsv is not None and
+                source_hsv.shape[:2] == (int(round(height * source_scale_y)),
+                    int(round(width * source_scale_x)))):
+            source_geometry_key = (frame_fingerprint,
+                "source_geometry_mask", colour, tuple(source_hsv.shape),
+                source_hsv.dtype.str)
+            source_geometry_components = component_cache.get(source_geometry_key)
+            if source_geometry_components is None:
+                if colour == "gray":
+                    source_geometry_colour_mask = source_gray_mask
+                    source_kernel = min(7, max(3,
+                        round(min(source_hsv.shape[:2]) / 150) | 1))
+                    source_kernel_shape = cv2.getStructuringElement(
+                        cv2.MORPH_ELLIPSE, (source_kernel, source_kernel))
+                    source_geometry_mask = cv2.morphologyEx(
+                        source_geometry_colour_mask, cv2.MORPH_CLOSE,
+                        source_kernel_shape)
+                    source_geometry_components = (None, None, None, None,
+                        None, source_geometry_mask)
+                else:
+                    source_geometry_components = self._connected_colour_components(
+                        source_hsv, colour)
+                component_cache[source_geometry_key] = source_geometry_components
+            source_geometry_mask = source_geometry_components[5]
         previous_candidate_cache = (self._previous_component_view(view_key)
             if incremental else None)
         same_observation_frame = (previous_candidate_cache is not None and
@@ -3550,7 +3656,8 @@ class Detector:
                         grouped_components=grouped_component_data,
                         source_dimensions=(int(round(width * source_scale_x)),
                             int(round(height * source_scale_y))),
-                        coordinate_scale=coordinate_scale_pair))
+                        coordinate_scale=coordinate_scale_pair,
+                        source_geometry_mask=source_geometry_mask))
                     for row in candidates:
                         candidate_origins.setdefault(row[4], {
                             "source_observation_id": observation_id,
@@ -3616,7 +3723,8 @@ class Detector:
                 grouped_components=grouped_component_data,
                 source_dimensions=(int(round(width * source_scale_x)),
                     int(round(height * source_scale_y))),
-                coordinate_scale=coordinate_scale_pair)
+                coordinate_scale=coordinate_scale_pair,
+                source_geometry_mask=source_geometry_mask)
             candidate_origins = {row[4]: {"source_observation_id": observation_id,
                 "detected_at": now} for row in candidates}
             if detector_profile is not None and filter_profile is not None:

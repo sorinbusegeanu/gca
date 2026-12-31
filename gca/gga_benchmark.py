@@ -10443,4 +10443,12 @@ _VERSION_EXECUTION_PROFILES["V4.5.128-GCA-Starter"] = {
         + "; V4.5.128 validates lightweight association provenance and preserves authoritative tracking during promotion"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.128"}
+_VERSION_EXECUTION_PROFILES["V4.5.129-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.128-GCA-Starter"],
+    "starter_version": "V4.5.129",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.128-GCA-Starter"]["profile_description"]
+        + "; V4.5.129 evaluates reduced-resolution fragment pairs using source-resolution component geometry"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.129"}
