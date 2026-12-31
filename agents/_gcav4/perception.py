@@ -1675,7 +1675,8 @@ class Detector:
                 (scale_x, scale_y))] = {"cache_token": (float(now), id(bgr), current_id,
                     (scale_x, scale_y)), "observation_id": float(now),
                 "observation_token": frame_context.get("observation_token"),
-                "frame_identity": id(bgr), "frame_context": frame_context,
+                "frame_identity": id(bgr), "frame_context_id": int(
+                    frame_context["frame_context_id"]),
                 "coordinate_scale": (scale_x, scale_y),
                 "source_observation_id": current_id,
                 "detected_at": float(now),
@@ -2013,22 +2014,27 @@ class Detector:
         if previous_hsv is None:
             previous_hsv = cv2.cvtColor(previous_frame, cv2.COLOR_BGR2HSV)
             frame_context["previous_hsv"] = previous_hsv
-        previous_mask = self._colour_mask(previous_hsv, colour)
-        current_mask = self._colour_mask(current_hsv, colour)
         if colour == "gray":
-            previous_context = frame_context.get("previous_frame_context")
-            if previous_context is not None:
-                previous_mask_key = (int(previous_context["frame_context_id"]),
+            previous_context_id = frame_context.get(
+                "previous_frame_context_id")
+            previous_foreground_masks = frame_context.setdefault(
+                "previous_foreground_masks", {})
+            if previous_context_id is not None:
+                previous_mask_key = (int(previous_context_id),
                     int(previous_hsv.shape[1]), int(previous_hsv.shape[0]))
-                previous_mask = frame_context.get(
-                    "previous_foreground_masks", {}).get(previous_mask_key)
+                previous_mask = previous_foreground_masks.get(previous_mask_key)
                 if previous_mask is None:
-                    previous_mask = self._gray_foreground_mask(previous_context,
+                    previous_mask = self._gray_foreground_mask({
+                        "frame_context_id": int(previous_context_id),
+                        "foreground_masks": previous_foreground_masks},
                         previous_hsv)
             else:
                 previous_mask = self._neutral_gray_foreground_mask(previous_hsv,
                     self._colour_mask(previous_hsv, "gray"))
             current_mask = self._gray_foreground_mask(frame_context, current_hsv)
+        else:
+            previous_mask = self._colour_mask(previous_hsv, colour)
+            current_mask = self._colour_mask(current_hsv, colour)
         changed = cv2.bitwise_xor(previous_mask, current_mask)
         # Include appearance changes inside occupied colour pixels. A sprite
         # can change shade or texture while remaining in the same HSV mask.
@@ -2168,7 +2174,8 @@ class Detector:
             "source_observation_id": (str(observation_id)
                 if observation_id is not None else None),
             "previous_observation_id": previous_observation,
-            "previous_frame_context": context,
+            "previous_frame_context_id": (int(context["frame_context_id"])
+                if context is not None else None),
             "previous_foreground_masks": (context.setdefault("foreground_masks", {})
                 if context is not None else {}),
             "frame_identity": id(bgr),
@@ -3136,7 +3143,8 @@ class Detector:
             previous_candidate_cache.get("frame_identity") == id(bgr) and
             previous_candidate_cache.get("coordinate_scale") ==
                 (source_scale_x, source_scale_y) and
-            previous_candidate_cache.get("frame_context") is frame_context and
+            previous_candidate_cache.get("frame_context_id") ==
+                frame_context["frame_context_id"] and
             previous_candidate_cache.get("source_observation_id") ==
                 (str(observation_id) if observation_id is not None else None))
         same_observation_cache = (same_observation_frame and
@@ -3508,7 +3516,8 @@ class Detector:
             self._incremental_view_metadata[view_key] = {
                 "cache_token": cache_token, "observation_id": float(now),
                 "observation_token": frame_context.get("observation_token"),
-                "frame_identity": id(bgr), "frame_context": frame_context,
+                "frame_identity": id(bgr), "frame_context_id": int(
+                    frame_context["frame_context_id"]),
                 "coordinate_scale": (source_scale_x, source_scale_y),
                 "source_observation_id": current_id, "detected_at": float(now),
                 "component_ids": (), "lightweight_objects": tuple(lightweight)}
@@ -3632,7 +3641,8 @@ class Detector:
                 self._incremental_view_metadata[view_key] = {
                     "cache_token": cache_token, "observation_id": float(now),
                     "observation_token": frame_context.get("observation_token"),
-                    "frame_identity": id(bgr),
+                    "frame_identity": id(bgr), "frame_context_id": int(
+                        frame_context["frame_context_id"]),
                     "source_observation_id": current_id, "detected_at": float(now),
                     "coordinate_scale": (source_scale_x, source_scale_y),
                     "component_ids": tuple(item.component_id for item in shared_objects),
@@ -3646,14 +3656,32 @@ class Detector:
             if operation_timings_ms is not None or detector_profile is not None else None)
         states = self._states.setdefault(tracking_key, {})
         candidate_registered_ids = {}
+        candidate_physical_status = {}
         for index, candidate in enumerate(candidates):
+            candidate_bbox = tuple(map(int, candidate[4]))
             component_id = self._component_ids_by_frame_bbox.get(
-                (colour, tuple(map(int, candidate[4]))))
+                (colour, candidate_bbox))
+            if component_id is None:
+                component_id = self._registered_component_id_for(colour,
+                    candidate_bbox)
             if component_id is None:
                 continue
             component_id = self._resolve_component_alias(component_id)
             candidate_registered_ids[index] = component_id
             record = self.component_memory.get(component_id, {})
+            physical_object = record.get("physical_object")
+            physical_object_exists = isinstance(physical_object, Object)
+            physical_observation_matches = (
+                record.get("physical_observation_id") == current_id
+                if current_id is not None else
+                record.get("physical_observation_timestamp") is not None and
+                float(record["physical_observation_timestamp"]) == float(now))
+            physical_frame_context_matches = (
+                record.get("physical_frame_context_id") ==
+                int(entry_frame_context["frame_context_id"]))
+            candidate_physical_status[index] = (record,
+                physical_object_exists, physical_observation_matches,
+                physical_frame_context_matches)
             physical_state = record.get("tracking_state")
             if physical_state is None:
                 point, diameter, _area, confidence, bbox = candidate
@@ -3668,8 +3696,14 @@ class Detector:
                 record["tracking_state"] = physical_state
             if physical_state is not None:
                 states.setdefault(physical_state.identifier, physical_state)
+        same_observation_state_ids = {id(record.get("tracking_state"))
+            for record, has_physical_object, same_observation, _same_context
+            in candidate_physical_status.values()
+            if has_physical_object and same_observation and
+            record.get("tracking_state") is not None}
         for identifier, state in tuple(states.items()):
-            state.predict(now)
+            if id(state) not in same_observation_state_ids:
+                state.predict(now)
         previous = tuple(states.values())
         if detector_profile is not None:
             detector_profile["track_count"] = len(previous)
@@ -3943,6 +3977,15 @@ class Detector:
                 current.append(direct_objects[index])
                 continue
             state = associated.get(index)
+            physical_status = candidate_physical_status.get(index)
+            if physical_status is not None:
+                physical_record, has_physical_object, same_observation, \
+                    same_frame_context = physical_status
+                authoritative_state = physical_record.get("tracking_state")
+                if (has_physical_object and same_observation and
+                        authoritative_state is not None):
+                    state = authoritative_state
+                    associated[index] = state
             similarity = appearance_scores[index]
             if similarity is not None:
                 confidence = min(.99, max(.05, .55 * confidence + .45 * similarity))
@@ -3969,6 +4012,12 @@ class Detector:
                 delta = None
                 displacement_start_at = None
                 displacement_end_at = None
+            elif (physical_status is not None and
+                    physical_status[1] and physical_status[2]):
+                authoritative = physical_status[0]["physical_object"]
+                delta = authoritative.displacement
+                displacement_start_at = authoritative.displacement_start_at
+                displacement_end_at = authoritative.displacement_end_at
             elif float(state.last_observed_at) == float(now):
                 # The physical registry or another descriptor view already
                 # updated this shared component during this observation.
@@ -4055,18 +4104,21 @@ class Detector:
                 "detected_at": current_object.detected_at,
                 "semantics": {},
             })
+            has_physical_object = isinstance(record.get("physical_object"), Object)
+            physical_observation_matches = (
+                record.get("physical_observation_id") == current_observation_id
+                if current_observation_id is not None else
+                record.get("physical_observation_timestamp") is not None and
+                float(record["physical_observation_timestamp"]) == float(now))
+            physical_frame_context_matches = (
+                record.get("physical_frame_context_id") ==
+                int(entry_frame_context["frame_context_id"]))
             seen_descriptors = list(record.get("descriptors", ()))
             if not _registry_population and tuple(descriptor) not in seen_descriptors:
                 seen_descriptors.append(tuple(descriptor))
             record.update({"bbox": tuple(int(value) for value in bbox),
                 "colour": colour, "descriptors": tuple(seen_descriptors),
                 "lightweight": False,
-                "tracking_state": state,
-                "physical_object": current_object,
-                "physical_frame_context_id": int(
-                    entry_frame_context["frame_context_id"]),
-                "physical_observation_id": current_observation_id,
-                "physical_observation_timestamp": float(now),
                 "last_seen_observation": now,
                 "last_seen_observation_id": current_observation_id,
                 "source_observation_id": current_object.source_observation_id,
@@ -4077,25 +4129,51 @@ class Detector:
             if not _registry_population:
                 record.setdefault("descriptor_last_seen", {})[
                     tuple(descriptor)] = float(now)
-            physical_is_current = (record.get("physical_observation_id") ==
-                current_observation_id and (current_observation_id is not None or
-                    record.get("physical_observation_timestamp") == float(now)))
-            if shape is None and size is None or not physical_is_current:
+            if not has_physical_object or not physical_observation_matches:
                 record["tracking_state"] = state
                 record["physical_object"] = current_object
                 record["physical_frame_context_id"] = int(
                     entry_frame_context["frame_context_id"])
                 record["physical_observation_id"] = current_observation_id
                 record["physical_observation_timestamp"] = float(now)
-            elif record.get("physical_object") is None:
-                # A template-only or descriptor-grouped physical component
-                # still enters the same registry-backed tracking lifecycle.
-                record["tracking_state"] = state
-                record["physical_object"] = current_object
+            elif not physical_frame_context_matches:
+                # A changed frame representation for the same observation
+                # refreshes geometry without advancing movement or tracker
+                # evidence a second time.
+                authoritative = record["physical_object"]
+                state = record.get("tracking_state") or state
+                if state is not None:
+                    state.state[0, 0], state.state[1, 0] = map(float, point)
+                    state.last_observed_point = tuple(map(float, point))
+                    state.bbox = tuple(map(int, bbox))
+                    state.size = float(diameter)
+                    state.confidence = float(confidence)
+                    record["tracking_state"] = state
+                refreshed = replace(authoritative, point=tuple(map(float, point)),
+                    bbox=tuple(map(int, bbox)), size=float(diameter),
+                    confidence=float(confidence), component_id=int(component_id),
+                    observation_id=current_observation_id,
+                    source_observation_id=current_object.source_observation_id,
+                    detected_at=float(detected_at),
+                    reused_unchanged=reused_unchanged)
+                record["physical_object"] = refreshed
                 record["physical_frame_context_id"] = int(
                     entry_frame_context["frame_context_id"])
-                record["physical_observation_id"] = current_observation_id
-                record["physical_observation_timestamp"] = float(now)
+                current_object = replace(refreshed, confidence=confidence,
+                    appearance_similarity=similarity,
+                    detector_provenance=descriptor,
+                    appearance_signature=signature)
+            else:
+                # Same physical observation and frame context: the existing
+                # object owns movement fields; this view adds only descriptor
+                # specific metadata.
+                authoritative = record["physical_object"]
+                if record.get("tracking_state") is None:
+                    record["tracking_state"] = state
+                current_object = replace(authoritative,
+                    appearance_similarity=similarity,
+                    detector_provenance=descriptor,
+                    appearance_signature=signature)
             cache_token = (now, id(bgr), current_observation_id,
                 (source_scale_x, source_scale_y))
             record.setdefault("detector_views", {})[view_key] = {
@@ -4115,7 +4193,7 @@ class Detector:
                 "observation_id": now,
                 "observation_token": frame_context.get("observation_token"),
                 "frame_identity": id(bgr),
-                "frame_context": frame_context,
+                "frame_context_id": int(frame_context["frame_context_id"]),
                 "coordinate_scale": (source_scale_x, source_scale_y),
                 "source_observation_id": (str(observation_id)
                     if observation_id is not None else None),

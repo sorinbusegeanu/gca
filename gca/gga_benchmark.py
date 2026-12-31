@@ -10379,4 +10379,12 @@ _VERSION_EXECUTION_PROFILES["V4.5.120-GCA-Starter"] = {
         + "; V4.5.120 accepts confirmed dispatch with a validated fallback movement interval"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.120"}
+_VERSION_EXECUTION_PROFILES["V4.5.121-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.120-GCA-Starter"],
+    "starter_version": "V4.5.121",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.120-GCA-Starter"]["profile_description"]
+        + "; V4.5.121 bounds incremental frame context retention and protects physical tracking state"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.121"}

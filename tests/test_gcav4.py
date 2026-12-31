@@ -4157,6 +4157,181 @@ def test_gray_foreground_background_discrimination_is_cached_per_frame_context(
     assert calls == [(180, 260), (180, 260)]
 
 
+def test_incremental_context_keeps_only_previous_context_id_and_mask_cache():
+    detector = Detector()
+    first = np.zeros((32, 48, 3), np.uint8)
+    second = first.copy()
+    third = second.copy()
+    first_context = detector._prepare_incremental_frame(first, 1.0, "ctx-1")
+    first_context["foreground_masks"] = {(1, 48, 32): np.ones((32, 48),
+        np.uint8)}
+    second_context = detector._prepare_incremental_frame(second, 1.1, "ctx-2")
+    third_context = detector._prepare_incremental_frame(third, 1.2, "ctx-3")
+
+    assert "previous_frame_context" not in second_context
+    assert "previous_frame_context" not in third_context
+    assert second_context["previous_frame_context_id"] == \
+        first_context["frame_context_id"]
+    assert third_context["previous_frame_context_id"] == \
+        second_context["frame_context_id"]
+    assert second_context["previous_foreground_masks"] is \
+        first_context["foreground_masks"]
+
+
+def test_incremental_view_metadata_does_not_retain_frame_context_objects():
+    detector = Detector()
+    frame = np.zeros((80, 120, 3), np.uint8)
+    cv2.circle(frame, (40, 40), 8, (0, 255, 0), -1)
+    detector.detect(frame, ("green", "round", "small"), now=1.0,
+        observation_id="metadata-context-1")
+    changed = frame.copy()
+    cv2.circle(changed, (80, 40), 8, (0, 255, 0), -1)
+    detector.detect(changed, ("green", "round", "small"), now=1.1,
+        observation_id="metadata-context-2")
+
+    assert detector._incremental_view_metadata
+    assert all("frame_context" not in entry for entry in
+        detector._incremental_view_metadata.values())
+    assert all(isinstance(entry.get("frame_context_id"), int) for entry in
+        detector._incremental_view_metadata.values())
+
+
+def test_gray_delta_reuses_previous_mask_cache_without_recomputing_current_mask(
+        monkeypatch):
+    detector = Detector()
+    previous = np.full((40, 60, 3), (50, 45, 40), np.uint8)
+    current = previous.copy()
+    cv2.circle(current, (30, 20), 5, (180, 175, 160), -1)
+    previous_context = detector._prepare_incremental_frame(previous, 1.0, "gray-1")
+    previous_hsv = cv2.cvtColor(previous, cv2.COLOR_BGR2HSV)
+    previous_mask = detector._gray_foreground_mask(previous_context, previous_hsv)
+    current_context = detector._prepare_incremental_frame(current, 1.1, "gray-2")
+    assert current_context["previous_foreground_masks"][
+        (previous_context["frame_context_id"], 60, 40)] is previous_mask
+
+    ordinary_colour_calls = []
+    original_colour_mask = Detector._colour_mask
+    original_gray_mask = detector._gray_foreground_mask
+    gray_calls = []
+
+    def colour_mask(hsv, colour):
+        ordinary_colour_calls.append(colour)
+        return original_colour_mask(hsv, colour)
+
+    def gray_mask(context, hsv):
+        gray_calls.append(context["frame_context_id"])
+        return original_gray_mask(context, hsv)
+
+    monkeypatch.setattr(Detector, "_colour_mask", staticmethod(colour_mask))
+    monkeypatch.setattr(detector, "_gray_foreground_mask", gray_mask)
+    delta, fallback = detector._incremental_colour_delta_regions(
+        cv2.cvtColor(current, cv2.COLOR_BGR2HSV), current_context, "gray")
+
+    assert fallback is None
+    assert ordinary_colour_calls == ["gray"]
+    assert gray_calls == [current_context["frame_context_id"]]
+
+
+def test_gray_delta_populates_missing_previous_context_mask_cache(monkeypatch):
+    detector = Detector()
+    previous = np.full((40, 60, 3), (52, 45, 42), np.uint8)
+    current = previous.copy()
+    cv2.rectangle(current, (25, 15), (35, 25), (190, 184, 170), -1)
+    previous_context = detector._prepare_incremental_frame(previous, 1.0,
+        "gray-cache-previous")
+    current_context = detector._prepare_incremental_frame(current, 1.1,
+        "gray-cache-current")
+    previous_key = (previous_context["frame_context_id"], 60, 40)
+    assert previous_key not in current_context["previous_foreground_masks"]
+    calls = []
+    original = detector._neutral_gray_foreground_mask
+
+    def counted(hsv, mask):
+        calls.append(tuple(hsv.shape[:2]))
+        return original(hsv, mask)
+
+    monkeypatch.setattr(detector, "_neutral_gray_foreground_mask", counted)
+    detector._incremental_colour_delta_regions(
+        cv2.cvtColor(current, cv2.COLOR_BGR2HSV), current_context, "gray")
+
+    assert previous_key in current_context["previous_foreground_masks"]
+    assert calls == [(40, 60), (40, 60)]
+
+
+def test_fallback_descriptor_view_preserves_same_observation_authoritative_state(
+        monkeypatch):
+    detector = Detector()
+    frame = np.zeros((180, 260, 3), np.uint8)
+    cv2.circle(frame, (90, 80), 10, (0, 255, 0), -1)
+    first = detector.detect(frame, ("green", "round", "small"), now=1.0,
+        observation_id="fallback-same-frame")
+    assert len(first) == 1
+    record = detector.component_memory[first[0].component_id]
+    authoritative = record["physical_object"]
+    tracking_state = record["tracking_state"]
+    age = tracking_state.age
+
+    monkeypatch.setattr(detector, "_registered_descriptor_view",
+        lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(detector, "_reuse_registered_tracking",
+        lambda *_args, **_kwargs: {})
+    second = detector.detect(frame, ("green", None, None), now=1.0,
+        observation_id="fallback-same-frame")
+
+    assert len(second) == 1
+    assert record["physical_object"] is authoritative
+    assert record["tracking_state"] is tracking_state
+    assert tracking_state.age == age
+    assert second[0].displacement == authoritative.displacement
+    assert second[0].velocity == authoritative.velocity
+
+
+def test_fallback_changed_context_refreshes_geometry_without_advancing_tracking(
+        monkeypatch):
+    detector = Detector()
+
+    def frame(x):
+        image = np.zeros((180, 260, 3), np.uint8)
+        cv2.circle(image, (x, 80), 10, (0, 255, 0), -1)
+        return image
+
+    detector.detect(frame(80), ("green", "round", "small"), now=.9,
+        observation_id="fallback-before")
+    current_frame = frame(90)
+    current = detector.detect(current_frame, ("green", "round", "small"),
+        now=1.0, observation_id="fallback-current")
+    assert len(current) == 1
+    record = detector.component_memory[current[0].component_id]
+    authoritative = record["physical_object"]
+    tracking_state = record["tracking_state"]
+    previous_age = tracking_state.age
+    previous_covariance = tracking_state.covariance.copy()
+    previous_displacement = authoritative.displacement
+    previous_start = authoritative.displacement_start_at
+    previous_end = authoritative.displacement_end_at
+    previous_velocity = authoritative.velocity
+    previous_context_id = record["physical_frame_context_id"]
+
+    changed_frame = frame(94)
+    monkeypatch.setattr(detector, "_registered_descriptor_view",
+        lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(detector, "_reuse_registered_tracking",
+        lambda *_args, **_kwargs: {})
+    refreshed = detector.detect(changed_frame, ("green", None, None), now=1.0,
+        observation_id="fallback-current")
+
+    assert len(refreshed) == 1
+    assert record["physical_frame_context_id"] > previous_context_id
+    assert record["physical_object"].point == pytest.approx((94.0, 80.0), abs=1.0)
+    assert record["physical_object"].displacement == previous_displacement
+    assert record["physical_object"].displacement_start_at == previous_start
+    assert record["physical_object"].displacement_end_at == previous_end
+    assert record["physical_object"].velocity == previous_velocity
+    assert record["tracking_state"] is tracking_state
+    assert tracking_state.age == previous_age
+    assert np.array_equal(tracking_state.covariance, previous_covariance)
+
+
 def test_neutral_colour_mask_uses_complete_hsv_value_ranges():
     hsv = np.asarray([[[0, 0, 47], [0, 0, 48], [0, 0, 178],
         [0, 0, 179]]], dtype=np.uint8)
@@ -11725,7 +11900,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.120-GCA-Starter"
+    assert label == "V4.5.121-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
