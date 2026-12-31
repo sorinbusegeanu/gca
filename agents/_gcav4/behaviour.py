@@ -1398,6 +1398,40 @@ class BehaviourController:
                 record_operation("descriptor_detection_ms", detection_started_at)
             return detections[identity]
 
+        # Establish the shared physical-component view before applying any
+        # player/object-specific descriptor filters. The raw colour component
+        # extraction is cached for this decoded observation, so each later
+        # descriptor call reuses the same component sets and the registry IDs.
+        required_colours = []
+
+        def require_colour(value):
+            if (isinstance(value, (tuple, list)) and len(value) == 3 and
+                    value[0] in COLOURS and value[0] not in required_colours):
+                required_colours.append(value[0])
+
+        player_definition = self.strategy.get("player", {})
+        if (isinstance(player_definition, dict) and
+                player_definition.get("mode") == "visual"):
+            require_colour(_descriptor(player_definition["identity"])
+                if isinstance(player_definition.get("identity"), dict) else None)
+        for guidance in self.strategy.get("guidance", ()):
+            if isinstance(guidance, dict):
+                require_colour(_descriptor(guidance["target"])
+                    if isinstance(guidance.get("target"), dict) else None)
+        if required_colours:
+            registry_started_at = time.perf_counter()
+            self.detector.observe_components(frame, hsv=hsv, now=now,
+                observation_id=self.observation_id, colours=tuple(required_colours),
+                operation_timings_ms=operation_timings_ms,
+                component_cache=component_cache,
+                template_mask_cache=template_mask_cache,
+                appearance_cache=appearance_cache,
+                template_gray_cache=template_gray_cache,
+                pipeline_profile=pipeline_profile, profile_stage="p03",
+                max_width=width)
+            detector_duration_ms += (time.perf_counter() - registry_started_at) * 1000.0
+            record_operation("descriptor_detection_ms", registry_started_at)
+
         localization_started_at = (time.perf_counter()
             if operation_timings_ms is not None else None)
         if localization_eligible and player["mode"] == "visual":

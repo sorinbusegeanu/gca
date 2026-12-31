@@ -636,6 +636,40 @@ def test_detector_reuses_colour_components_without_changing_descriptor_results(m
                 for obj in expected_rows]
 
 
+def test_observation_populates_shared_component_registry_before_descriptor_filtering(
+        monkeypatch):
+    from collections import Counter
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    extracted_colours = []
+    descriptor_registry_counts = []
+    original_extract = Detector._connected_colour_components
+    original_filter = Detector._filter_component_sets
+
+    def counted_extract(hsv, colour, **kwargs):
+        extracted_colours.append(colour)
+        return original_extract(hsv, colour, **kwargs)
+
+    def observe_registry(self, component_sets, descriptor, *args, **kwargs):
+        if descriptor[1] is not None or descriptor[2] is not None:
+            descriptor_registry_counts.append(sum(
+                record.get("colour") == descriptor[0]
+                for record in self.component_memory.values()))
+        return original_filter(self, component_sets, descriptor, *args, **kwargs)
+
+    monkeypatch.setattr(Detector, "_connected_colour_components",
+        staticmethod(counted_extract))
+    monkeypatch.setattr(Detector, "_filter_component_sets", observe_registry)
+
+    controller.observe(_frame(), 1.0, observation_id="shared-components")
+
+    assert Counter(extracted_colours) == Counter({
+        "yellow": 1, "orange": 1, "red": 1})
+    assert descriptor_registry_counts
+    assert all(count > 0 for count in descriptor_registry_counts)
+
+
 def test_detector_reuses_component_geometry_and_appearance_features(monkeypatch):
     frame = np.zeros((160, 220, 3), np.uint8)
     cv2.circle(frame, (90, 80), 12, (0, 133, 255), -1)
@@ -1190,16 +1224,21 @@ def test_tracking_uncertainty_reuses_current_player_descriptor_candidates(monkey
         shared.append(kwargs.get("shared_candidates"))
         return original(*args, **kwargs)
 
-    def unexpected_discovery(*_args, **_kwargs):
-        raise AssertionError("tracking validation should reuse descriptor detections")
+    registry_calls = []
+    original_registry = controller.detector.observe_components
+
+    def capture_registry(*args, **kwargs):
+        registry_calls.append(tuple(kwargs.get("colours", ())))
+        return original_registry(*args, **kwargs)
 
     monkeypatch.setattr(controller, "_motion_player_for_observation", capture)
-    monkeypatch.setattr(controller.detector, "observe_components", unexpected_discovery)
+    monkeypatch.setattr(controller.detector, "observe_components", capture_registry)
     profile = {"p02": {}, "p03_calls": [], "p04": {},
         "p04_color_calls": [], "p06_calls": []}
 
     controller.observe(_frame(), 1.0, pipeline_profile=profile)
 
+    assert registry_calls == [("yellow", "orange", "red")]
     assert profile["p04"]["motion_detection_reason"] == "tracking_uncertain"
     assert profile["p04"]["motion_detection_ran"]
     assert profile["p04"]["motion_candidate_source"] == "shared_descriptor_candidates"
@@ -10067,7 +10106,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.91-GCA-Starter"
+    assert label == "V4.5.92-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

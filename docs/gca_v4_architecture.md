@@ -71,7 +71,7 @@ Episode memory retains relevant knowledge within its budget. Persistent strategi
 
 OpenCV perception uses HSV colour segmentation, connected components, geometric shape and size matching, appearance matching and spatial tracking. Frame differences identify changed regions; descriptor-specific caches reuse unchanged candidates and periodic full-frame reconciliation refreshes detection.
 
-The existing `component_memory` associates physical component IDs with bounding boxes, colour, descriptors and semantic information. Descriptor-local tracking and association precede registry updates. Broad motion discovery uses the same detector with colour-only descriptors, optionally at reduced resolution, and converts positions to screenshot coordinates.
+The existing `component_memory` associates physical component IDs with bounding boxes, colour, descriptors and semantic information. For observations with strategic descriptors, the controller first runs the shared colour-component detector for each required colour and populates the registry; descriptor-specific filtering then reuses the same extracted component sets and physical IDs. Descriptor-local tracking and association remain in place. Broad motion discovery still uses the shared detector with colour-only descriptors, optionally at reduced resolution, and converts positions to screenshot coordinates.
 
 Player localization combines visual descriptors with action-correlated movement. Camera-motion estimation supports interpretation of observed displacement.
 
