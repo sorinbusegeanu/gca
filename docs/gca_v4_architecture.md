@@ -110,6 +110,38 @@ The LLM returns incremental class and strategy updates, not isolated movement co
 
 ## 4. CPU perception, navigation and learning
 
+### 4.1 Component-centric perception — target architecture
+
+**Status:** Planned implementation. The existing runtime description below remains applicable until the refactoring is implemented.
+
+**Principles:** Simplification and reuse. Make the existing `component_memory` the primary perception data structure. Reuse existing colour segmentation, component extraction, grouping, spatial association, frame-delta processing and lifecycle mechanisms.
+
+The registry holds one record per physical component: persistent component ID, bounding box in screenshot coordinates, colour, shape, observed displacement, last seen and associated LLM descriptors. Existing tracking and cached visual attributes support these records.
+
+```mermaid
+flowchart TD
+  F[Current screenshot] --> D[Frame delta and changed regions]
+  D --> E[Extract and associate affected components]
+  E --> R[Persistent component registry]
+  R --> P[Player localization and motion evidence]
+  R --> O[Descriptor matching and object identification]
+  P --> B[Existing behaviour evaluation]
+  O --> B
+```
+
+Implementation stages:
+
+1. **Shared component extraction:** Extract physical components once per required colour and region for an observation. Populate the existing registry before descriptor filtering. Reuse existing grouping and association.
+2. **Incremental registry updates:** Reuse unchanged records and identities directly. Update moved, changed, newly visible and disappeared components using existing frame-delta and lifecycle mechanisms. Retain periodic full-frame reconciliation.
+3. **Shared consumers:** Descriptor detection and motion detection consume the same registered components and observed displacement. Consolidate overlapping descriptor-specific detection, tracking and cache responsibilities into the registry.
+
+Validate each stage against the matched four-game baseline using P00–P10 and the existing gameplay effectiveness metrics. P00 measures elapsed time from GGA providing the screenshot to GCA returning the action to GGA.
+
+Shape recognition, fragment grouping and player-localization accuracy improvements follow separately after the shared pipeline is operational and benchmarked.
+
+### 4.2 Existing perception, navigation and learning
+
+
 `perception.py` maps named colours to HSV ranges, segments pixels with OpenCV, finds connected components, and uses shape and size as confidence modifiers. It incrementally reuses detections in unchanged screenshot regions and periodically reconciles the full frame. Component IDs are shared across matching descriptors; the behaviour controller uses them for player continuity and duplicate-target consolidation. Track identity can be reacquired through short visual gaps using the elapsed-time bound. `behaviour.py` locates the player by colour/shape/size, fixed screen anchor or cursor; for multiple visual matches it uses recent movement correlations and shared component displacement. Camera phase correlation runs when grayscale frame-delta coverage indicates widespread movement.
 
 For each action candidate, `BehaviourController.evaluate` scores a predicted trajectory against direct player-target geometry. Distance to target bounds drives attraction, threat repulsion and interaction range; approach scoring favours entering a target region, while avoid scoring measures displacement from the occupied region and player footprint. Strategic priority, target confidence and Kalman forecast uncertainty weight each target's direct action effect. Navigation independently handles known blocked locations. The controller also publishes player-relative position, bearing, region distance, relative velocity and forecast uncertainty. Confirmed actions update action-conditioned displacement, velocity, acceleration/deceleration, momentum and rotation samples. `combine_scores` retains the existing normalized UCB/behaviour arbitration.
