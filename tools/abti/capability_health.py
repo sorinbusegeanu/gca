@@ -97,6 +97,14 @@ def _visual_behaviour_evidence(kind, payload, capability_id, boundary):
     accepted = kind == "gca_v4.strategy" and state == "completed"
     decision = kind == "gca_v4.behaviour" and state in {"guided", "exploring"}
     localized = decision and payload.get("player_located") and payload.get("target_located")
+    selected_candidate = payload.get("selected_candidate")
+    localized_detail = (kind == "gcav4.perception_stage_detail" and
+        payload.get("accepted") is True and isinstance(selected_candidate, Mapping) and
+        selected_candidate.get("candidate_id") is not None and
+        bool(payload.get("source_observation_id")))
+    localization_opportunity = (kind == "gcav4.perception_stage_detail" and
+        payload.get("player_mode") == "visual" and
+        isinstance(payload.get("candidates"), list))
     feedback = kind == "gca_v4.behaviour" and state == "outcome"
     action_feedback = (kind == "gcav4.behaviour_action_feedback" and state == "applied" and
         bool(payload.get("action_id")) and isinstance(payload.get("reward"), (int, float)) and
@@ -113,7 +121,10 @@ def _visual_behaviour_evidence(kind, payload, capability_id, boundary):
     if capability_id == "visual_behaviour_strategy":
         return bool(accepted and payload.get("guidance_count", 0) > 0) if boundary == "success" else request
     if capability_id == "visual_behaviour_perception":
-        return bool(localized if boundary == "success" else decision and "player_located" in payload)
+        if boundary == "success":
+            return bool(localized or localized_detail)
+        return bool(decision and "player_located" in payload or
+            localization_opportunity)
     if boundary == "success":
         return bool(action_feedback or feedback and payload.get("guided_behaviours") and any(
             row.get("behaviour") in payload["guided_behaviours"] and

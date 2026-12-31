@@ -17,6 +17,7 @@ HUES = {
     "brown": ((4, 23),),
 }
 COLOURS = (*HUES, "white", "gray", "black")
+DESCRIPTOR_CONFIDENCE_MIN = .63
 SHAPES = ("round", "rectangular", "elongated")
 SIZES = ("tiny", "small", "medium", "large")
 SIZE_DIMENSION_RANGES = {
@@ -193,6 +194,7 @@ class Detector:
         self._component_memory_match_cache = None
         self._component_frame_token = None
         self._component_registry_observation_by_colour = {}
+        self._component_registry_source_fingerprint = {}
         self._shared_working_frame_token = None
         self._shared_working_frame = None
         self._shared_working_hsv = None
@@ -220,6 +222,7 @@ class Detector:
                      "_registered_component_spatial_cache",
                      "_component_frame_token",
                      "_component_registry_observation_by_colour",
+                     "_component_registry_source_fingerprint",
                      "_shared_working_frame_token", "_shared_working_frame",
                      "_shared_working_hsv", "_shared_source_frame",
                      "incremental_detection_enabled",
@@ -721,6 +724,11 @@ class Detector:
             digest.update(np.ascontiguousarray(crop[mask]).tobytes())
         return digest.digest()
 
+    @staticmethod
+    def _source_frame_fingerprint(bgr):
+        frame = np.ascontiguousarray(bgr)
+        return hashlib.blake2b(frame.data, digest_size=12).digest()
+
     def _register_component_sets(self, component_sets, colour, width, height,
             minimum_area, coordinate_scale, now, observation_id, frame_context,
             bgr):
@@ -776,9 +784,9 @@ class Detector:
         if record is None or record.get("component_kind") != "group":
             component_id = None
             matches = []
+            member_ids = set(map(int, member_ids))
             for existing_id, candidate in self.component_memory.items():
                 if (candidate.get("component_kind") != "group" or
-                        tuple(candidate.get("group_descriptor", ())) != descriptor or
                         float(now) - float(candidate.get("last_seen_observation", now)) >
                             self.max_dormant_seconds):
                     continue
@@ -795,7 +803,17 @@ class Detector:
                 gate = max(18.0, .75 * scale)
                 if (distance > gate and overlap < .08) or size_error > 1.8:
                     continue
-                score = 1.0 - overlap + distance / gate + .25 * size_error
+                previous_members = set(map(int,
+                    candidate.get("group_member_component_ids", ())))
+                shared_members = len(member_ids & previous_members)
+                if (member_ids and previous_members and not shared_members and
+                        overlap < .45):
+                    continue
+                member_mismatch = (1.0 - shared_members / max(1,
+                    min(len(member_ids), len(previous_members)))
+                    if member_ids and previous_members else 1.0)
+                score = (1.0 - overlap + distance / gate + .25 * size_error +
+                    .5 * member_mismatch)
                 matches.append((score, int(existing_id)))
             if matches:
                 component_id = min(matches)[1]
@@ -822,7 +840,11 @@ class Detector:
             previous_fingerprint != visual_fingerprint)
         if visual_changed:
             record.pop("descriptor_evaluations", None)
+        descriptors = list(record.get("descriptors", ()))
+        if descriptor not in descriptors:
+            descriptors.append(descriptor)
         record.update({"component_kind": "group", "group_descriptor": descriptor,
+            "descriptors": tuple(descriptors),
             "group_member_component_ids": tuple(sorted(set(map(int, member_ids)))),
             "bbox": tuple(map(int, bbox)), "colour": descriptor[0],
             "width": int(bbox[2]), "height": int(bbox[3]),
@@ -875,6 +897,31 @@ class Detector:
                 int(component_id)))
         return min(matches)[1] if matches else None
 
+    def _registered_components_may_group(self, colour, now, observation_id):
+        """Check whether this observation has spatially eligible fragments."""
+        current_id = str(observation_id) if observation_id is not None else None
+        rows = [tuple(record.get("bbox") or ()) for record in
+            self.component_memory.values() if record.get("colour") == colour and
+            record.get("component_kind") != "group" and
+            record.get("physical_observation_id") == current_id and
+            (current_id is not None or record.get(
+                "physical_observation_timestamp") == float(now))]
+        rows = [row for row in rows if len(row) == 4]
+        for index, (x, y, width, height) in enumerate(rows):
+            first_scale = max(width, height)
+            for ox, oy, ow, oh in rows[index + 1:]:
+                second_scale = max(ow, oh)
+                if max(first_scale, second_scale) / max(1.0,
+                        min(first_scale, second_scale)) > 2.5:
+                    continue
+                gap_x = max(0.0, ox - (x + width), x - (ox + ow))
+                gap_y = max(0.0, oy - (y + height), y - (oy + oh))
+                gap_limit = max(4.0, .45 * min(hypot(width, height),
+                    hypot(ow, oh)))
+                if hypot(gap_x, gap_y) <= gap_limit:
+                    return True
+        return False
+
     def _registered_descriptor_view(self, bgr, descriptor, *, now,
             observation_id, appearance_cache, template_mask_cache,
             template_gray_cache, include_appearance_signature,
@@ -898,8 +945,6 @@ class Detector:
         current_id = str(observation_id) if observation_id is not None else None
         rows = [(component_id, record) for component_id, record in
             self.component_memory.items() if record.get("colour") == colour and
-                (record.get("component_kind") != "group" or
-                    tuple(record.get("group_descriptor", ())) == descriptor) and
                 isinstance(record.get("physical_object"), Object) and
                 record.get("physical_observation_id") == current_id and
                 (current_id is not None or record.get(
@@ -1149,6 +1194,9 @@ class Detector:
         if now is None:
             now = monotonic()
         source_height, source_width = bgr.shape[:2]
+        current_id = str(observation_id) if observation_id is not None else None
+        observation_token = (float(now), current_id)
+        source_fingerprint = self._source_frame_fingerprint(bgr)
         scale = (min(1.0, float(max_width) / source_width)
             if max_width is not None and source_width > max_width else 1.0)
         if scale < 1.0:
@@ -1183,6 +1231,36 @@ class Detector:
         source_coordinate_scale = (source_width / working.shape[1],
             source_height / working.shape[0])
         for colour in dict.fromkeys(colours):
+            registered_token = self._component_registry_observation_by_colour.get(
+                colour)
+            registered_current = (isinstance(registered_token, tuple) and
+                registered_token and registered_token[0] == observation_token and
+                self._component_registry_source_fingerprint.get(colour) ==
+                    source_fingerprint)
+            if registered_current:
+                group_members = {int(member_id) for record in
+                    self.component_memory.values()
+                    if record.get("colour") == colour and
+                        record.get("component_kind") == "group" and
+                        record.get("physical_observation_id") == current_id
+                    for member_id in record.get("group_member_component_ids", ())}
+                rows = []
+                for component_id, record in self.component_memory.items():
+                    if (record.get("colour") != colour or
+                            record.get("physical_observation_id") != current_id or
+                            current_id is None and record.get(
+                                "physical_observation_timestamp") != float(now) or
+                            component_id in group_members):
+                        continue
+                    physical = record.get("physical_object")
+                    if isinstance(physical, Object):
+                        rows.append(physical)
+                observed.extend(rows)
+                if profile_rows is not None:
+                    profile_rows.append({"colour": colour,
+                        "candidate_count": len(rows),
+                        "registry_reused": True})
+                continue
             rows = self.detect(working, (colour, None, None), hsv=hsv, now=now,
                 observation_id=observation_id, incremental=True,
                 coordinate_scale=source_coordinate_scale,
@@ -1195,6 +1273,8 @@ class Detector:
                 template_gray_cache=template_gray_cache,
                 include_appearance_signature=False,
                 pipeline_profile=pipeline_profile, profile_stage=profile_stage)
+            self._component_registry_source_fingerprint[colour] = \
+                source_fingerprint
             observed.extend(rows)
             if profile_rows is not None:
                 profile_rows.append({"colour": colour, "candidate_count": len(rows)})
@@ -1919,7 +1999,7 @@ class Detector:
             "colour_fit": colour_fit, "aspect_ratio": aspect,
             "contour_count": contour_count,
             "confidence": float(confidence),
-            "accepted": bool(compatible and confidence >= .63)}
+            "accepted": bool(compatible and confidence >= DESCRIPTOR_CONFIDENCE_MIN)}
 
     def _cached_descriptor_evaluation(self, record, descriptor, bbox,
             frame_shape, shape_features, *, size_fit=None):
@@ -2100,8 +2180,23 @@ class Detector:
                 for group in groups.values():
                     if len(group) < 2:
                         continue
-                    if shape == "round" and len(group) < 3:
-                        continue
+                    if shape == "round" and len(group) == 2:
+                        # Two complete nearby round objects are more likely to
+                        # be neighbours than fragments. Two partial contours
+                        # remain eligible to reconstruct one round object.
+                        complete_rounds = True
+                        for fragment in group:
+                            features = geometry_cache.get(fragment[0])
+                            if features is None:
+                                features = self._component_shape_features(
+                                    labels, fragment[0], stats[fragment[0]])
+                                geometry_cache[fragment[0]] = features
+                            circularity, corners, fill = features[:3]
+                            aspect = features[3] if len(features) > 3 else 0.0
+                            complete_rounds &= (circularity >= .72 and
+                                corners >= 8 and fill >= .50 and aspect >= .80)
+                        if complete_rounds:
+                            continue
                     left = min(row[1] for row in group)
                     top = min(row[2] for row in group)
                     right = max(row[1] + row[3] for row in group)
@@ -2233,13 +2328,10 @@ class Detector:
                 pipeline_profile=pipeline_profile, profile_stage=profile_stage,
                 operation_timings_ms=operation_timings_ms,
                 coordinate_scale=coordinate_scale_pair)
-            fragment_grouping_may_improve_size = bool(
-                registered_view is not None and shape in SHAPES and
-                size is not None and (not registered_view or any(
-                    self._size_fit(size, item.bbox[2], item.bbox[3],
-                        bgr.shape[1], bgr.shape[0], shape) < .75
-                    for item in registered_view)))
-            if registered_view is not None and not fragment_grouping_may_improve_size:
+            fragment_grouping_possible = bool(registered_view is not None and
+                shape in SHAPES and size is not None and
+                self._registered_components_may_group(colour, now, observation_id))
+            if registered_view is not None and not fragment_grouping_possible:
                 return registered_view
         detector_started_at = perf_counter() if pipeline_profile is not None else None
         # Component memory can be extended between detector calls within one
@@ -2305,6 +2397,8 @@ class Detector:
             if shape is None and size is None:
                 self._component_registry_observation_by_colour[colour] = \
                     registry_observation_token
+                self._component_registry_source_fingerprint[colour] = \
+                    self._source_frame_fingerprint(bgr)
             if detector_profile is not None:
                 detector_profile.update({"incremental_mode": "same_observation_reuse",
                     "reused_candidate_count": len(current),
@@ -2992,6 +3086,8 @@ class Detector:
         if shape is None and size is None:
             self._component_registry_observation_by_colour[colour] = \
                 registry_observation_token
+            self._component_registry_source_fingerprint[colour] = \
+                self._source_frame_fingerprint(bgr)
         if association_started_at is not None and operation_timings_ms is not None:
             operation_timings_ms["candidate_association_ms"] = (
                 operation_timings_ms.get("candidate_association_ms", 0.0) +

@@ -9,7 +9,7 @@ import cv2
 import networkx as nx
 import numpy as np
 
-from .perception import COLOURS, Detector, Object
+from .perception import COLOURS, DESCRIPTOR_CONFIDENCE_MIN, Detector, Object
 
 DIRECTION = {"left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1)}
 CARDINAL = dict(zip(("ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"), DIRECTION))
@@ -90,7 +90,7 @@ def _movement_alignment(displacement, expected, confidence):
     """Accept movement only with reliable localization and directional evidence."""
     magnitude = hypot(*displacement) if displacement is not None else 0.0
     expected_magnitude = hypot(*expected) if expected is not None else 0.0
-    if magnitude < 2 or expected_magnitude <= 1e-9 or confidence < .65:
+    if magnitude < 2 or expected_magnitude <= 1e-9 or confidence < DESCRIPTOR_CONFIDENCE_MIN:
         return False
     alignment = sum(a * b for a, b in zip(displacement, expected)) / (
         magnitude * expected_magnitude)
@@ -267,9 +267,11 @@ class BehaviourController:
             self.track_votes = ({self.track_component_id:
                 self.track_votes[self.track_component_id]}
                 if self.track_component_id in self.track_votes else {})
-            self.action_intervals.clear()
-            self.motion_votes.clear()
-            self.motion_id = None
+            # Action-correlated component evidence is descriptor-independent.
+            # Keep it through an LLM descriptor update so reacquisition can
+            # resolve the new description against existing physical identities.
+            self.motion_votes = {identity: (score * .85, history)
+                for identity, (score, history) in self.motion_votes.items()}
             self.last_player_point = None
             self.tracking_confidence = 1.0
             self.inconsistent_actions = 0
@@ -773,6 +775,22 @@ class BehaviourController:
         return (float(end) >= float(action_start) - .05 and
             float(start) <= float(action_end) + .05 and float(end) >= float(start))
 
+    def _motion_displacement_bounds(self, item, frame_shape=None):
+        """Scale motion gates to source pixels and the measured observation gap."""
+        if frame_shape is None:
+            width, height = self.viewport
+        else:
+            height, width = frame_shape[:2]
+        scale = max(.25, float(width) / 1280.0, float(height) / 720.0)
+        start, end = item.displacement_start_at, item.displacement_end_at
+        sample_s = (max(.03, float(end) - float(start))
+            if isinstance(start, (int, float)) and isinstance(end, (int, float))
+            else .2)
+        interval_scale = max(.25, sample_s / .2)
+        minimum = max(.5, 1.7 * scale * min(1.0, interval_scale))
+        maximum = 45.0 * scale * max(1.0, interval_scale)
+        return minimum, maximum
+
     @staticmethod
     def _localization_candidate_payload(item, source, *, candidate_id=None,
             bbox_scale=1.0, displacement_scale=1.0):
@@ -978,10 +996,13 @@ class BehaviourController:
                         if target_distance > 1.0:
                             item_direction = tuple(value / target_distance
                                 for value in toward_target)
+                    minimum_displacement, maximum_displacement = \
+                        self._motion_displacement_bounds(item, frame.shape)
                     if (item_direction is not None and
                             hypot(*item_direction) > 0 and
                             self._displacement_matches_interval(item, action_interval) and
-                            delta is not None and 1.7 <= hypot(*delta) <= 45):
+                            delta is not None and minimum_displacement <=
+                                hypot(*delta) <= maximum_displacement):
                         alignment = sum(a * b for a, b in zip(delta, item_direction)) / (
                             hypot(*delta) * hypot(*item_direction))
                         if alignment >= .78:
@@ -1016,8 +1037,11 @@ class BehaviourController:
                 direction = (tuple(sum(DIRECTION[row["direction"]][axis]
                     for row in self._movement_bindings()
                     if row["key"] in keys) for axis in (0, 1)) if keys else None)
+                minimum_displacement, maximum_displacement = \
+                    self._motion_displacement_bounds(item, frame.shape)
                 if (temporal_match and delta is not None and
-                        1.7 <= hypot(*delta) <= 45 and
+                        minimum_displacement <= hypot(*delta) <=
+                            maximum_displacement and
                         ((direction is not None and hypot(*direction)) or
                             mouse_target is not None)):
                     expected = direction
@@ -1208,11 +1232,11 @@ class BehaviourController:
                 action_interval = (max(0.0, float(now) - duration), float(now))
         previous_target_ids = {_target_identity(kind, descriptor, obj)
             for kind, descriptor, objects, _priority in self.visible for obj in objects
-            if obj.confidence >= .65}
+            if obj.confidence >= DESCRIPTOR_CONFIDENCE_MIN}
         previous_target_by_component = {}
         for kind, descriptor, objects, _priority in self.visible:
             for obj in objects:
-                if obj.component_id is not None and obj.confidence >= .65:
+                if obj.component_id is not None and obj.confidence >= DESCRIPTOR_CONFIDENCE_MIN:
                     previous_target_by_component[(kind, int(obj.component_id))] = \
                         _target_identity(kind, descriptor, obj)
         last_player = self.player.point if self.player is not None else self.last_player_point
@@ -1334,6 +1358,15 @@ class BehaviourController:
             record_operation("motion_detection_ms", motion_started_at)
             if pipeline_profile is not None:
                 p04_profile = pipeline_profile.setdefault("p04", {})
+                component_calls = pipeline_profile.get("shared_component_calls", ())
+                registry_reused = any(row.get("registry_reused")
+                    for row in component_calls if isinstance(row, dict))
+                discovered_missing = any(not row.get("registry_reused")
+                    for row in component_calls if isinstance(row, dict))
+                motion_source = ("shared_registry_plus_missing_colour_discovery"
+                    if registry_reused and discovered_missing else
+                    "shared_component_registry" if registry_reused else
+                    "additional_colour_discovery")
                 p04_profile["motion_detection_ms"] = p04_profile.get(
                     "motion_detection_ms", 0.0) + ((time.perf_counter() -
                         motion_started_at) * 1000.0 if motion_started_at is not None else 0.0)
@@ -1357,7 +1390,7 @@ class BehaviourController:
                 self.last_player_point = motion_player.point
                 self.localization_source = "action_correlated"
                 self._selected_localization_source = "motion"
-                if motion_player.confidence >= .65:
+                if motion_player.confidence >= DESCRIPTOR_CONFIDENCE_MIN:
                     self._remember_position(motion_player.point)
             if self._localization_diagnostics_enabled:
                 candidates = list(self._localization_candidate_details.values())
@@ -1507,6 +1540,17 @@ class BehaviourController:
                     .5 * (motion_player.size + descriptor_candidate.size)))
             if pipeline_profile is not None:
                 p04_profile = pipeline_profile.setdefault("p04", {})
+                component_calls = pipeline_profile.get("shared_component_calls", ())
+                registry_reused = any(row.get("registry_reused")
+                    for row in component_calls if isinstance(row, dict))
+                discovered_missing = any(not row.get("registry_reused")
+                    for row in component_calls if isinstance(row, dict))
+                motion_source = ("shared_descriptor_candidates"
+                    if shared_motion_candidates is not None else
+                    "shared_registry_plus_missing_colour_discovery"
+                    if registry_reused and discovered_missing else
+                    "shared_component_registry" if registry_reused else
+                    "additional_colour_discovery")
                 p04_profile["motion_detection_ms"] = p04_profile.get(
                     "motion_detection_ms", 0.0) + ((time.perf_counter() -
                         motion_started_at) * 1000.0 if motion_started_at is not None else 0.0)
@@ -1516,9 +1560,7 @@ class BehaviourController:
                 p04_profile.update({
                     "motion_detection_ran": bool(run_motion),
                     "motion_detection_reason": motion_reason,
-                    "motion_candidate_source": ("shared_descriptor_candidates"
-                        if shared_motion_candidates is not None else
-                        "full_colour_discovery"),
+                    "motion_candidate_source": motion_source,
                     "descriptor_localization_succeeded": descriptor_candidate is not None,
                     "motion_candidate_found": motion_player is not None,
                     "motion_changed_localization": False,
@@ -1665,7 +1707,7 @@ class BehaviourController:
                 "localization_not_attempted")
         if self.player is not None:
             self.last_player_point = self.player.point
-        if self.player is not None and self.player.confidence >= .65:
+        if self.player is not None and self.player.confidence >= DESCRIPTOR_CONFIDENCE_MIN:
             self._remember_position(self.player.point)
         record_operation("player_localization_ms", localization_started_at)
         grouped_targets = []
@@ -1711,7 +1753,7 @@ class BehaviourController:
         current_target_objects = {}
         for kind, descriptor, objects, _priority in self.visible:
             for obj in objects:
-                if obj.component_id is not None and obj.confidence >= .65:
+                if obj.component_id is not None and obj.confidence >= DESCRIPTOR_CONFIDENCE_MIN:
                     key = kind, int(obj.component_id)
                     current_target_by_component[key] = _target_identity(
                         kind, descriptor, obj)
@@ -1740,7 +1782,7 @@ class BehaviourController:
             counts["actionable_instance_count"] = len(objects)
         visible_target_ids = {_target_identity(kind, descriptor, obj)
             for kind, descriptor, objects, _priority in self.visible for obj in objects
-            if obj.confidence >= .65}
+            if obj.confidence >= DESCRIPTOR_CONFIDENCE_MIN}
         reliable_visible_target_ids = {_target_identity(kind, descriptor, obj)
             for kind, descriptor, objects, _priority in self.visible for obj in objects
             if obj.confidence >= .8}
@@ -1904,7 +1946,7 @@ class BehaviourController:
             return None
         self.pending = None
         movement_attempted = bool(move.keys) and hypot(*expected) > 0
-        localization_reliable = (self.player.confidence >= .65 and
+        localization_reliable = (self.player.confidence >= DESCRIPTOR_CONFIDENCE_MIN and
             (not fixed_localization or self.environment_motion_confidence >= .08))
         if (not fixed_localization and movement_attempted and hypot(*displacement) >= 2 and
                 not _movement_alignment(displacement, expected, self.player.confidence)):
@@ -1944,7 +1986,7 @@ class BehaviourController:
                 near = self._geometry_distance_for_observation(
                     point, current, region_radius) <= max(
                     2.0, self.player.size * .15)
-                if near and self.player.confidence >= .65 and kind in {"collect", "approach", "interact"}:
+                if near and self.player.confidence >= DESCRIPTOR_CONFIDENCE_MIN and kind in {"collect", "approach", "interact"}:
                     outcome = "reached"
                     progress_key = _target_identity(kind, descriptor, target)
                     progress = self.target_progress.get(progress_key)
@@ -2014,7 +2056,7 @@ class BehaviourController:
                     progress["last_progress_delta"] = immediate_progress
                     progress["last_action_id"] = move.action_id
                     self.target_progress[progress_key] = progress
-            elif (self.player.confidence >= .65 and
+            elif (self.player.confidence >= DESCRIPTOR_CONFIDENCE_MIN and
                     self._geometry_distance_for_observation(point, target,
                         self.player.size * .5 if kind in {"approach", "collect", "interact"}
                         else 0.0) <= max(2.0, self.player.size * .15)):
@@ -2250,7 +2292,7 @@ class BehaviourController:
                     self.strategy["controls"]["motion"] == "discrete")
 
     def targets(self):
-        if self.player is None or self.player.confidence < .65:
+        if self.player is None or self.player.confidence < DESCRIPTOR_CONFIDENCE_MIN:
             return ()
         if not self.visible:
             return ()
@@ -2284,7 +2326,7 @@ class BehaviourController:
             if stage is not None and (kind, identity) != (stage["behaviour"],
                     _descriptor(stage["target"])):
                 continue
-            detected = [obj for obj in detected if obj.confidence >= .65]
+            detected = [obj for obj in detected if obj.confidence >= DESCRIPTOR_CONFIDENCE_MIN]
             if not detected:
                 continue
             # Failure history selects recovery behaviour. A visible target stays
@@ -2364,7 +2406,7 @@ class BehaviourController:
                 named_action = obj.semantic_action or action_name
                 if self._stage_action_exhausted(kind, identity, named_action):
                     named_action = None
-                if named_action and obj.confidence >= .65:
+                if named_action and obj.confidence >= DESCRIPTOR_CONFIDENCE_MIN:
                     candidates.append((priority * obj.confidence, kind, identity, obj,
                         named_action, priority))
         if not candidates:
@@ -3024,7 +3066,7 @@ class BehaviourController:
 
     def navigation_decision(self, targets, prediction_horizon=None):
         """Select reactive, A*, or frontier control from observed navigation evidence."""
-        if not targets or self.player is None or self.player.confidence < .65:
+        if not targets or self.player is None or self.player.confidence < DESCRIPTOR_CONFIDENCE_MIN:
             plan = {"mode": "reactive", "keys": None, "route": ()}
             self.navigation_plan = plan
             return plan
@@ -3035,7 +3077,7 @@ class BehaviourController:
                         for row in targets)
         kind, descriptor, target = targets[0][:3]
         identity = _target_identity(kind, descriptor, target)
-        moving = (target.confidence >= .65 and hypot(*target.velocity) >
+        moving = (target.confidence >= DESCRIPTOR_CONFIDENCE_MIN and hypot(*target.velocity) >
             max(12.0, target.size * 1.5, target.velocity_uncertainty * .5))
         close = self._geometry_distance_for_observation(self.player.point, target,
             self.player.size * .5 if kind != "avoid" else 0.0) <= max(16.0,
@@ -3753,7 +3795,7 @@ class BehaviourController:
                 changed["keys"] = list(dict.fromkeys([*step.get("keys", ()), shoot]))
                 return changed, .5, .8, ("shoot",)
             return step, 0.0, 0.0, ()
-        if self.player.confidence < .65:
+        if self.player.confidence < DESCRIPTOR_CONFIDENCE_MIN:
             self.last_evaluated_targets = ()
             return step, 0.0, 0.0, ()
         origin = self.player.point
@@ -3774,7 +3816,7 @@ class BehaviourController:
         evaluated = []
         for row in targets:
             kind, identity, target = row[:3]
-            if target.confidence < .65:
+            if target.confidence < DESCRIPTOR_CONFIDENCE_MIN:
                 continue
             priority = row[3] if len(row) > 3 else 1.0
             target = self._predict_target_for_observation(target, prediction_horizon)

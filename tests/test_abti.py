@@ -2600,6 +2600,25 @@ def test_v4_training_memory_health_requires_a_successful_trace_output(
     assert row["successful_outputs"] == 0
 
 
+def test_visual_perception_health_uses_registered_localization_output():
+    from tools.abti.capability_health import build_capability_health
+
+    config = {"agent": "gcastarter", "gcastarter_architecture": "target_v4",
+        "games": ["off_line"]}
+    event = {"event_type": "gcav4.perception_stage_detail", "payload": {
+        "source_observation_id": "observation-2", "player_mode": "visual",
+        "candidates": [{"candidate_id": 17, "component_id": 17,
+            "source_observation_id": "observation-2", "confidence": .64}],
+        "selected_candidate": {"candidate_id": 17}, "accepted": True}}
+
+    health = build_capability_health({"off_line": [event]}, config)
+    row = next(row for row in health["games"]["off_line"]
+        if row["capability_id"] == "visual_behaviour_perception")
+
+    assert row["status"] == "PASS"
+    assert row["successful_outputs"] == 1
+
+
 def test_abti_analysis_stdout_logs_duration_when_analysis_fails(tmp_path, monkeypatch, capsys):
     from tools.abti import cli
 

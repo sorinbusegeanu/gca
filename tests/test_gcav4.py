@@ -728,7 +728,7 @@ def test_reduced_resolution_association_gate_matches_source_scale_distance():
     assert reduced_rows[1].id == reduced_rows[0].id
 
 
-def test_same_observation_component_cache_does_not_cross_coordinate_scales():
+def test_same_observation_component_cache_reuses_identity_across_coordinate_scales():
     detector = Detector()
     frame = np.zeros((480, 800, 3), np.uint8)
     cv2.circle(frame, (400, 240), 12, (0, 255, 0), -1)
@@ -741,7 +741,7 @@ def test_same_observation_component_cache_does_not_cross_coordinate_scales():
     assert full.point == pytest.approx((400.0, 240.0))
     assert full.component_id == small.component_id
     states = [state for rows in detector._states.values() for state in rows.values()]
-    assert len(states) == 2
+    assert len(states) == 1
     assert all(state.last_observed_point == pytest.approx((400.0, 240.0))
         for state in states)
 
@@ -3579,6 +3579,129 @@ def test_detector_groups_fragmented_round_object_when_combined_match_is_stronger
     assert len(moved) == 1
     assert moved[0].component_id == component_id
     assert detector.component_memory[component_id]["bbox"] == moved[0].bbox
+
+
+def test_two_partial_round_fragments_form_one_object():
+    frame = np.zeros((200, 300, 3), np.uint8)
+    mask = np.zeros(frame.shape[:2], np.uint8)
+    cv2.circle(mask, (100, 100), 11, 255, -1)
+    mask[:, 99:102] = 0
+    frame[mask > 0] = (0, 255, 0)
+
+    detector = Detector()
+    detected = detector.detect(frame, ("green", "round", "medium"),
+        now=1.0, observation_id="two-round-fragments", incremental=False)
+
+    assert len(detected) == 1
+    assert detected[0].bbox == (89, 90, 23, 21)
+    assert detector.component_memory[detected[0].component_id][
+        "component_kind"] == "group"
+
+
+def test_group_evaluation_runs_when_registered_individuals_meet_size():
+    frame = np.zeros((200, 300, 3), np.uint8)
+    cv2.circle(frame, (50, 50), 6, (0, 255, 0), -1)
+    cv2.circle(frame, (62, 62), 6, (0, 255, 0), -1)
+    detector = Detector()
+    calls = []
+    original = detector._filter_component_sets
+
+    def record_group_evaluation(*args, **kwargs):
+        if args[1] == ("green", "round", "small"):
+            calls.append(args[1])
+        return original(*args, **kwargs)
+
+    detector._filter_component_sets = record_group_evaluation
+    detected = detector.detect(frame, ("green", "round", "small"),
+        now=1.0, observation_id="individual-size-satisfied", incremental=False)
+
+    assert len(detected) == 2
+    assert calls == [("green", "round", "small")]
+
+
+def test_group_identity_is_shared_across_descriptor_updates():
+    detector = Detector()
+    first, _ = detector._component_group_id_for(
+        ("green", "elongated", "small"), 21, (20, 30, 45, 12),
+        area=220, shape_features=(.7, 4, .4), member_ids=(100, 101),
+        now=1.0, observation_id="group-1", visual_fingerprint=b"first")
+    second, record = detector._component_group_id_for(
+        ("green", "elongated", "medium"), 32, (21, 30, 45, 12),
+        area=220, shape_features=(.7, 4, .4), member_ids=(100, 101),
+        now=1.1, observation_id="group-2", visual_fingerprint=b"second")
+
+    assert second == first
+    assert ("green", "elongated", "small") in record["descriptors"]
+    assert ("green", "elongated", "medium") in record["descriptors"]
+
+
+def test_motion_component_discovery_reuses_registered_colours(monkeypatch):
+    detector = Detector()
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    cv2.circle(frame, (150, 150), 12, (0, 255, 0), -1)
+    cv2.circle(frame, (350, 150), 12, (0, 0, 255), -1)
+    detector.detect(frame, ("green", None, None), now=1.0,
+        observation_id="registry-reuse")
+    calls = []
+    original = detector._connected_colour_components
+
+    def count_calls(hsv, colour, **kwargs):
+        calls.append(colour)
+        return original(hsv, colour, **kwargs)
+
+    monkeypatch.setattr(detector, "_connected_colour_components", count_calls)
+    observed = detector.observe_components(frame, now=1.0,
+        observation_id="registry-reuse", colours=("green", "red"))
+
+    assert "green" not in calls
+    assert calls.count("red") == 1
+    assert {row.detector_provenance[0] for row in observed} == {"green", "red"}
+
+
+def test_motion_displacement_bounds_scale_with_resolution_and_observation_gap():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    cpu = BehaviourController()
+    sample = Object(1, (10, 10), 20, .9, (60, 0),
+        displacement_start_at=1.0, displacement_end_at=1.4)
+    minimum, maximum = cpu._motion_displacement_bounds(sample, (900, 1600, 3))
+
+    assert minimum == pytest.approx(2.125)
+    assert maximum == pytest.approx(112.5)
+    low_minimum, low_maximum = cpu._motion_displacement_bounds(sample,
+        (360, 640, 3))
+    assert low_minimum == pytest.approx(.85)
+    assert low_maximum == pytest.approx(45.0)
+
+
+def test_accepted_descriptor_confidence_uses_same_downstream_floor():
+    from agents._gcav4.perception import DESCRIPTOR_CONFIDENCE_MIN, Detector
+
+    accepted = Detector._evaluate_descriptor_geometry(
+        ("green", None, None), (0, 0, 20, 20), (200, 200), (),
+        size_fit=.28, colour_fit=1.0)
+
+    assert accepted["confidence"] == pytest.approx(.64)
+    assert accepted["accepted"] is True
+    assert accepted["confidence"] >= DESCRIPTOR_CONFIDENCE_MIN
+
+
+def test_player_descriptor_update_preserves_component_motion_votes():
+    from agents._gcav4.behaviour import BehaviourController
+
+    cpu = BehaviourController()
+    first = _strategy()
+    cpu.install(first)
+    cpu.motion_id = 700
+    cpu.motion_votes[700] = (2.0, frozenset({(1, 0), (0, 1)}))
+    cpu.action_intervals["confirmed"] = (1.0, 1.2)
+    updated = _strategy(colour="cyan")
+    cpu.install(updated)
+
+    assert cpu.motion_id == 700
+    assert cpu.motion_votes[700][0] == pytest.approx(1.7)
+    assert cpu.action_intervals["confirmed"] == (1.0, 1.2)
 
 
 def test_shape_features_include_all_fragment_contours():
@@ -10952,7 +11075,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.107-GCA-Starter"
+    assert label == "V4.5.108-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

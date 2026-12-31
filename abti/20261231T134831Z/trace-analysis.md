@@ -1431,7 +1431,7 @@ No structured semantic decision assessments were returned. Deterministic action-
 Investigation statuses: {"complete": 0, "deferred": 0, "failed": 0, "incomplete": 0, "timed_out": 0, "unnecessary": 0}
 Investigation attempt outcomes: {"complete": 0, "failed": 0, "incomplete": 0, "timed_out": 0}
 
-Classification freshness: `unavailable`; classification duration: `1.143s`; investigation duration this resume: `0.0s`; cumulative investigation duration: `0.0s`; per-issue limit: `30s`; new calls: `0`; recorded calls: `0`; reused results: `0`; remaining budget: `43.855s`.
+Classification freshness: `unavailable`; classification duration: `1.212s`; investigation duration this resume: `0.0s`; cumulative investigation duration: `0.0s`; per-issue limit: `30s`; new calls: `0`; recorded calls: `0`; reused results: `0`; remaining budget: `43.787s`.
 
 | Issue | Current status | Last attempt | Duration (s) | Timeout (s) | Error |
 |---|---|---|---:|---:|---|

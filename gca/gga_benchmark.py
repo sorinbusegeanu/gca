@@ -10275,4 +10275,12 @@ _VERSION_EXECUTION_PROFILES["V4.5.107-GCA-Starter"] = {
         + "; V4.5.107 separates pre-dispatch decisions from failed actions, uses the 200 ms CPU decision interval, and reconciles unique execution IDs"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.107"}
+_VERSION_EXECUTION_PROFILES["V4.5.108-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.107-GCA-Starter"],
+    "starter_version": "V4.5.108",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.107-GCA-Starter"]["profile_description"]
+        + "; V4.5.108 shares current registered components across motion localization, preserves descriptor-independent fragment group identity, and aligns confidence and displacement gates"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.108"}
