@@ -1,6 +1,7 @@
 """Episode-local colour components and short-range track association."""
 from dataclasses import dataclass, replace
 from collections import deque
+import hashlib
 from itertools import count
 from math import dist, exp, floor, hypot, pi, sqrt
 from time import monotonic, perf_counter
@@ -192,6 +193,7 @@ class Detector:
         self._registered_component_spatial_cache = {}
         self._component_memory_match_cache = None
         self._component_frame_token = None
+        self._component_registry_observation_by_colour = {}
         self._shared_working_frame_token = None
         self._shared_working_frame = None
         self._shared_working_hsv = None
@@ -218,6 +220,7 @@ class Detector:
                      "_component_boxes_by_frame_id",
                      "_registered_component_spatial_cache",
                      "_component_frame_token",
+                     "_component_registry_observation_by_colour",
                      "_shared_working_frame_token", "_shared_working_frame",
                      "_shared_working_hsv", "_shared_source_frame",
                      "incremental_detection_enabled",
@@ -388,7 +391,7 @@ class Detector:
                 for existing_id, previous_bbox, previous_observation_id in \
                         self._nearby_component_memory(colour, bbox, now=now):
                     record = self.component_memory.get(existing_id)
-                    if record is None:
+                    if record is None or record.get("component_kind") == "group":
                         continue
                     overlap, distance, scale, size_error = \
                         self._component_box_similarity(bbox, previous_bbox)
@@ -424,6 +427,15 @@ class Detector:
             boxes.append(bbox)
         return component_id
 
+    def _expire_track_identity(self, identifier):
+        """Remove every descriptor alias for a shared physical track."""
+        identifier = int(identifier)
+        for states in self._states.values():
+            states.pop(identifier, None)
+        for track_key in tuple(self._component_identity_by_track):
+            if track_key[1] == identifier:
+                self._component_identity_by_track.pop(track_key, None)
+
     @classmethod
     def _component_occupancy_matches(cls, bbox, occupied_bbox):
         """Whether two current-frame boxes can describe one physical component."""
@@ -432,7 +444,7 @@ class Detector:
         return overlap >= .58 and distance <= .25 * scale
 
     def _register_physical_component(self, colour, bbox, *, area, now,
-            observation_id):
+            observation_id, visual_fingerprint=None, component_kind="colour"):
         """Associate one extracted component and update its physical registry row."""
         bbox = tuple(int(value) for value in bbox)
         frame_key = (colour, bbox)
@@ -443,6 +455,9 @@ class Detector:
             matches = []
             for existing_id, previous_bbox, previous_observation_id in \
                     self._nearby_component_memory(colour, bbox, now=now):
+                if self.component_memory.get(existing_id, {}).get(
+                        "component_kind") == "group":
+                    continue
                 overlap, distance, scale, size_error = \
                     self._component_box_similarity(bbox, previous_bbox)
                 same_observation = (current_observation_id is not None and
@@ -475,6 +490,7 @@ class Detector:
             if observation_id is not None else None)
         record = self.component_memory.setdefault(component_id, {
             "component_id": component_id, "bbox": bbox, "colour": colour,
+            "component_kind": component_kind,
             "descriptor": None, "llm_descriptor": None, "descriptors": (),
             "first_seen_observation": current_observation_id or now,
             "last_seen_observation": now,
@@ -483,25 +499,48 @@ class Detector:
         })
         previous_bbox = tuple(record.get("bbox") or ())
         previous_area = record.get("pixel_area")
+        previous_fingerprint = record.get("visual_fingerprint")
         visual_changed = (previous_bbox != bbox or previous_area is None or
-            int(previous_area) != int(area))
+            int(previous_area) != int(area) or
+            (previous_fingerprint is not None and visual_fingerprint is not None and
+                previous_fingerprint != visual_fingerprint))
         attributes = dict(record.get("visual_attributes") or {})
         if visual_changed:
             attributes["shape_features"] = None
+            record.pop("descriptor_evaluations", None)
         record["visual_revision"] = int(record.get("visual_revision", 0)) + int(
             visual_changed)
         record.update({"bbox": bbox, "colour": colour,
+            "component_kind": record.get("component_kind", component_kind),
             "width": bbox[2], "height": bbox[3], "pixel_area": int(area),
             "last_seen_observation": float(now),
             "last_seen_observation_id": current_observation_id,
             "source_observation_id": current_observation_id,
             "detected_at": float(now), "registry_source": "component_extraction",
+            **({"visual_fingerprint": visual_fingerprint}
+                if visual_fingerprint is not None else {}),
             "visual_attributes": {**attributes, "width": bbox[2],
                 "height": bbox[3], "area": int(area)}})
         return record
 
+    @staticmethod
+    def _visual_fingerprint(bgr, bbox, component_mask=None):
+        """Fingerprint only observed component pixels, excluding its background."""
+        x, y, width, height = map(int, bbox)
+        crop = bgr[y:y + height, x:x + width]
+        digest = hashlib.blake2b(digest_size=12)
+        digest.update(np.asarray((width, height), dtype=np.int32).tobytes())
+        if component_mask is None:
+            digest.update(np.ascontiguousarray(crop).tobytes())
+        else:
+            mask = np.asarray(component_mask, dtype=bool)
+            digest.update(np.packbits(mask).tobytes())
+            digest.update(np.ascontiguousarray(crop[mask]).tobytes())
+        return digest.digest()
+
     def _register_component_sets(self, component_sets, colour, width, height,
-            minimum_area, coordinate_scale, now, observation_id, frame_context):
+            minimum_area, coordinate_scale, now, observation_id, frame_context,
+            bgr):
         """Register extracted physical components before descriptor filtering."""
         cache = frame_context.setdefault("registered_component_extractions", {})
         scale_x, scale_y = coordinate_scale
@@ -512,7 +551,7 @@ class Detector:
             rows = cache.get(extraction_key)
             if rows is None:
                 rows = {}
-                _kernel_size, count_labels, _labels, stats, _centres, _mask, _geometry = components
+                _kernel_size, count_labels, labels, stats, _centres, _mask, _geometry = components
                 for index in range(1, count_labels):
                     x, y, box_width, box_height, area = map(int, stats[index])
                     if (area < minimum_area or
@@ -524,15 +563,97 @@ class Detector:
                         int(round(working_bbox[1] * scale_y)),
                         max(1, int(round(box_width * scale_x))),
                         max(1, int(round(box_height * scale_y))))
+                    component_mask = labels[y:y + box_height,
+                        x:x + box_width] == index
                     record = self._register_physical_component(colour, source_bbox,
                         area=int(round(area * scale_x * scale_y)), now=now,
-                        observation_id=observation_id)
+                        observation_id=observation_id,
+                        visual_fingerprint=self._visual_fingerprint(bgr,
+                            working_bbox, component_mask))
                     rows[index] = {"component_id": record["component_id"],
                         "working_bbox": working_bbox, "area": area,
                         "record": record}
                 cache[extraction_key] = rows
             registered[(id(components), int(offset_x), int(offset_y))] = rows
         return registered
+
+    def _component_group_id_for(self, descriptor, track_id, bbox, *, area,
+            shape_features, member_ids, now, observation_id, visual_fingerprint):
+        """Keep grouped fragment detections in the component lifecycle."""
+        descriptor = tuple(descriptor)
+        track_key = (descriptor, int(track_id))
+        component_id = self._component_identity_by_track.get(track_key)
+        record = self.component_memory.get(component_id)
+        occupied_boxes = self._component_boxes_by_frame_id.get(component_id, ())
+        if any(not self._component_occupancy_matches(bbox, occupied)
+                for occupied in occupied_boxes):
+            self._component_identity_by_track.pop(track_key, None)
+            component_id = None
+            record = None
+        if record is None or record.get("component_kind") != "group":
+            component_id = None
+            matches = []
+            for existing_id, candidate in self.component_memory.items():
+                if (candidate.get("component_kind") != "group" or
+                        tuple(candidate.get("group_descriptor", ())) != descriptor or
+                        float(now) - float(candidate.get("last_seen_observation", now)) >
+                            self.max_dormant_seconds):
+                    continue
+                previous_bbox = tuple(candidate.get("bbox") or ())
+                if len(previous_bbox) != 4:
+                    continue
+                overlap, distance, scale, size_error = \
+                    self._component_box_similarity(bbox, previous_bbox)
+                occupied_boxes = self._component_boxes_by_frame_id.get(
+                    existing_id, ())
+                if any(not self._component_occupancy_matches(bbox, occupied)
+                        for occupied in occupied_boxes):
+                    continue
+                gate = max(18.0, .75 * scale)
+                if (distance > gate and overlap < .08) or size_error > 1.8:
+                    continue
+                score = 1.0 - overlap + distance / gate + .25 * size_error
+                matches.append((score, int(existing_id)))
+            if matches:
+                component_id = min(matches)[1]
+            else:
+                component_id = next(self.component_ids)
+                self._last_component_identifier = component_id
+            self._component_identity_by_track[track_key] = component_id
+            record = self.component_memory.setdefault(component_id, {
+                "component_id": component_id, "component_kind": "group",
+                "colour": descriptor[0], "descriptor": descriptor,
+                "group_descriptor": descriptor, "descriptors": (descriptor,),
+                "first_seen_observation": (str(observation_id)
+                    if observation_id is not None else float(now)),
+                "semantics": {}})
+        boxes = self._component_boxes_by_frame_id.setdefault(component_id, [])
+        if tuple(map(int, bbox)) not in boxes:
+            boxes.append(tuple(map(int, bbox)))
+        current_id = str(observation_id) if observation_id is not None else None
+        previous_bbox = tuple(record.get("bbox") or ())
+        previous_area = record.get("pixel_area")
+        previous_fingerprint = record.get("visual_fingerprint")
+        visual_changed = (previous_bbox != tuple(bbox) or previous_area is None or
+            int(previous_area) != int(area) or
+            previous_fingerprint != visual_fingerprint)
+        if visual_changed:
+            record.pop("descriptor_evaluations", None)
+        record.update({"component_kind": "group", "group_descriptor": descriptor,
+            "group_member_component_ids": tuple(sorted(set(map(int, member_ids)))),
+            "bbox": tuple(map(int, bbox)), "colour": descriptor[0],
+            "width": int(bbox[2]), "height": int(bbox[3]),
+            "pixel_area": int(area), "visual_fingerprint": visual_fingerprint,
+            "visual_revision": int(record.get("visual_revision", 0)) +
+                int(visual_changed),
+            "visual_attributes": {"shape_features": shape_features,
+                "width": int(bbox[2]), "height": int(bbox[3]),
+                "area": int(area)},
+            "last_seen_observation": float(now),
+            "last_seen_observation_id": current_id,
+            "source_observation_id": current_id, "detected_at": float(now),
+            "registry_source": "grouped_component_extraction"})
+        return component_id, record
 
     def _registered_component_id_for(self, colour, bbox):
         """Resolve a candidate through a cached current-frame spatial index."""
@@ -576,14 +697,12 @@ class Detector:
             pipeline_profile, profile_stage, operation_timings_ms):
         """Evaluate a descriptor against registered physical observations."""
         colour, shape, size = descriptor
-        # Elongated fragment grouping uses connected-label topology. Keep that
-        # established grouping path until its group records are represented in
-        # the shared registry.
-        if shape == "elongated":
-            return None
         current_id = str(observation_id) if observation_id is not None else None
         rows = [(component_id, record) for component_id, record in
             self.component_memory.items() if record.get("colour") == colour and
+                (record.get("component_kind") != "group" or
+                    (shape == "elongated" and
+                     tuple(record.get("group_descriptor", ())) == descriptor)) and
                 isinstance(record.get("physical_object"), Object) and
                 record.get("physical_observation_id") == current_id and
                 (current_id is not None or record.get(
@@ -609,24 +728,8 @@ class Detector:
             geometry = attributes.get("shape_features")
             if shape is not None and not geometry:
                 return None
-            revision = int(record.get("visual_revision", 0))
-            evaluations = record.setdefault("descriptor_evaluations", {})
-            evaluation = evaluations.get(descriptor)
-            if (evaluation is None or evaluation.get("visual_revision") != revision or
-                    evaluation.get("frame_shape") != frame_shape):
-                circularity, corners, fill = geometry or (0.0, 0, 0.0)
-                shape_fit = self._shape_fit(shape, box_width, box_height, fill,
-                    circularity, corners)
-                compatible = self._shape_compatible(shape, shape_fit, box_width,
-                    box_height, circularity, corners, fill)
-                size_fit = (self._size_fit(size, box_width, box_height, width,
-                    height, shape) if compatible else 0.0)
-                confidence = (.65 + .30 * (.15 + .25 * shape_fit +
-                    .60 * size_fit) if compatible else 0.0)
-                evaluation = {"accepted": bool(compatible and confidence >= .80),
-                    "confidence": float(confidence), "visual_revision": revision,
-                    "frame_shape": frame_shape}
-                evaluations[descriptor] = evaluation
+            evaluation = self._cached_descriptor_evaluation(record, descriptor,
+                bbox, frame_shape, geometry or (0.0, 0, 0.0))
             if not evaluation.get("accepted"):
                 continue
             physical = record["physical_object"]
@@ -649,16 +752,33 @@ class Detector:
                 gray_cache=template_gray_cache)
 
         record_by_id = {int(component_id): record for component_id, record in rows}
+        group_id_by_bbox = {tuple(record.get("bbox") or ()): int(component_id)
+            for component_id, record in rows
+            if record.get("component_kind") == "group"}
         current = []
         for point, diameter, area, confidence, bbox in candidates:
-            component_id = self._registered_component_id_for(colour, bbox)
+            component_id = group_id_by_bbox.get(tuple(bbox))
+            if component_id is None:
+                component_id = self._registered_component_id_for(colour, bbox)
             record = record_by_id.get(component_id)
             if record is None:
                 # An appearance template may discover a component missed by
                 # colour segmentation. Give it an ID and a registry-owned track.
                 record = self._register_physical_component(colour, bbox,
-                    area=area, now=now, observation_id=observation_id)
+                    area=area, now=now, observation_id=observation_id,
+                    visual_fingerprint=self._visual_fingerprint(bgr, bbox),
+                    component_kind="template")
                 component_id = int(record["component_id"])
+                if not (record.get("visual_attributes") or {}).get(
+                        "shape_features"):
+                    x, y, box_width, box_height = bbox
+                    crop = bgr[y:y + box_height, x:x + box_width]
+                    crop_hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+                    component_mask = self._colour_mask(crop_hsv, colour)
+                    shape_features = self._shape_features_from_mask(component_mask)
+                    record.setdefault("visual_attributes", {})[
+                        "shape_features"] = shape_features
+                    record.pop("descriptor_evaluations", None)
                 if component_id not in record_by_id:
                     state = record.get("tracking_state")
                     if state is None:
@@ -697,6 +817,20 @@ class Detector:
             physical = record.get("physical_object")
             if not isinstance(physical, Object):
                 return None
+            if record.get("descriptor") is None:
+                record["descriptor"] = descriptor
+            associated_descriptors = list(record.get("descriptors", ()))
+            if descriptor not in associated_descriptors:
+                associated_descriptors.append(descriptor)
+                record["descriptors"] = tuple(associated_descriptors)
+            shared_state = record.get("tracking_state")
+            if isinstance(shared_state, _TrackState):
+                descriptor_tracking_key = self._tracking_key(descriptor, bgr,
+                    (1.0, 1.0))
+                self._states.setdefault(descriptor_tracking_key, {})[
+                    shared_state.identifier] = shared_state
+                self._component_identity_by_track[(descriptor,
+                    shared_state.identifier)] = int(component_id)
             track_examples = self.track_appearance_templates.get(
                 (descriptor, physical.id), descriptor_examples)
             similarity = None
@@ -714,12 +848,32 @@ class Detector:
             current.append(replace(physical, confidence=confidence,
                 appearance_similarity=similarity, detector_provenance=descriptor,
                 appearance_signature=signature, component_id=component_id))
-            associated_descriptors = list(record.get("descriptors", ()))
-            if descriptor not in associated_descriptors:
-                associated_descriptors.append(descriptor)
-                record["descriptors"] = tuple(associated_descriptors)
+            current_candidate = (point, diameter, area, confidence, bbox)
+            source_observation_id = (physical.source_observation_id or
+                current_id)
+            cache_token = (float(now), id(bgr), current_id, (1.0, 1.0))
+            view_key = self._view_key(descriptor, bgr, (1.0, 1.0))
+            record.setdefault("detector_views", {})[view_key] = {
+                "cache_token": cache_token, "candidate": current_candidate,
+                "appearance": (None, signature),
+                "origin": {"source_observation_id": source_observation_id,
+                    "detected_at": physical.detected_at},
+                "object": current[-1]}
 
-        self.tracks[self._tracking_key(descriptor, bgr, (1.0, 1.0))] = current
+        tracking_key = self._tracking_key(descriptor, bgr, (1.0, 1.0))
+        self.tracks[tracking_key] = current
+        if current:
+            frame_context = self._prepare_incremental_frame(bgr, now,
+                observation_id)
+            self._incremental_view_metadata[self._view_key(descriptor, bgr,
+                (1.0, 1.0))] = {"cache_token": (float(now), id(bgr), current_id,
+                    (1.0, 1.0)), "observation_id": float(now),
+                "observation_token": frame_context.get("observation_token"),
+                "frame_identity": id(bgr), "frame_context": frame_context,
+                "coordinate_scale": (1.0, 1.0),
+                "source_observation_id": current_id,
+                "detected_at": float(now),
+                "component_ids": tuple(item.component_id for item in current)}
         elapsed_ms = (perf_counter() - started_at) * 1000.0
         if pipeline_profile is not None:
             pipeline_profile.setdefault(f"{profile_stage}_calls", []).append({
@@ -1260,26 +1414,17 @@ class Detector:
         colour_fit = float(np.count_nonzero(crop)) / max(1, crop.size)
         if colour_fit < .025 and template_similarity < .94:
             return None
-        contours, _ = cv2.findContours(crop, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        if contours:
-            contour = max(contours, key=cv2.contourArea)
-            area = cv2.contourArea(contour)
-            perimeter = cv2.arcLength(contour, True)
-            circularity = min(1.0, 4 * pi * area / max(1.0, perimeter ** 2))
-            corners = len(cv2.approxPolyDP(contour, .04 * perimeter, True))
-            fill = min(1.0, float(area) / max(1, (x2 - x1) * (y2 - y1)))
-        else:
-            circularity, corners, fill = 0.0, 0, 0.0
-        shape_fit = Detector._shape_fit(shape, x2 - x1, y2 - y1,
-            fill, circularity, corners)
-        if not Detector._shape_compatible(shape, shape_fit, x2 - x1, y2 - y1,
-                circularity, corners, fill):
+        shape_features = Detector._shape_features_from_mask(crop)
+        geometry = Detector._evaluate_descriptor_geometry(descriptor,
+            (x1, y1, x2 - x1, y2 - y1), (image_height, image_width),
+            shape_features)
+        if not geometry["compatible"]:
             return None
         size_fit = Detector._size_fit(size, x2 - x1, y2 - y1,
             image_width, image_height, shape)
         if size_fit < .5:
             return None
-        return shape_fit, size_fit, min(1.0, colour_fit * 4.0)
+        return geometry["shape_fit"], size_fit, min(1.0, colour_fit * 4.0)
 
     def learn_appearance(self, bgr, descriptor, bbox, *, track_id=None):
         """Store multiple CPU appearance examples for a semantic visual type."""
@@ -1492,15 +1637,64 @@ class Detector:
     def _component_shape_features(labels, index, stats_row):
         x, y, width, height, area = map(int, stats_row)
         component = (labels[y:y + height, x:x + width] == index).astype(np.uint8)
+        return Detector._shape_features_from_mask(component, area=area)
+
+    @staticmethod
+    def _shape_features_from_mask(component, *, area=None):
+        component = np.asarray(component, dtype=np.uint8)
         contours, _ = cv2.findContours(component, cv2.RETR_EXTERNAL,
                                         cv2.CHAIN_APPROX_SIMPLE)
+        if not contours:
+            return 0.0, 0, 0.0
         contour = contours[0]
         perimeter = cv2.arcLength(contour, True)
         circularity = min(1.0, 4 * pi * cv2.contourArea(contour) /
             max(1.0, perimeter ** 2))
         corners = len(cv2.approxPolyDP(contour, .04 * perimeter, True))
+        if area is None:
+            area = int(np.count_nonzero(component))
+        height, width = component.shape[:2]
         fill = min(1.0, float(area) / max(1, width * height))
         return circularity, corners, fill
+
+    @staticmethod
+    def _evaluate_descriptor_geometry(descriptor, bbox, frame_shape,
+            shape_features, *, size_fit=None):
+        """Apply the established shape, size and confidence rules once."""
+        colour, shape, size = descriptor
+        frame_height, frame_width = frame_shape
+        _x, _y, box_width, box_height = map(int, bbox)
+        if size_fit is None:
+            size_fit = Detector._size_fit(size, box_width, box_height,
+                frame_width, frame_height, shape)
+        circularity, corners, fill = shape_features
+        shape_fit = Detector._shape_fit(shape, box_width, box_height, fill,
+            circularity, corners)
+        compatible = Detector._shape_compatible(shape, shape_fit, box_width,
+            box_height, circularity, corners, fill)
+        confidence = (.65 + .30 * (.15 + .25 * shape_fit + .60 * size_fit)
+            if compatible else 0.0)
+        accepted_size_fit = size_fit if compatible else 0.0
+        return {"shape_fit": float(shape_fit),
+            "compatible": bool(compatible), "size_fit": float(accepted_size_fit),
+            "confidence": float(confidence),
+            "accepted": bool(compatible and confidence >= .80)}
+
+    def _cached_descriptor_evaluation(self, record, descriptor, bbox,
+            frame_shape, shape_features, *, size_fit=None):
+        """Cache shared descriptor acceptance by current registry revision."""
+        revision = int(record.get("visual_revision", 0))
+        evaluations = record.setdefault("descriptor_evaluations", {})
+        cached = evaluations.get(descriptor)
+        if (cached is not None and cached.get("visual_revision") == revision and
+                cached.get("frame_shape") == tuple(frame_shape)):
+            return cached
+        evaluation = self._evaluate_descriptor_geometry(descriptor, bbox,
+            frame_shape, shape_features, size_fit=size_fit)
+        evaluation.update({"visual_revision": revision,
+            "frame_shape": tuple(frame_shape)})
+        evaluations[descriptor] = evaluation
+        return evaluation
 
     def _appearance_data(self, bgr, bbox, cache, *, profile=None,
                          include_features=True):
@@ -1525,7 +1719,8 @@ class Detector:
 
     def _filter_component_sets(self, component_sets, descriptor, width, height,
                                minimum_area, *, profile=None,
-                               registered_components=None):
+                               registered_components=None,
+                               grouped_components=None):
         colour, shape, size = descriptor
         candidates = []
         shape_size_validation_ms = 0.0
@@ -1573,33 +1768,17 @@ class Detector:
                         record.pop("descriptor_evaluations", None)
                     attributes["shape_features"] = geometry
                 shape_started_at = perf_counter() if profile is not None else None
-                revision = (int(record.get("visual_revision", 0))
-                    if record is not None else None)
-                evaluations = (record.setdefault("descriptor_evaluations", {})
-                    if record is not None else {})
-                cached = evaluations.get(descriptor)
-                if (cached is not None and cached.get("visual_revision") == revision
-                        and cached.get("frame_shape") == (height, width)):
-                    shape_fit = float(cached["shape_fit"])
-                    compatible = bool(cached["compatible"])
-                    accepted_size_fit = float(cached["size_fit"])
-                    confidence = float(cached["confidence"])
-                else:
-                    circularity, corners, fill = geometry
-                    shape_fit = self._shape_fit(shape, box_width, box_height,
-                        fill, circularity, corners)
-                    compatible = self._shape_compatible(shape, shape_fit,
-                        box_width, box_height, circularity, corners, fill)
-                    accepted_size_fit = size_fit if compatible else 0.0
-                    confidence = (.65 + .30 * (.15 + .25 * shape_fit +
-                        .60 * accepted_size_fit) if compatible else 0.0)
-                    evaluations[descriptor] = {"shape_fit": float(shape_fit),
-                        "compatible": bool(compatible),
-                        "size_fit": float(accepted_size_fit),
-                        "confidence": float(confidence),
-                        "accepted": bool(compatible and confidence >= .80),
-                        "visual_revision": revision,
-                        "frame_shape": (height, width)}
+                evaluation = (self._cached_descriptor_evaluation(record,
+                    descriptor, (x + int(offset_x), y + int(offset_y),
+                        box_width, box_height), (height, width), geometry,
+                    size_fit=size_fit) if record is not None else
+                    self._evaluate_descriptor_geometry(descriptor,
+                        (x + int(offset_x), y + int(offset_y), box_width,
+                            box_height), (height, width), geometry,
+                        size_fit=size_fit))
+                shape_fit = float(evaluation["shape_fit"])
+                compatible = bool(evaluation["compatible"])
+                confidence = float(evaluation["confidence"])
                 if shape_started_at is not None:
                     shape_size_validation_ms += (perf_counter() -
                         shape_started_at) * 1000.0
@@ -1698,12 +1877,27 @@ class Detector:
                         continue
                     area = sum(row[5] for row in group)
                     confidence = .65 + .30 * (.15 + .25 * shape_fit + .60 * size_fit)
+                    grouped_bbox = (left + offset_x, top + offset_y,
+                        box_width, box_height)
+                    if grouped_components is not None:
+                        member_ids = []
+                        for fragment in group:
+                            registry_row = (registry_rows.get(fragment[0])
+                                if registry_rows is not None else None)
+                            if registry_row is not None:
+                                member_ids.append(registry_row["component_id"])
+                        grouped_components[grouped_bbox] = {
+                            "area": area,
+                            "member_component_ids": tuple(member_ids),
+                            "shape_features": self._shape_features_from_mask(pixels,
+                                area=int(np.count_nonzero(pixels))),
+                        }
                     grouped_fragment_boxes.update((row[1], row[2], row[3], row[4])
                         for row in group)
                     candidates.append(((float(left + points[:, 1].mean() + offset_x),
                         float(top + points[:, 0].mean() + offset_y)),
                         max(box_width, box_height), area, confidence,
-                        (left + offset_x, top + offset_y, box_width, box_height)))
+                        grouped_bbox))
                 if grouped_fragment_boxes:
                     candidates = [row for row in candidates if not any(
                         row[4] == (x + offset_x, y + offset_y, box_width, box_height)
@@ -1720,7 +1914,7 @@ class Detector:
                pipeline_profile=None, profile_stage="p03",
                incremental=True, observation_id=None,
                minimum_component_area_px=MIN_COMPONENT_AREA_PX,
-               coordinate_scale=1.0):
+               coordinate_scale=1.0, _registry_population=False):
         if (not isinstance(descriptor, (tuple, list)) or len(descriptor) != 3 or
                 descriptor[0] not in COLOURS or
                 descriptor[1] is not None and descriptor[1] not in SHAPES or
@@ -1740,6 +1934,33 @@ class Detector:
         now = float(now)
         self._last_timestamp = now
         descriptor = tuple(descriptor)
+        # Establish the frame context before any registry-backed fast return so
+        # all paths advance the same incremental stream and provenance state.
+        entry_frame_context = (self._prepare_incremental_frame(bgr, now,
+            observation_id) if incremental else None)
+        observation_token = (now, str(observation_id)
+            if observation_id is not None else None)
+        registry_observation_token = (observation_token,
+            id(entry_frame_context) if entry_frame_context is not None else None)
+        if shape is not None or size is not None:
+            if self._component_registry_observation_by_colour.get(colour) != \
+                    registry_observation_token:
+                # A descriptor may be the first consumer in a frame. Build the
+                # complete colour registry before applying descriptor filters;
+                # subsequent descriptors consume that shared snapshot.
+                self.detect(bgr, (colour, None, None), hsv=hsv, now=now,
+                    operation_timings_ms=operation_timings_ms,
+                    component_cache=component_cache,
+                    template_mask_cache=template_mask_cache,
+                    appearance_cache=appearance_cache,
+                    template_gray_cache=template_gray_cache,
+                    include_appearance_signature=False,
+                    pipeline_profile=pipeline_profile,
+                    profile_stage=profile_stage, incremental=incremental,
+                    observation_id=observation_id,
+                    minimum_component_area_px=minimum_component_area_px,
+                    coordinate_scale=coordinate_scale,
+                    _registry_population=True)
         if (shape is not None or size is not None) and shape != "elongated":
             registered_view = self._registered_descriptor_view(bgr, descriptor,
                 now=now, observation_id=observation_id,
@@ -1813,6 +2034,9 @@ class Detector:
             self._registered_component_spatial_cache = {}
         if same_observation_cache and previous_candidate_cache.get("objects") is not None:
             current = list(previous_candidate_cache["objects"])
+            if shape is None and size is None:
+                self._component_registry_observation_by_colour[colour] = \
+                    registry_observation_token
             if detector_profile is not None:
                 detector_profile.update({"incremental_mode": "same_observation_reuse",
                     "reused_candidate_count": len(current),
@@ -1847,6 +2071,7 @@ class Detector:
                         region_result["fallback_reason"]
         reused_appearance = {}
         candidates = []
+        grouped_component_data = {}
         use_cached_candidates = False
         unchanged_candidate_reuse = False
         if can_increment and previous_candidate_cache is not None:
@@ -1934,10 +2159,12 @@ class Detector:
                         int(width * height * MIN_COMPONENT_AREA_FRACTION))
                     registered_components = self._register_component_sets(
                         component_sets, colour, width, height, minimum,
-                        coordinate_scale_pair, now, observation_id, frame_context)
+                        coordinate_scale_pair, now, observation_id, frame_context,
+                        bgr)
                     candidates.extend(self._filter_component_sets(component_sets,
                         descriptor, width, height, minimum, profile=local_profile,
-                        registered_components=registered_components))
+                        registered_components=registered_components,
+                        grouped_components=grouped_component_data))
                     for row in candidates:
                         candidate_origins.setdefault(row[4], {
                             "source_observation_id": observation_id,
@@ -1987,12 +2214,13 @@ class Detector:
             component_sets = ((components, 0, 0),)
             registered_components = self._register_component_sets(component_sets,
                 colour, width, height, minimum, coordinate_scale_pair, now,
-                observation_id, frame_context)
+                observation_id, frame_context, bgr)
             filter_profile = ({} if detector_profile is not None else None)
             filter_started_at = perf_counter() if detector_profile is not None else None
             candidates = self._filter_component_sets(component_sets,
                 descriptor, width, height, minimum, profile=filter_profile,
-                registered_components=registered_components)
+                registered_components=registered_components,
+                grouped_components=grouped_component_data)
             candidate_origins = {row[4]: {"source_observation_id": observation_id,
                 "detected_at": now} for row in candidates}
             if detector_profile is not None and filter_profile is not None:
@@ -2094,7 +2322,7 @@ class Detector:
             if now - state.last_observed_at > self.max_dormant_seconds:
                 states.pop(identifier, None)
                 self.track_appearance_templates.pop((descriptor, identifier), None)
-                self._component_identity_by_track.pop((descriptor, identifier), None)
+                self._expire_track_identity(identifier)
             else:
                 state.predict(now)
         previous = tuple(states.values())
@@ -2375,8 +2603,27 @@ class Detector:
                 if include_appearance_signature else None)
             component_identity_started_at = (perf_counter()
                 if detector_profile is not None else None)
-            component_id = self._component_id_for(descriptor, state.identifier, bbox,
-                now=now, observation_id=observation_id)
+            grouped_data = grouped_component_data.get(
+                working_candidates[index][4])
+            if grouped_data is not None:
+                x, y, box_width, box_height = bbox
+                visual_bbox = (int(round(x / source_scale_x)),
+                    int(round(y / source_scale_y)),
+                    max(1, int(round(box_width / source_scale_x))),
+                    max(1, int(round(box_height / source_scale_y))))
+                component_id, _group_record = self._component_group_id_for(
+                    descriptor, state.identifier, bbox,
+                    area=int(round(grouped_data["area"] * source_scale_x *
+                        source_scale_y)),
+                    shape_features=grouped_data["shape_features"],
+                    member_ids=grouped_data["member_component_ids"], now=now,
+                    observation_id=observation_id,
+                    visual_fingerprint=self._visual_fingerprint(bgr,
+                        visual_bbox))
+            else:
+                component_id = self._component_id_for(descriptor,
+                    state.identifier, bbox, now=now,
+                    observation_id=observation_id)
             if component_identity_started_at is not None:
                 detector_profile["component_identity_matching_ms"] += (
                     perf_counter() - component_identity_started_at) * 1000.0
@@ -2413,7 +2660,7 @@ class Detector:
                 "semantics": {},
             })
             seen_descriptors = list(record.get("descriptors", ()))
-            if tuple(descriptor) not in seen_descriptors:
+            if not _registry_population and tuple(descriptor) not in seen_descriptors:
                 seen_descriptors.append(tuple(descriptor))
             record.update({"bbox": tuple(int(value) for value in bbox),
                 "colour": colour, "descriptors": tuple(seen_descriptors),
@@ -2422,9 +2669,12 @@ class Detector:
                 "source_observation_id": current_object.source_observation_id,
                 "detected_at": current_object.detected_at,
                 "reused_unchanged": reused_unchanged})
-            if record.get("descriptor") is None:
+            if record.get("descriptor") is None and not _registry_population:
                 record["descriptor"] = tuple(descriptor)
-            if shape is None and size is None:
+            physical_is_current = (record.get("physical_observation_id") ==
+                current_observation_id and (current_observation_id is not None or
+                    record.get("physical_observation_timestamp") == float(now)))
+            if shape is None and size is None or not physical_is_current:
                 record["tracking_state"] = state
                 record["physical_object"] = current_object
                 record["physical_observation_id"] = current_observation_id
@@ -2473,9 +2723,12 @@ class Detector:
                     dormant[identifier] = (state.as_object(displacement), state.missed)
             elif identifier not in matched and now - state.last_observed_at > self.max_dormant_seconds:
                 states.pop(identifier, None)
-                self._component_identity_by_track.pop((descriptor, identifier), None)
+                self._expire_track_identity(identifier)
         self.tracks[tracking_key] = current
         self.dormant[tracking_key] = dormant
+        if shape is None and size is None:
+            self._component_registry_observation_by_colour[colour] = \
+                registry_observation_token
         active_component_ids = set(self._component_identity_by_track.values())
         for memory_id, record in tuple(self.component_memory.items()):
             if (memory_id not in active_component_ids and

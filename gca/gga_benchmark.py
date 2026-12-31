@@ -10185,3 +10185,12 @@ _VERSION_EXECUTION_PROFILES["V4.5.97-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.97"}
+_VERSION_EXECUTION_PROFILES["V4.5.98-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.97-GCA-Starter"],
+    "starter_version": "V4.5.98",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.97-GCA-Starter"]["profile_description"]
+        + "; V4.5.98 completes registry-first descriptor evaluation and shares physical identity lifecycle with grouped and template detections"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.98"}

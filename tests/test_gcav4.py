@@ -156,6 +156,62 @@ def test_component_memory_shares_identity_across_matching_descriptors():
     assert len({row.component_id for row in broad}) == len(broad)
 
 
+def test_component_appearance_change_invalidates_descriptor_evaluation():
+    frame = np.zeros((140, 180, 3), np.uint8)
+    cv2.circle(frame, (80, 70), 12, (0, 255, 0), -1)
+    detector = Detector()
+    descriptor = ("green", "round", "small")
+    physical = detector.observe_components(frame, now=1.0,
+        observation_id="appearance-o1", colours=("green",), max_width=180)[0]
+    detector.detect(frame, descriptor, now=1.0,
+        observation_id="appearance-o1")
+    record = detector.component_memory[physical.component_id]
+    original_revision = record["visual_revision"]
+    assert descriptor in record["descriptor_evaluations"]
+
+    changed = frame.copy()
+    cv2.rectangle(changed, (77, 67), (83, 73), (0, 180, 0), -1)
+    observed = detector.observe_components(changed, now=1.1,
+        observation_id="appearance-o2", colours=("green",), max_width=180)[0]
+
+    record = detector.component_memory[physical.component_id]
+    assert observed.component_id == physical.component_id
+    assert record["bbox"] == physical.bbox
+    assert record["pixel_area"] == 441
+    assert record["visual_revision"] > original_revision
+    assert descriptor not in record.get("descriptor_evaluations", {})
+
+
+def test_descriptor_detection_populates_complete_visible_colour_registry_first(
+        monkeypatch):
+    frame = np.zeros((240, 320, 3), np.uint8)
+    cv2.circle(frame, (70, 80), 9, (0, 255, 0), -1)
+    cv2.circle(frame, (220, 150), 25, (0, 255, 0), -1)
+    detector = Detector()
+    original = Detector._connected_colour_components
+    calls = 0
+
+    def counted(hsv, colour, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original(hsv, colour, **kwargs)
+
+    monkeypatch.setattr(Detector, "_connected_colour_components", staticmethod(counted))
+    found = detector.detect(frame, ("green", "round", "tiny"), now=1.0,
+        observation_id="registry-first")
+
+    assert len(found) == 1
+    assert calls == 1
+    current = [record for record in detector.component_memory.values()
+        if record.get("physical_observation_id") == "registry-first"]
+    assert len(current) == 2
+    assert all(isinstance(record.get("physical_object"), Object)
+        for record in current)
+    assert detector._component_registry_observation_by_colour["green"] == \
+        ((1.0, "registry-first"), id(next(iter(
+            detector._incremental_frame_streams.values()))["context"]))
+
+
 def test_registered_descriptor_views_reuse_physical_tracking_without_assignment(
         monkeypatch):
     frame = np.zeros((180, 260, 3), np.uint8)
@@ -179,7 +235,8 @@ def test_registered_descriptor_views_reuse_physical_tracking_without_assignment(
     assert descriptor_view[0].component_id == expected.component_id
     assert descriptor_view[0].point == expected.point
     assert descriptor_view[0].displacement == expected.displacement
-    assert set(detector._states) == {("green", None, None)}
+    assert detector._states[("green", "round", "small")][expected.id] is \
+        detector._states[("green", None, None)][expected.id]
     assert detector.component_memory[expected.component_id]["physical_object"].id == expected.id
 
 
@@ -638,18 +695,24 @@ def test_changed_region_extraction_is_shared_across_descriptors_of_one_colour(
     monkeypatch.setattr(Detector, "_connected_colour_components", staticmethod(counted))
     cache = {}
     profiles = []
+    profile_rows = []
     for descriptor in descriptors:
         profile = {"p03_calls": [], "p06_calls": []}
         detector.detect(second, descriptor, hsv=second_hsv, now=1.1,
             observation_id="o2", component_cache=cache,
             pipeline_profile=profile)
-        profiles.append(profile["p03_calls"][0])
+        profile_rows.append(profile["p03_calls"])
+        profiles.append(next(row for row in profile["p03_calls"]
+            if row["descriptor"] == list(descriptor)))
 
     assert len(extracted_shapes) == 2
     assert extracted_shapes[0] != second.shape[:2]
-    assert [row["changed_region_count"] for row in profiles] == [2, 2]
-    assert profiles[0]["component_extraction_ms"] > 0.0
-    assert profiles[1]["component_extraction_ms"] == 0.0
+    assert profiles[0]["incremental_mode"] == "shared_component_registry"
+    assert profiles[1]["incremental_mode"] == "same_observation_reuse"
+    registry_population = next(row for row in profile_rows[0] if
+        row["descriptor"] == ["green", None, None])
+    assert registry_population["changed_region_count"] == 2
+    assert registry_population["component_extraction_ms"] > 0.0
 
 
 def test_colour_delta_is_combined_before_shared_component_region_expansion(monkeypatch):
@@ -1079,11 +1142,12 @@ def test_detector_pipeline_profile_records_descriptor_and_assignment_work():
 
     assert len(first) == len(second) == 2
     assert [row["descriptor"] for row in profile["p03_calls"]] == [
-        ["orange", None, None], ["orange", "round", "small"]]
+        ["orange", None, None], ["orange", None, None],
+        ["orange", "round", "small"]]
     assert all(row["candidate_count"] == 2 for row in profile["p03_calls"])
     assert profile["p03_calls"][0]["component_extraction_ms"] >= 0
-    assert profile["p03_calls"][1]["component_extraction_ms"] == 0
-    assert len(profile["p06_calls"]) == 2
+    assert profile["p03_calls"][2].get("component_extraction_ms", 0) == 0
+    assert len(profile["p06_calls"]) == 3
     assert profile["p06_calls"][0]["candidate_count"] == 2
     assert profile["p06_calls"][0]["eligible_pair_count"] == 0
     assert profile["p06_calls"][0]["association_algorithm"] == \
@@ -1655,10 +1719,13 @@ def test_incremental_frame_histories_are_isolated_by_resolution():
     second = detector.detect(source_frames[1], ("green", "round", "small"),
         now=1.1, observation_id="obs-2", pipeline_profile=next_profile)
 
-    call = next(row for row in next_profile["p03_calls"]
+    raw_call = next(row for row in next_profile["p03_calls"]
+        if row["descriptor"] == ["green", None, None])
+    descriptor_call = next(row for row in next_profile["p03_calls"]
         if row["descriptor"] == ["green", "round", "small"])
-    assert call["incremental_mode"] == "changed_regions"
-    assert call["incremental_fallback_reason"] is None
+    assert raw_call["incremental_mode"] == "changed_regions"
+    assert raw_call["incremental_fallback_reason"] is None
+    assert descriptor_call["incremental_mode"] == "shared_component_registry"
     assert first and second
     assert second[0].id == first[0].id
 
@@ -3317,6 +3384,54 @@ def test_detector_groups_nearby_colour_fragments_for_rotated_elongated_object():
     point, _diameter, _area, _confidence, bbox = rows[0]
     assert bbox == (20, 20, 68, 56)
     assert point == pytest.approx((57.0, 48.0), abs=5.0)
+
+
+def test_grouped_descriptor_has_persistent_registry_identity_and_current_state(
+        monkeypatch):
+    def image(x_offset=0):
+        frame = np.zeros((240, 260, 3), np.uint8)
+        cv2.circle(frame, (35 + x_offset, 50), 7, (0, 255, 0), -1)
+        cv2.circle(frame, (110 + x_offset, 80), 7, (0, 255, 0), -1)
+        return frame
+    detector = Detector()
+    original_filter = Detector._filter_component_sets
+
+    def grouped_filter(self, component_sets, descriptor, width, height,
+            minimum_area, *, profile=None, registered_components=None,
+            grouped_components=None):
+        if descriptor != ("green", "elongated", "small"):
+            return original_filter(self, component_sets, descriptor, width,
+                height, minimum_area, profile=profile,
+                registered_components=registered_components,
+                grouped_components=grouped_components)
+        # The test's two raw components model fragments that the established
+        # elongated grouping filter has joined into this physical target.
+        bbox = (20, 25, 105, 85)
+        member_ids = tuple(sorted(set(self._component_ids_by_frame_bbox.values())))
+        if grouped_components is not None:
+            grouped_components[bbox] = {"area": 300,
+                "member_component_ids": member_ids,
+                "shape_features": (.7, 4, .65)}
+        return [((72.5, 67.5), 105, 300, .9, bbox)]
+
+    monkeypatch.setattr(Detector, "_filter_component_sets", grouped_filter)
+    descriptor = ("green", "elongated", "small")
+    first = detector.detect(image(), descriptor, now=1.0,
+        observation_id="group-o1")
+    assert len(first) == 1
+    component_id = first[0].component_id
+    record = detector.component_memory[component_id]
+    assert record["component_kind"] == "group"
+    assert record["physical_object"].bbox == first[0].bbox
+
+    moved = detector.detect(image(3), descriptor, now=1.1,
+        observation_id="group-o2")
+    assert len(moved) == 1
+    assert moved[0].component_id == component_id
+    assert detector.component_memory[component_id]["physical_object"].bbox == \
+        moved[0].bbox
+    assert detector.component_memory[component_id][
+        "physical_observation_timestamp"] == 1.1
 
 
 def test_target_selection_preserves_distinct_nested_object_inside_player_region():
@@ -10462,7 +10577,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.97-GCA-Starter"
+    assert label == "V4.5.98-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -11149,6 +11264,9 @@ def test_semantic_template_recognizes_animated_colour_change_and_reacquires_trac
     assert reacquired[0].id == initial[0].id
     assert reacquired[0].point[0] > initial[0].point[0]
     assert reacquired[0].confidence > .65
+    record = detector.component_memory[reacquired[0].component_id]
+    assert record["physical_object"].point == reacquired[0].point
+    assert record["physical_observation_timestamp"] == 1.2
 
 
 def test_appearance_template_descriptor_limit_evicts_oldest_without_failure():
