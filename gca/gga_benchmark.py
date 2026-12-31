@@ -10347,4 +10347,20 @@ _VERSION_EXECUTION_PROFILES["V4.5.116-GCA-Starter"] = {
         + "; V4.5.116 caches observation fingerprints and preserves per-colour component indexes"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.116"}
+_VERSION_EXECUTION_PROFILES["V4.5.117-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.116-GCA-Starter"],
+    "starter_version": "V4.5.117",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.116-GCA-Starter"]["profile_description"]
+        + "; V4.5.117 validates frame fingerprints by incremental frame context and restores full neutral HSV ranges"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V4.5.118-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.117-GCA-Starter"],
+    "starter_version": "V4.5.118",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.117-GCA-Starter"]["profile_description"]
+        + "; V4.5.118 requires executed-action confirmation for relocalization motion evidence"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.118"}

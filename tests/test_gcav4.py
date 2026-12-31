@@ -208,9 +208,11 @@ def test_descriptor_detection_populates_complete_visible_colour_registry_first(
     assert len(current) == 1
     assert len(lightweight) == 1
     assert all(record.get("component_id") is None for record in lightweight)
+    frame_context_id = next(iter(
+        detector._incremental_frame_streams.values()))["context"][
+            "frame_context_id"]
     assert detector._component_registry_observation_by_colour["green"] == \
-        ((1.0, "registry-first"), id(next(iter(
-            detector._incremental_frame_streams.values()))["context"]))
+        ((1.0, "registry-first"), frame_context_id)
 
 
 def test_registered_descriptor_views_reuse_physical_tracking_without_assignment(
@@ -4059,16 +4061,56 @@ def test_source_frame_fingerprint_is_cached_per_observation_and_representation(m
         return original(*args, **kwargs)
 
     monkeypatch.setattr(perception.hashlib, "blake2b", count_hash)
-    source = detector._source_frame_fingerprint(frame, observation_id="o1",
-        now=1.0, representation="source")
-    assert detector._source_frame_fingerprint(frame, observation_id="o1",
-        now=1.0, representation="source") == source
-    detector._source_frame_fingerprint(frame, observation_id="o1", now=1.0,
-        representation="resized")
+    context = detector._prepare_incremental_frame(frame, 1.0, "o1")
+    source = detector._source_frame_fingerprint(frame, context,
+        representation="source")
+    assert detector._source_frame_fingerprint(frame, context,
+        representation="source") == source
+    detector._source_frame_fingerprint(frame, context, representation="resized")
     assert calls == 2
-    detector._source_frame_fingerprint(frame, observation_id="o2", now=1.1,
+    next_context = detector._prepare_incremental_frame(frame, 1.1, "o2")
+    detector._source_frame_fingerprint(frame, next_context,
         representation="source")
     assert calls == 3
+
+
+def test_frame_context_ids_validate_pixels_and_scope_fingerprint_cache(monkeypatch):
+    import agents._gcav4.perception as perception
+
+    detector = Detector()
+    frame = np.zeros((24, 32, 3), np.uint8)
+    first_context = detector._prepare_incremental_frame(frame, 1.0, "same-id")
+    same_context = detector._prepare_incremental_frame(frame.copy(), 1.0,
+        "same-id")
+    first_id = first_context["frame_context_id"]
+    assert same_context["frame_context_id"] == first_id
+    first_fingerprint = detector._source_frame_fingerprint(frame, first_context,
+        representation="source")
+    assert detector._source_frame_fingerprint(frame.copy(), same_context,
+        representation="source") == first_fingerprint
+
+    frame[8:16, 10:22] = 255
+    changed_context = detector._prepare_incremental_frame(frame, 1.0, "same-id")
+    assert changed_context["frame_context_id"] > first_id
+    changed_fingerprint = detector._source_frame_fingerprint(frame,
+        changed_context, representation="source")
+    assert changed_fingerprint != first_fingerprint
+    assert detector._source_frame_fingerprint(frame, changed_context,
+        representation="resized") == changed_fingerprint
+    assert len(detector._source_frame_fingerprint_cache) == 3
+
+
+def test_neutral_colour_mask_uses_complete_hsv_value_ranges():
+    hsv = np.asarray([[[0, 0, 47], [0, 0, 48], [0, 0, 178],
+        [0, 0, 179]]], dtype=np.uint8)
+
+    black = Detector._colour_mask(hsv, "black")
+    gray = Detector._colour_mask(hsv, "gray")
+    white = Detector._colour_mask(hsv, "white")
+
+    assert black[0].tolist() == [255, 0, 0, 0]
+    assert gray[0].tolist() == [0, 255, 255, 0]
+    assert white[0].tolist() == [0, 0, 0, 255]
 
 
 def test_registry_expiration_runs_once_per_observation(monkeypatch):
@@ -4101,6 +4143,33 @@ def test_gray_segmentation_separates_light_gray_object_from_dark_background():
 
     assert len(objects) == 1
     assert objects[0].bbox[2] >= 75
+
+
+def test_gray_descriptor_classification_matches_full_incremental_and_resized_paths():
+    background = np.full((900, 1600, 3), (52, 45, 42), np.uint8)
+    first_frame = background.copy()
+    moved_frame = background.copy()
+    cv2.circle(first_frame, (800, 450), 40, (175, 168, 151), -1)
+    cv2.circle(moved_frame, (808, 450), 40, (175, 168, 151), -1)
+    descriptor = ("gray", "round", "medium")
+
+    full = Detector().detect(moved_frame, descriptor, now=1.0,
+        observation_id="gray-full", incremental=False)
+    incremental_detector = Detector()
+    incremental_detector.detect(first_frame * 0, descriptor, now=1.0,
+        observation_id="gray-incremental-before")
+    incremental_profile = {}
+    incremental = incremental_detector.detect(moved_frame, descriptor, now=1.1,
+        observation_id="gray-incremental-after",
+        pipeline_profile=incremental_profile)
+    reduced = cv2.resize(moved_frame, (800, 450), interpolation=cv2.INTER_AREA)
+    reduced_objects = Detector().detect(reduced, descriptor, now=1.0,
+        observation_id="gray-reduced", incremental=False, coordinate_scale=2.0)
+
+    assert len(full) == len(incremental) == len(reduced_objects) == 1
+    assert incremental_profile["p03_calls"][-1]["incremental_mode"] == "changed_regions"
+    assert full[0].bbox[2:] == pytest.approx(reduced_objects[0].bbox[2:], abs=2)
+    assert full[0].confidence == pytest.approx(reduced_objects[0].confidence, abs=.12)
 
 
 def test_registered_displacement_and_stationarity_use_timestamps_without_ids():
@@ -7614,6 +7683,28 @@ def test_same_screenshot_relocalization_reuses_confirmed_cursor_position():
 
     assert controller.cursor == (.25, .75)
     assert controller.player.point == (75.0, 150.0)
+
+
+def test_relocalization_does_not_confirm_action_that_never_reached_input():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    step = _step("ArrowUp")
+    candidate = Object(17, (150, 95), 14, .9, (0, -5),
+        bbox=(143, 88, 14, 14), displacement_start_at=.9,
+        displacement_end_at=1.0)
+    controller.detector.detect = lambda *_args, **_kwargs: [candidate]
+    player_calls = []
+    controller._player = lambda _detections, keys, interval, **_kwargs: (
+        player_calls.append((keys, interval)) or candidate)
+
+    controller.observe(_frame(), 1.0, previous_step=step,
+        previous_action_id="move-never-dispatched", physical="cancelled",
+        observation_id="same-frame-relocalization", relocalization_pass=True)
+
+    assert player_calls == [((), None)]
 
 
 def test_lifecycle_ineligible_observation_skips_player_localization():
@@ -11552,7 +11643,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.116-GCA-Starter"
+    assert label == "V4.5.118-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

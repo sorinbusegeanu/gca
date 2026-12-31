@@ -199,6 +199,7 @@ class Detector:
         self._source_frame_fingerprint_cache = {}
         self._source_frame_fingerprint_observation = None
         self._last_registry_expiration_token = None
+        self._next_frame_context_id = 1
         self._component_registry_observation_by_colour = {}
         self._component_registry_source_fingerprint = {}
         self._component_registry_tracking_by_colour = {}
@@ -239,6 +240,7 @@ class Detector:
                      "_source_frame_fingerprint_cache",
                      "_source_frame_fingerprint_observation",
                      "_last_registry_expiration_token",
+                     "_next_frame_context_id",
                      "_component_registry_observation_by_colour",
                      "_component_registry_source_fingerprint",
                      "_component_registry_tracking_by_colour",
@@ -1044,13 +1046,14 @@ class Detector:
             digest.update(np.ascontiguousarray(crop[mask]).tobytes())
         return digest.digest()
 
-    def _source_frame_fingerprint(self, bgr, *, observation_id=None, now=None,
+    def _source_frame_fingerprint(self, bgr, frame_context, *,
             representation="source"):
-        token = (("id", str(observation_id)) if observation_id is not None else
-            ("timestamp", float(now)) if now is not None else ("none",))
+        token = frame_context.get("cache_observation_token",
+            frame_context.get("observation_token"))
         self._clear_observation_scoped_caches(token)
         frame_array = np.asarray(bgr)
-        key = (token, (int(frame_array.shape[1]), int(frame_array.shape[0])),
+        key = (int(frame_context["frame_context_id"]),
+            (int(frame_array.shape[1]), int(frame_array.shape[0])),
             str(representation))
         cached = self._source_frame_fingerprint_cache.get(key)
         if cached is not None:
@@ -1820,14 +1823,9 @@ class Detector:
             if max_width is not None and source_width > max_width else 1.0)
         working_token = (id(bgr), float(now),
             None if max_width is None else int(max_width))
-        if (scale < 1.0 and working_token == self._shared_working_frame_token and
-                self._shared_source_frame is not None and
-                not np.array_equal(self._shared_source_frame, bgr)):
-            # The producer reused an observation token and ndarray for changed
-            # pixels. Treat it as a new frame representation for provenance.
-            self._source_frame_fingerprint_cache.clear()
-        source_fingerprint = self._source_frame_fingerprint(bgr,
-            observation_id=observation_id, now=now, representation="source")
+        frame_context = self._prepare_incremental_frame(bgr, now, observation_id)
+        source_fingerprint = self._source_frame_fingerprint(bgr, frame_context,
+            representation="source")
         if scale < 1.0:
             if (working_token == self._shared_working_frame_token and
                     self._shared_source_frame is not None and
@@ -1986,6 +1984,11 @@ class Detector:
             frame_context["previous_hsv"] = previous_hsv
         previous_mask = self._colour_mask(previous_hsv, colour)
         current_mask = self._colour_mask(current_hsv, colour)
+        if colour == "gray":
+            previous_mask = self._neutral_gray_foreground_mask(previous_hsv,
+                previous_mask)
+            current_mask = self._neutral_gray_foreground_mask(current_hsv,
+                current_mask)
         changed = cv2.bitwise_xor(previous_mask, current_mask)
         # Include appearance changes inside occupied colour pixels. A sprite
         # can change shade or texture while remaining in the same HSV mask.
@@ -2119,6 +2122,9 @@ class Detector:
         regions = ()
         changed_fraction = 1.0 if full_frame else 0.0
         context = {"observation_id": now, "observation_token": observation_token,
+            "cache_observation_token": (("id", str(observation_id))
+                if observation_id is not None else ("timestamp", float(now))),
+            "frame_context_id": self._next_frame_context_id,
             "source_observation_id": (str(observation_id)
                 if observation_id is not None else None),
             "previous_observation_id": previous_observation,
@@ -2130,6 +2136,7 @@ class Detector:
             "previous_frame": previous, "current_frame": bgr,
             "regions": regions, "full_frame": full_frame,
             "reason": reason, "changed_fraction": changed_fraction}
+        self._next_frame_context_id += 1
         self._incremental_frame_streams[stream_key] = {
             "frame": bgr.copy(), "observation": now, "context": context,
             "sequence": sequence}
@@ -2285,7 +2292,7 @@ class Detector:
                 mask |= cv2.inRange(hsv, (0, 55, 80), (5, 149, 255))
             return mask
         if colour in {"white", "gray", "black"}:
-            ranges = {"white": (179, 255), "gray": (60, 178), "black": (0, 47)}
+            ranges = {"white": (179, 255), "gray": (48, 178), "black": (0, 47)}
             saturation = 55 if colour == "white" else 72 if colour == "black" else 55
             low, high = ranges[colour]
             return cv2.inRange(hsv, (0, 0, low), (179, saturation, high))
@@ -2535,7 +2542,7 @@ class Detector:
             mask = cv2.inRange(hsv, (0, 0, 179), (179, 55, 255))
             mask |= cv2.inRange(hsv, (90, 56, 185), (120, 85, 255))
         elif colour == "gray":
-            neutral_gray = cv2.inRange(hsv, (0, 0, 60), (179, 55, 178))
+            neutral_gray = cv2.inRange(hsv, (0, 0, 48), (179, 55, 178))
             cool_gray = cv2.inRange(hsv, (90, 56, 185), (120, 85, 255))
             mask = neutral_gray | cool_gray
         elif colour in HUES:
@@ -2549,12 +2556,34 @@ class Detector:
         return mask
 
     @staticmethod
+    def _neutral_gray_foreground_mask(hsv, mask):
+        """Remove a large border-connected low-value gray background region."""
+        height, width = mask.shape[:2]
+        low_value = np.where((mask != 0) & (hsv[:, :, 2] < 60), 255, 0).astype(
+            np.uint8)
+        count_low, low_labels, low_stats, _ = cv2.connectedComponentsWithStats(
+            low_value)
+        result = mask.copy()
+        minimum_background_area = int(mask.size * .24)
+        for index in range(1, count_low):
+            x, y, box_width, box_height, area = map(int, low_stats[index])
+            touches_frame = (x == 0 or y == 0 or
+                x + box_width >= width or y + box_height >= height)
+            if area >= minimum_background_area and touches_frame:
+                result[low_labels == index] = 0
+        return result
+
+    @staticmethod
     def _connected_colour_components(hsv, colour, *, profile=None,
                                     kernel_size_override=None):
         """Return the colour mask components shared by shape/size descriptors."""
         height, width = hsv.shape[:2]
         segmentation_started_at = perf_counter() if profile is not None else None
         mask = Detector._colour_mask(hsv, colour)
+        if colour == "gray":
+            # Keep the complete gray HSV range while separating a large,
+            # low-value frame background from brighter gray objects inside it.
+            mask = Detector._neutral_gray_foreground_mask(hsv, mask)
 
         kernel_size = (min(7, max(3, round(min(width, height) / 150) | 1))
             if kernel_size_override is None else int(kernel_size_override))
@@ -2987,13 +3016,13 @@ class Detector:
         registered_components = {}
         # Establish the frame context before any registry-backed fast return so
         # all paths advance the same incremental stream and provenance state.
-        entry_frame_context = (self._prepare_incremental_frame(bgr, now,
-            observation_id) if incremental else None)
+        entry_frame_context = self._prepare_incremental_frame(bgr, now,
+            observation_id)
         observation_token = (now, str(observation_id)
             if observation_id is not None else None)
         current_id = (str(observation_id) if observation_id is not None else None)
         registry_observation_token = (observation_token,
-            id(entry_frame_context) if entry_frame_context is not None else None)
+            entry_frame_context["frame_context_id"])
         if (shape is not None or size is not None) and shape != "elongated":
             registered_view = self._registered_descriptor_view(bgr, descriptor,
                 now=now, observation_id=observation_id,
@@ -3037,9 +3066,8 @@ class Detector:
         view_key = self._view_key(descriptor, bgr, coordinate_scale_pair)
         tracking_key = self._tracking_key(descriptor, bgr,
             coordinate_scale_pair)
-        frame_context = (self._prepare_incremental_frame(bgr, now, observation_id)
-            if incremental
-            else {"observation_id": now, "previous_observation_id": None,
+        frame_context = (entry_frame_context if incremental else
+            {**entry_frame_context, "previous_observation_id": None,
                 "previous_frame": None, "regions": (), "full_frame": True,
                 "reason": "incremental_disabled_for_call", "changed_fraction": 1.0})
         previous_candidate_cache = (self._previous_component_view(view_key)
@@ -3073,8 +3101,7 @@ class Detector:
                 self._component_registry_observation_by_colour[colour] = \
                     registry_observation_token
                 self._component_registry_source_fingerprint[colour] = \
-                    self._source_frame_fingerprint(bgr,
-                        observation_id=observation_id, now=now,
+                    self._source_frame_fingerprint(bgr, entry_frame_context,
                         representation=("source" if coordinate_scale_pair ==
                             (1.0, 1.0) else "resized"))
             if detector_profile is not None:
@@ -3389,8 +3416,8 @@ class Detector:
         self._component_registry_observation_by_colour[colour] = \
             registry_observation_token
         self._component_registry_source_fingerprint[colour] = \
-            self._source_frame_fingerprint(bgr, observation_id=observation_id,
-                now=now, representation=("source" if coordinate_scale_pair ==
+            self._source_frame_fingerprint(bgr, entry_frame_context,
+                representation=("source" if coordinate_scale_pair ==
                     (1.0, 1.0) else "resized"))
         if not track:
             lightweight = []
@@ -3414,8 +3441,7 @@ class Detector:
             self._component_registry_observation_by_colour[colour] = \
                 registry_observation_token
             self._component_registry_source_fingerprint[colour] = \
-                self._source_frame_fingerprint(bgr,
-                    observation_id=observation_id, now=now,
+                self._source_frame_fingerprint(bgr, entry_frame_context,
                     representation=("source" if coordinate_scale_pair ==
                         (1.0, 1.0) else "resized"))
             if detector_profile is not None:
@@ -4029,8 +4055,8 @@ class Detector:
         self._component_registry_observation_by_colour[colour] = \
             registry_observation_token
         self._component_registry_source_fingerprint[colour] = \
-            self._source_frame_fingerprint(bgr, observation_id=observation_id,
-                now=now, representation=("source" if coordinate_scale_pair ==
+            self._source_frame_fingerprint(bgr, entry_frame_context,
+                representation=("source" if coordinate_scale_pair ==
                     (1.0, 1.0) else "resized"))
         if shape is None and size is None:
             self._component_registry_tracking_by_colour[colour] = \

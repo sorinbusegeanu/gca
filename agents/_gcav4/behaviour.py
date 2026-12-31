@@ -1695,8 +1695,7 @@ class BehaviourController:
             pending_matches = (self.pending is None or self.pending.action_id is None or
                 previous_action_id == self.pending.action_id)
             action_confirmed = (bool(previous_action_id) and pending_matches and
-                (physical == "completed" or
-                 relocalization_pass and isinstance(previous_step, dict)))
+                physical == "completed")
             motion_action_confirmed = (action_confirmed or bool(
                 previous_action_id and pending_matches and previous_step and
                 action_interval_recorded and (physical == "running" or
