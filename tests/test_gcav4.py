@@ -203,10 +203,11 @@ def test_descriptor_detection_populates_complete_visible_colour_registry_first(
     assert len(found) == 1
     assert calls == 1
     current = [record for record in detector.component_memory.values()
-        if record.get("physical_observation_id") == "registry-first"]
+        if record.get("component_observation_id") == "registry-first"]
     assert len(current) == 2
-    assert all(isinstance(record.get("physical_object"), Object)
-        for record in current)
+    assert sum(isinstance(record.get("physical_object"), Object)
+        for record in current) == 1
+    assert sum(bool(record.get("lightweight")) for record in current) == 1
     assert detector._component_registry_observation_by_colour["green"] == \
         ((1.0, "registry-first"), id(next(iter(
             detector._incremental_frame_streams.values()))["context"]))
@@ -850,8 +851,8 @@ def test_changed_region_extraction_is_shared_across_descriptors_of_one_colour(
 
     assert len(extracted_shapes) == 2
     assert extracted_shapes[0] != second.shape[:2]
-    assert profiles[0]["incremental_mode"] == "shared_component_registry"
-    assert profiles[1]["incremental_mode"] == "same_observation_reuse"
+    assert profiles[0]["incremental_mode"] == "changed_regions"
+    assert profiles[1]["incremental_mode"] == "changed_regions"
     registry_population = next(row for row in profile_rows[0] if
         row["descriptor"] == ["green", None, None])
     assert registry_population["changed_region_count"] == 2
@@ -911,7 +912,8 @@ def test_component_touching_screenshot_boundary_does_not_force_full_frame_fallba
     detector.detect(second, descriptor, now=1.1, observation_id="o2",
         pipeline_profile=profile)
 
-    call = profile["p03_calls"][0]
+    call = next(row for row in profile["p03_calls"]
+        if row["descriptor"] == list(descriptor))
     assert call["incremental_mode"] == "changed_regions"
     assert call["incremental_fallback_reason"] is None
 
@@ -1038,7 +1040,8 @@ def test_incremental_detection_reuses_unchanged_track_associations(monkeypatch):
     by_box = lambda rows: sorted((item.id, item.component_id, item.bbox,
         item.confidence, item.displacement) for item in rows)
     assert by_box(actual) == by_box(expected)
-    call = profile["p03_calls"][0]
+    call = next(row for row in profile["p03_calls"]
+        if row["descriptor"] == list(descriptor))
     assert call["association_reused_candidate_count"] == 1
     assert call["association_candidate_count"] == 1
     assert call["association_track_count"] == 1
@@ -1208,7 +1211,8 @@ def test_observation_populates_shared_component_registry_before_descriptor_filte
         if descriptor[1] is not None or descriptor[2] is not None:
             descriptor_registry_counts.append(sum(
                 record.get("colour") == descriptor[0] and
-                    record.get("physical_object") is not None
+                    (record.get("physical_object") is not None or
+                     record.get("lightweight"))
                 for record in self.component_memory.values()))
         return original_view(self, bgr, descriptor, *args, **kwargs)
 
@@ -1308,7 +1312,7 @@ def test_detector_pipeline_profile_records_descriptor_and_assignment_work():
     assert all(row["candidate_count"] == 2 for row in profile["p03_calls"])
     assert profile["p03_calls"][0]["component_extraction_ms"] >= 0
     assert profile["p03_calls"][2].get("component_extraction_ms", 0) == 0
-    assert len(profile["p06_calls"]) == 3
+    assert len(profile["p06_calls"]) == 2
     assert profile["p06_calls"][0]["candidate_count"] == 2
     assert profile["p06_calls"][0]["eligible_pair_count"] == 0
     assert profile["p06_calls"][0]["association_algorithm"] == \
@@ -1761,7 +1765,9 @@ def test_motion_validation_can_restrict_to_player_colour_without_dropping_other_
         pipeline_profile=profile, colours=("green",))
 
     assert [row["colour"] for row in profile["shared_component_calls"]] == ["green"]
-    assert controller.motion_votes[777][0] == pytest.approx(1.74)
+    # Motion votes decay only on a new observation carrying displacement
+    # associated with a confirmed movement action.
+    assert controller.motion_votes[777][0] == pytest.approx(2.0)
 
 
 def test_motion_action_validation_reuses_descriptor_component_candidates(monkeypatch):
@@ -1886,7 +1892,7 @@ def test_incremental_frame_histories_are_isolated_by_resolution():
         if row["descriptor"] == ["green", "round", "small"])
     assert raw_call["incremental_mode"] == "changed_regions"
     assert raw_call["incremental_fallback_reason"] is None
-    assert descriptor_call["incremental_mode"] == "shared_component_registry"
+    assert descriptor_call["incremental_mode"] == "changed_regions"
     assert first and second
     assert second[0].id == first[0].id
 
@@ -3763,6 +3769,71 @@ def test_registry_distinguishes_screen_and_camera_relative_stationarity():
     assert second["camera_relative_stationary"] is True
 
 
+def test_registered_displacement_and_stationarity_use_timestamps_without_ids():
+    detector = Detector()
+    first = detector._register_physical_component("green", (20, 30, 10, 10),
+        area=80, now=1.0, observation_id=None)
+    detector._component_ids_by_frame_bbox = {}
+    detector._component_boxes_by_frame_id = {}
+    second = detector._register_physical_component("green", (25, 30, 10, 10),
+        area=80, now=1.1, observation_id=None)
+
+    assert second["component_id"] == first["component_id"]
+    assert second["registered_displacement"] == pytest.approx((5.0, 0.0))
+    assert second["registered_displacement_start_at"] == pytest.approx(1.0)
+    assert second["registered_displacement_end_at"] == pytest.approx(1.1)
+
+
+def test_stationary_component_fragments_form_spatial_environment_region():
+    detector = Detector()
+    for timestamp, observation_id in ((1.0, "static-1"), (1.1, "static-2"),
+            (1.2, "static-3")):
+        detector._component_ids_by_frame_bbox = {}
+        detector._component_boxes_by_frame_id = {}
+        detector._register_physical_component("green", (20, 30, 10, 6),
+            area=60, now=timestamp, observation_id=observation_id)
+        detector._register_physical_component("green", (30, 30, 10, 6),
+            area=60, now=timestamp, observation_id=observation_id)
+        detector._refresh_environment_regions("green", timestamp, observation_id)
+
+    assert len(detector.environment_regions) == 1
+    region = next(iter(detector.environment_regions.values()))
+    assert region["bbox"] == (20, 30, 20, 6)
+    assert len(region["component_ids"]) == 2
+    assert region["stationarity"] == "screen"
+
+    from agents._gcav4.behaviour import BehaviourController
+    controller = BehaviourController()
+    controller.environment_regions = (region,)
+    controller.navigation_graph.add_node((0, 0), position=(25, 33), visits=0)
+    controller._prepare_obstacle_pressure()
+    assert controller._obstacle_pressure[(0, 0)] == 1
+
+
+def test_colour_prepopulation_keeps_lightweight_records_until_promotion():
+    frame = np.zeros((180, 260, 3), np.uint8)
+    cv2.circle(frame, (70, 80), 10, (0, 255, 0), -1)
+    detector = Detector()
+
+    light = detector.observe_components(frame, now=1.0,
+        observation_id="light-o1", colours=("green",), max_width=260,
+        track=False)
+    component_id = light[0].component_id
+    record = detector.component_memory[component_id]
+
+    assert record["lightweight"] is True
+    assert record.get("physical_object") is None
+    assert record.get("visual_fingerprint") is None
+
+    promoted = detector.observe_components(frame, now=1.0,
+        observation_id="light-o1", colours=("green",), max_width=260,
+        track=True)
+
+    assert promoted[0].component_id == component_id
+    assert detector.component_memory[component_id]["physical_object"] is promoted[0]
+    assert detector.component_memory[component_id]["visual_fingerprint"] is not None
+
+
 def test_shape_features_include_all_fragment_contours():
     mask = np.zeros((40, 40), np.uint8)
     for point in ((20, 6), (20, 34), (6, 20), (34, 20)):
@@ -3816,12 +3887,12 @@ def test_grouped_descriptor_has_persistent_registry_identity_and_current_state(
 
     def grouped_filter(self, component_sets, descriptor, width, height,
             minimum_area, *, profile=None, registered_components=None,
-            grouped_components=None):
+            grouped_components=None, **kwargs):
         if descriptor != ("green", "elongated", "small"):
             return original_filter(self, component_sets, descriptor, width,
                 height, minimum_area, profile=profile,
                 registered_components=registered_components,
-                grouped_components=grouped_components)
+                    grouped_components=grouped_components, **kwargs)
         # The test's two raw components model fragments that the established
         # elongated grouping filter has joined into this physical target.
         bbox = (20, 25, 105, 85)
@@ -7463,7 +7534,7 @@ def test_motion_player_uses_shared_component_geometry_in_source_frame():
     assert result.confidence > .86
 
 
-def test_motion_identity_confidence_decays_and_drops_below_execution_threshold():
+def test_motion_identity_confidence_waits_for_new_action_correlated_displacement():
     from agents._gcav4.behaviour import BehaviourController
     from agents._gcav4.perception import Object
 
@@ -7475,10 +7546,12 @@ def test_motion_identity_confidence_decays_and_drops_below_execution_threshold()
         component_id=17)
     controller.motion_detector.detect = lambda *_args, **_kwargs: [detected]
     first = controller._motion_player(np.zeros((640, 1280, 3), np.uint8), ())
-    assert first is not None and first.confidence < .65
+    assert first is not None and first.confidence > .65
+    assert controller.motion_votes[identity][0] == pytest.approx(2.2)
     controller.motion_votes[identity] = (.4, frozenset({(1, 0)}))
+    controller.now = .1
     assert controller._motion_player(np.zeros((640, 1280, 3), np.uint8), ()) is None
-    assert controller.motion_id is None
+    assert controller.motion_id == identity
 
 
 def test_player_correlation_votes_once_per_tracked_object_per_observation():
@@ -7487,8 +7560,9 @@ def test_player_correlation_votes_once_per_tracked_object_per_observation():
 
     controller = BehaviourController()
     controller.install(_strategy())
-    item = Object(44, (40, 40), 10, .8, (5, 0))
-    assert controller._player([item], ("ArrowRight",)) is item
+    item = Object(44, (40, 40), 10, .8, (5, 0),
+        displacement_start_at=1.0, displacement_end_at=1.1)
+    assert controller._player([item], ("ArrowRight",), (1.0, 1.1)) is item
     assert controller.track_votes[44] == pytest.approx(.9)
 
 
@@ -11115,8 +11189,16 @@ def test_motion_evidence_corrects_ambiguous_player_colour():
                 previous_action_id="move-right", physical="completed")
     cpu.observe(_frame((160, 90)), 1.2, previous_step=_step("ArrowUp"),
                 previous_action_id="move-up", physical="completed")
+    cpu.observe(_frame((170, 90)), 1.3, previous_step=_step("ArrowRight"),
+                previous_action_id="move-right-2", physical="completed")
+    cpu.observe(_frame((170, 80)), 1.4, previous_step=_step("ArrowUp"),
+                previous_action_id="move-up-2", physical="completed")
+    cpu.observe(_frame((180, 80)), 1.5, previous_step=_step("ArrowRight"),
+                previous_action_id="move-right-3", physical="completed")
+    cpu.observe(_frame((180, 70)), 1.6, previous_step=_step("ArrowUp"),
+                previous_action_id="move-up-3", physical="completed")
     assert cpu.localization_source == "action_correlated"
-    assert cpu.player.point == (160, 90)
+    assert cpu.player.point == (180, 70)
 
 
 def test_fixed_and_confirmed_cursor_localization():
@@ -11141,7 +11223,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.111-GCA-Starter"
+    assert label == "V4.5.112-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
