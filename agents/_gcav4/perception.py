@@ -1987,11 +1987,13 @@ class Detector:
                 y -= int(offset_y)
                 if area < minimum_area or area / (width * height) > .24:
                     continue
+                # Keep every minimum-area component eligible for grouping.
+                # Individual descriptor acceptance is evaluated below against
+                # this component's geometry; grouped candidates are checked
+                # later against the union geometry and combined size.
+                eligible_fragments.append((index, x, y, box_width, box_height, area))
                 size_fit = self._size_fit(size, box_width, box_height,
                     width, height, shape)
-                if .77 + .18 * size_fit < .80:
-                    continue
-                eligible_fragments.append((index, x, y, box_width, box_height, area))
                 record = (registry_row["record"]
                     if registry_row is not None else None)
                 geometry = geometry_cache.get(index)
@@ -2083,12 +2085,10 @@ class Detector:
                             hypot(box_width, box_height), hypot(ow, oh)))
                         if hypot(gap_x, gap_y) > gap_limit:
                             continue
-                        left, top = min(x, ox), min(y, oy)
-                        right, bottom = max(x + box_width, ox + ow), max(
-                            y + box_height, oy + oh)
-                        if self._size_fit(size, right - left, bottom - top,
-                                width, height, shape) >= .80:
-                            union(index, other_index)
+                        # Pairwise grouping only establishes spatial continuity.
+                        # Apply descriptor size and shape once to the completed
+                        # group, since an intermediate pair may still be small.
+                        union(index, other_index)
                     for cell_x in range(min_cell_x, max_cell_x + 1):
                         for cell_y in range(min_cell_y, max_cell_y + 1):
                             cells.setdefault((cell_x, cell_y), set()).add(index)

@@ -137,15 +137,37 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
     finish()
     duration = sum(state_seconds.values())
     completed_programs = [a for a in actions if a.get("state") == "completed" or a.get("status") == "complete"]
-    completed_feedback = [a for a in action_feedback if a.get("state") in {"completed", "complete"}]
+    feedback_records = [(row, event) for row, event in execution_records
+        if event.get("event_type") == "action.execution_feedback"]
     selected_execution_ids = set()
     for _time, payload, event in decisions:
         for identity in (payload.get("execution_id"), payload.get("parent_execution_id"),
                          (event.get("correlations") or {}).get("execution_id")):
             if identity:
                 selected_execution_ids.add(str(identity))
-    completed_execution_ids = {str(row["execution_id"]) for row in
-        [*completed_programs, *completed_feedback] if row.get("execution_id")}
+    completed_execution_ids = set()
+    for row, event in execution_records:
+        if str(row.get("state") or row.get("status") or "").casefold() not in {
+                "completed", "complete"}:
+            continue
+        correlations = event.get("correlations")
+        correlations = correlations if isinstance(correlations, dict) else {}
+        identity = row.get("execution_id") or correlations.get("execution_id")
+        if identity is not None and str(identity).strip():
+            completed_execution_ids.add(str(identity))
+    action_completion_source = feedback_records if action_feedback else [
+        (row, event) for row, event in execution_records
+        if event.get("event_type") == "action.execution"]
+    completed_action_ids = set()
+    for row, event in action_completion_source:
+        if str(row.get("state") or row.get("status") or "").casefold() not in {
+                "completed", "complete"}:
+            continue
+        correlations = event.get("correlations")
+        correlations = correlations if isinstance(correlations, dict) else {}
+        identity = row.get("execution_id") or correlations.get("execution_id")
+        if identity is not None and str(identity).strip():
+            completed_action_ids.add(str(identity))
     physical_execution_ids = {str(payload["execution_id"]) for _, payload in physical_inputs
                               if payload.get("execution_id")}
     physical_identity_aliases = set(physical_execution_ids)
@@ -239,8 +261,7 @@ def episode_runtime(events, *, minimum_gap_s=8.0):
         "dispatch_rate_hz": len(inputs) / duration if duration and inputs else None,
         "dispatched_actions": len(dispatched) if inputs else None,
         "selected_action_decisions": selected_action_decisions if decisions else None,
-        "completed_actions": (len(completed_feedback) if action_feedback else
-                              len(completed_programs) if actions else None),
+        "completed_actions": len(completed_action_ids) if execution_records else None,
         "completed_programs": len(completed_programs) if actions else None,
         "selected_execution_ids": sorted(selected_execution_ids),
         "completed_execution_ids": sorted(completed_execution_ids),

@@ -98,6 +98,14 @@ def _visual_behaviour_evidence(kind, payload, capability_id, boundary):
     decision = kind == "gca_v4.behaviour" and state in {"guided", "exploring"}
     localized = decision and payload.get("player_located") and payload.get("target_located")
     feedback = kind == "gca_v4.behaviour" and state == "outcome"
+    action_feedback = (kind == "gcav4.behaviour_action_feedback" and state == "applied" and
+        bool(payload.get("action_id")) and isinstance(payload.get("reward"), (int, float)) and
+        not isinstance(payload.get("reward"), bool) and math.isfinite(float(payload["reward"])))
+    progress_opportunity = (capability_id == "visual_behaviour_execution" and feedback and
+        payload.get("input_execution_completed") is True and bool(payload.get("action_id")) and
+        any(row.get("outcome") in {"distance_improved", "reached", "no_progress",
+            "movement_away", "blocked_movement"}
+            for row in payload.get("outcomes", ()) if isinstance(row, Mapping)))
     if boundary == "error":
         if capability_id == "visual_behaviour_strategy":
             return kind == "gca_v4.strategy" and state in {"failed", "invalid"}
@@ -107,12 +115,15 @@ def _visual_behaviour_evidence(kind, payload, capability_id, boundary):
     if capability_id == "visual_behaviour_perception":
         return bool(localized if boundary == "success" else decision and "player_located" in payload)
     if boundary == "success":
-        return bool(feedback and payload.get("guided_behaviours") and any(
+        return bool(action_feedback or feedback and payload.get("guided_behaviours") and any(
             row.get("behaviour") in payload["guided_behaviours"] and
             row.get("outcome") in {"distance_improved", "temporary_detour",
                 "disappeared_near_player", "target_disappeared_near", "reached",
                 "collection_confirmed", "resource_increase_confirmed"}
-            for row in payload.get("outcomes", ())))
+            for row in payload.get("outcomes", ()) if isinstance(row, Mapping)))
+    if capability_id == "visual_behaviour_execution":
+        return bool((localized or progress_opportunity) if boundary == "opportunity" else
+            progress_opportunity or decision and state == "guided")
     return bool(localized if boundary == "opportunity" else decision and state == "guided")
 
 
@@ -341,6 +352,9 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     if capability_id == "gcav4_tesseract_lifecycle":
         return kind == "gcav4.lifecycle_ocr" and payload.get("state") == "completed" and payload.get(
             "recognized_state") in {"start", "restart", "active"}
+    if capability_id == "strategic_llm_scheduling_guidance" and kind == "gca_v4.strategy":
+        return (payload.get("state") == "completed" and
+            _integer(payload.get("guidance_count")) > 0)
     state = _state(event)
     if capability_id == "lifecycle_recognition_recovery" and kind == "gca_v4.lifecycle_recovery":
         return state == "completed"
@@ -676,7 +690,10 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
         return kind == "gamescaling.arbitration" and payload.get("candidate_source") == "qwen"
     if capability_id in {"gcastarter_model_inference", "gcastarter_model_execution_history"}:
         return (kind == "gamescaling.inference_attempt" or
-                kind == "gcastarter.codex.inference")
+                kind == "gcastarter.codex.inference" or
+                capability_id == "gcastarter_model_inference" and
+                kind == "model.request.created" and str(payload.get("request_type") or "") in {
+                    "strategic_scripts", "strategic_v8", "strategic_v9"})
     if capability_id == "gcastarter_model_arbitration":
         return (kind == "gamescaling.arbitration" and payload.get("candidate_source") in
                 {"gamescaling", "codex_app_server"})
@@ -733,7 +750,9 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
         return (kind in {"lifecycle.source_recognition", "lifecycle.evidence", "lifecycle.transition"} or
                 kind == "gcastarter.script_arbitration")
     if capability_id == "strategic_llm_scheduling_guidance":
-        return kind == "model.request"
+        return (kind == "model.request" or
+            kind == "model.request.created" and str(payload.get("request_type") or "") in {
+                "strategic_v8", "strategic_v9"})
     if capability_id == "entity_discovery":
         return kind == "model.request" and "entity" in _request_type(event)
     if capability_id == "entity_tracking":
@@ -846,7 +865,8 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
     if capability_id in {"gcastarter_model_inference", "gcastarter_model_execution_history"}:
         return (kind in {"gamescaling.inference_attempt", "gcastarter.codex.inference"} or
             capability_id == "gcastarter_model_inference" and kind == "model.request.created" and
-            str(payload.get("request_type") or "") == "strategic_scripts")
+            str(payload.get("request_type") or "") in {
+                "strategic_scripts", "strategic_v8", "strategic_v9"})
     if capability_id == "gcastarter_strategic_script_queue":
         return ((kind == "model.request.created" and
                  str(payload.get("request_type") or "") == "strategic_scripts") or
@@ -1047,8 +1067,10 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
             payload.get("route_action_selected") is False)
     explicit_error = bool(payload.get("error") or payload.get("exception")) or state in {"error", "failed", "failure"}
     target = str(payload.get("capability_id") or payload.get("capability") or "").casefold()
-    identified_for_capability = (target == capability_id or
-        target == str(_CAPABILITY_BY_ID[capability_id].config_key or "").casefold() or
+    config_key = _CAPABILITY_BY_ID[capability_id].config_key
+    identified_for_capability = bool(target) and (
+        target == capability_id or
+        bool(config_key) and target == str(config_key).casefold() or
         capability_id in target)
     if identified_for_capability and explicit_error:
         return True

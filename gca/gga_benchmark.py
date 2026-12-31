@@ -10249,3 +10249,30 @@ _VERSION_EXECUTION_PROFILES["V4.5.104-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.104"}
+_VERSION_EXECUTION_PROFILES["V4.5.105-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.104-GCA-Starter"],
+    "starter_version": "V4.5.105",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.104-GCA-Starter"]["profile_description"]
+        + "; V4.5.105 retains minimum-area fragments for grouping and evaluates size and shape on completed groups"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.105"}
+_VERSION_EXECUTION_PROFILES["V4.5.106-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.105-GCA-Starter"],
+    "starter_version": "V4.5.106",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.105-GCA-Starter"]["profile_description"]
+        + "; V4.5.106 credits confirmed target progress and movement failure to the executed CPU action arm"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.106"}
+_VERSION_EXECUTION_PROFILES["V4.5.107-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.106-GCA-Starter"],
+    "starter_version": "V4.5.107",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.106-GCA-Starter"]["profile_description"]
+        + "; V4.5.107 separates pre-dispatch decisions from failed actions, uses the 200 ms CPU decision interval, and reconciles unique execution IDs"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.107"}

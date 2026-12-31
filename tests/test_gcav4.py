@@ -3538,6 +3538,20 @@ def test_detector_groups_nearby_colour_fragments_for_rotated_elongated_object():
     assert point == pytest.approx((57.0, 48.0), abs=5.0)
 
 
+def test_fragment_grouping_keeps_individually_undersized_components():
+    mask = np.zeros((1000, 1000), np.uint8)
+    for x in (100, 109, 118, 127, 136):
+        cv2.rectangle(mask, (x, 200), (x + 5, 205), 255, -1)
+    count, labels, stats, centres = cv2.connectedComponentsWithStats(mask)
+    components = (7, count, labels, stats, centres, mask, {})
+
+    rows = Detector()._filter_component_sets(((components, 0, 0),),
+        ("green", "elongated", "medium"), 1000, 1000, 18)
+
+    assert len(rows) == 1
+    assert rows[0][4] == (100, 200, 42, 6)
+
+
 def test_detector_groups_fragmented_round_object_when_combined_match_is_stronger():
     def frame(x_offset=0):
         image = np.zeros((200, 300, 3), np.uint8)
@@ -8083,6 +8097,61 @@ def test_behaviour_feedback_records_distinct_action_outcome_classes():
     assert cpu.action_outcomes["classified-action"] == "achievement_confirmed"
 
 
+def test_confirmed_behaviour_progress_credits_one_weighted_action_reward():
+    from types import SimpleNamespace
+    from agents._gcav4.gameplay import GcaV4GameplayMixin
+
+    action_id = "progress-action"
+    arm = ("keys", ("ArrowRight",))
+    credits = []
+    events = []
+    policy = SimpleNamespace(
+        _action_records={action_id: {"status": "completed", "arm": arm}},
+        explorer=SimpleNamespace(_credit_arm=lambda *args, **kwargs:
+            credits.append((args, kwargs))),
+        _emit_debug_event=lambda *args: events.append(args))
+    outcome = {"input_execution_completed": True,
+        "outcomes": [
+            {"behaviour": "collect", "target_id": 4, "priority": .8,
+                "outcome": "distance_improved"},
+            {"behaviour": "collect", "target_id": 5, "priority": .8,
+                "outcome": "distance_improved"},
+            {"behaviour": "collect", "target_id": 18, "priority": .8,
+                "outcome": "movement_away"}]}
+
+    assert GcaV4GameplayMixin._credit_behaviour_outcome(
+        policy, outcome, action_id=action_id) is True
+    assert GcaV4GameplayMixin._credit_behaviour_outcome(
+        policy, outcome, action_id=action_id) is False
+
+    assert len(credits) == 1
+    assert credits[0][0][0] == arm
+    assert credits[0][0][1] == pytest.approx(.2 / 3)
+    assert credits[0][1] == {"resolves_failure": False}
+    assert events[0][0] == "gcav4.behaviour_action_feedback"
+    assert events[0][1]["action_id"] == action_id
+    assert events[0][1]["target_ids"] == [4, 5, 18]
+
+
+def test_unconfirmed_behaviour_outcome_does_not_credit_action_reward():
+    from types import SimpleNamespace
+    from agents._gcav4.gameplay import GcaV4GameplayMixin
+
+    credits = []
+    policy = SimpleNamespace(
+        _action_records={"unconfirmed": {"status": "completed",
+            "arm": ("keys", ("ArrowRight",))}},
+        explorer=SimpleNamespace(_credit_arm=lambda *args, **kwargs:
+            credits.append((args, kwargs))),
+        _emit_debug_event=lambda *args: None)
+
+    assert GcaV4GameplayMixin._credit_behaviour_outcome(policy, {
+        "action_id": "unconfirmed", "input_execution_completed": False,
+        "outcomes": [{"behaviour": "collect", "target_id": 4,
+            "priority": .8, "outcome": "distance_improved"}]}) is False
+    assert credits == []
+
+
 def test_physical_movement_failure_is_not_reported_as_gameplay_failure():
     from agents._gcav4.behaviour import BehaviourController
     from agents._gcav4.perception import Object
@@ -10883,7 +10952,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.104-GCA-Starter"
+    assert label == "V4.5.107-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -11048,6 +11117,25 @@ def test_pending_achievement_expiry_preserves_execution_evidence_for_dependents(
     assert controller.action_outcomes["action-7"] == {"outcome": "effect_inconclusive"}
     assert "action-7" in controller.unlocalized_action_ids
     assert ("request-7", "action-7") in controller.measurement_confirmed_actions
+
+
+def test_not_dispatched_action_clears_motion_correlation_without_failure_evidence():
+    from agents._gcav4.behaviour import BehaviourController
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    controller.action_intervals["late-action"] = (1.0, 1.1)
+    controller.action_targets["late-action"] = (("collect", ("orange", None, "small"), 7),)
+    controller.unlocalized_action_ids.add("late-action")
+
+    controller.observe(_frame(), 1.2, previous_step={"duration_ms": 100},
+        previous_action_id="late-action", physical="not_dispatched",
+        action_dispatch_confirmed=False)
+
+    assert "late-action" not in controller.action_intervals
+    assert "late-action" not in controller.action_targets
+    assert "late-action" not in controller.unlocalized_action_ids
+    assert controller.action_outcomes.get("late-action") is None
 
 
 def test_install_invalidates_navigation_evidence_only_for_changed_bindings():
@@ -11908,6 +11996,30 @@ def test_capability_health_requires_observed_v4_success():
     legacy_ppocr = next(row for row in build_capability_health({}, config)["aggregate"]
         if row["capability_id"] == "gcastarter_ppocr_service")
     assert legacy_ppocr["enabled"] is False
+
+
+def test_behavior_action_feedback_is_capability_success_evidence():
+    from tools.abti.capability_health import build_capability_health
+
+    config = {"agent": "gcastarter", "games": ["test"],
+        "gcastarter_architecture": "target_v4", "gcastarter_backend": "gamescaling"}
+    outcome = {"event_type": "gca_v4.behaviour", "payload": {
+        "state": "outcome", "action_id": "action-1",
+        "input_execution_completed": True,
+        "outcomes": [{"behaviour": "collect", "target_id": 4,
+            "outcome": "distance_improved"}]}}
+    credit = {"event_type": "gcav4.behaviour_action_feedback", "payload": {
+        "state": "applied", "action_id": "action-1", "reward": .2,
+        "native_action_arm": ["keys", ["ArrowRight"]]}}
+
+    rows = build_capability_health({"test": [outcome, credit]}, config)["aggregate"]
+    execution = next(row for row in rows
+        if row["capability_id"] == "visual_behaviour_execution")
+
+    assert execution["status"] == "PASS"
+    assert execution["activation_opportunities"] == 1
+    assert execution["activations"] == 1
+    assert execution["successful_outputs"] == 1
 
 
 def test_named_native_action_capability_requires_dispatch_and_completion_evidence():
@@ -13063,8 +13175,34 @@ def test_cancelled_lifecycle_dispatch_is_not_a_physical_recovery_failure():
 
     assert policy._resolve_action_feedback({"attempt_id": "lifecycle-cancelled"},
         "pending", 1.2, outcome) == "not_dispatched"
-    assert record["status"] == "failed"
+    assert record["status"] == "not_dispatched"
     assert record["execution_event"]["actual_input"] is False
+
+
+def test_pre_dispatch_decision_deadline_does_not_fail_gameplay_action():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    record = policy._register_action("late-decision", {"keys": ["ArrowRight"]},
+        ("keys", ("ArrowRight",)), {"keys": ["ArrowRight"]}, 1.0,
+        source_observation_id="game:12")
+    outcome = SimpleNamespace(execution_events=({
+        "execution_id": "discarded:late-decision",
+        "gca_action_id": "late-decision",
+        "pre_action_observation_id": "game:12",
+        "state": "cancelled", "actual_input": False,
+        "error": "decision_deadline_expired",
+    },))
+
+    status = policy._resolve_action_feedback({"attempt_id": "late-decision"},
+        "pending", 1.2, outcome)
+
+    assert status == "not_dispatched"
+    assert record["status"] == "not_dispatched"
+    assert record["execution_evidence_received"] is True
+    assert record["measurement_processed"] is False
+    assert record["completed_at_s"] is None
 
 
 def test_action_feedback_uses_confirmed_terminal_frame_for_completion_time():

@@ -2457,6 +2457,71 @@ def test_episode_runtime_reconciles_selection_completion_and_physical_dispatch_i
     assert evidence["physical_dispatch_interval_mean_s"] == 0.4
 
 
+def test_episode_runtime_counts_unique_completed_execution_ids_only():
+    from tools.abti.runtime_evidence import episode_runtime
+
+    events = [
+        {"event_type": "action.execution", "payload": {
+            "execution_id": "exec-1", "state": "completed"}},
+        {"event_type": "action.execution_feedback", "payload": {
+            "execution_id": "exec-1", "state": "completed", "actual_input": True}},
+        {"event_type": "action.execution_feedback", "payload": {
+            "execution_id": "exec-2", "state": "completed", "actual_input": False}},
+        {"event_type": "action.execution_feedback", "payload": {
+            "state": "completed", "actual_input": False}},
+        {"event_type": "action.execution_feedback", "payload": {
+            "execution_id": "exec-3", "state": "cancelled", "actual_input": False}},
+        {"event_type": "action.execution_feedback", "correlations": {
+            "execution_id": "exec-4"}, "payload": {
+            "state": "completed", "actual_input": True}},
+    ]
+
+    evidence = episode_runtime(events)
+
+    assert evidence["completed_execution_ids"] == ["exec-1", "exec-2", "exec-4"]
+    assert evidence["completed_actions"] == 3
+    assert evidence["cancelled_actions"] == 1
+
+
+def test_unscoped_execution_error_does_not_count_for_core_capabilities():
+    from tools.abti.capability_health import _is_error
+
+    event = {"event_type": "action.execution_feedback", "payload": {
+        "state": "cancelled", "actual_input": False,
+        "error": "decision_deadline_expired"}}
+
+    assert not _is_error(event, "runtime_initialization")
+    assert not _is_error(event, "visual_capture_processing")
+    assert not _is_error(event, "lifecycle_recognition_recovery")
+
+
+def test_v4_strategy_requests_activate_model_and_guidance_capabilities():
+    from tools.abti.capability_health import build_capability_health
+
+    config = {"agent": "gcastarter", "games": ["test"],
+        "gcastarter_architecture": "target_v4", "gcastarter_backend": "gamescaling",
+        "capabilities": {"slow_llm": True}}
+    events = [
+        {"event_type": "agent.decision", "payload": {"action": {"tool": "wait"}}},
+        {"event_type": "model.request.created", "payload": {
+            "request_type": "strategic_v9"}},
+        {"event_type": "model.response", "payload": {
+            "request_type": "strategic_v9", "state": "valid"}},
+        {"event_type": "gca_v4.strategy", "payload": {
+            "state": "completed", "guidance_count": 2}},
+    ]
+
+    rows = {row["capability_id"]: row for row in
+        build_capability_health({"test": events}, config)["aggregate"]}
+
+    for capability_id in ("strategic_llm_scheduling_guidance", "gcastarter_model_inference"):
+        row = rows[capability_id]
+        assert row["activation_opportunities"] == 1
+        assert row["activations"] == 1
+        assert row["successful_outputs"] == 1
+        assert row["status"] == "PASS"
+
+
 def test_inference_event_without_state_is_not_counted_as_pending():
     config = standard_config() | {"agent":"lumine2", "duration_s_per_game":60}
     trace = events(("lumine.inference_attempt", {"observation_id":"obs-unknown"}))

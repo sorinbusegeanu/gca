@@ -962,6 +962,14 @@ def test_adapter_returns_real_official_action_and_supports_multiple_games(tmp_pa
             "trace_metrics.json").is_file()
 
 
+def test_native_agent_default_decision_budget_matches_official_interval():
+    from agents.gga_adapter import _default_decision_timeout
+
+    assert _default_decision_timeout({"agent_kind": "gcastarter"}) == .2
+    assert _default_decision_timeout({"agent_kind": "lumine2"}) == .2
+    assert _default_decision_timeout({"agent_kind": "hybrid"}) == .15
+
+
 def test_expired_completed_decision_is_discarded_and_feedback_reaches_fresh_decision(
         tmp_path, monkeypatch):
     from harnesses.actions import ActionPlan

@@ -1201,7 +1201,7 @@ class BehaviourController:
             action_interval = self.action_intervals.get(action_key)
             action_interval_recorded = action_interval is not None
             if action_interval_recorded and physical in {
-                    "completed", "failed", "cancelled", "unavailable"}:
+                    "completed", "failed", "cancelled", "unavailable", "not_dispatched"}:
                 self.action_intervals.pop(action_key, None)
             if action_interval is None and previous_step:
                 duration = max(.03, float(previous_step.get("duration_ms", 200)) / 1000.0)
@@ -1226,12 +1226,13 @@ class BehaviourController:
                     self._store_achievement_confirmation(identity, action_id,
                         {"target_action_dispatched": True})
                 self.unlocalized_action_ids.discard(action_id)
-            elif physical in {"failed", "unavailable"}:
-                self._record_action_outcome(action_id, "input_execution_failed",
-                    measurement=True)
-                self._append_evidence({"behaviour": "execution",
-                    "outcome": ("execution_unavailable" if physical == "unavailable"
-                        else "execution_failed"), "action_id": action_id})
+            elif physical in {"failed", "unavailable", "not_dispatched"}:
+                if physical != "not_dispatched":
+                    self._record_action_outcome(action_id, "input_execution_failed",
+                        measurement=True)
+                    self._append_evidence({"behaviour": "execution",
+                        "outcome": ("execution_unavailable" if physical == "unavailable"
+                            else "execution_failed"), "action_id": action_id})
                 self.unlocalized_action_ids.discard(action_id)
                 self.action_targets.pop(action_id, None)
         self.player, self.visible = None, []

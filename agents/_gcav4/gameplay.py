@@ -445,6 +445,7 @@ class GcaV4GameplayMixin:
                 action_had_input=bool(previous.get("action") and
                     physical == "completed"), execution_id=action_id,
                 execution_arm=previous.get("arm"))
+            self._credit_behaviour_outcome(terminal_outcome, action_id=action_id)
             self._emit_cpu_reward_debug_events()
             transition_cpu_observed = True
             if terminal_outcome is not None:
@@ -482,6 +483,8 @@ class GcaV4GameplayMixin:
                 action_had_input=bool(previous.get("action") and physical == "completed"),
                 execution_id=str(previous["attempt_id"]),
                 execution_arm=previous.get("arm"))
+            self._credit_behaviour_outcome(transition_outcome,
+                action_id=previous["attempt_id"])
             self._emit_cpu_reward_debug_events()
             if transition_outcome is not None:
                 self._emit_debug_event("gca_v4.behaviour", {
@@ -589,6 +592,9 @@ class GcaV4GameplayMixin:
                 execution_id=(str(previous.get("attempt_id"))
                     if isinstance(previous, Mapping) and previous.get("attempt_id") else None),
                 execution_arm=(previous.get("arm") if isinstance(previous, Mapping) else None))
+            self._credit_behaviour_outcome(outcome,
+                action_id=(previous.get("attempt_id")
+                    if isinstance(previous, Mapping) else None))
             self._emit_cpu_reward_debug_events()
             self._emit_decision_stage_timing("cpu_reward_observation", stage_started_at, source_id)
         prior_strategy = copy.deepcopy(self.behaviour.strategy)
@@ -761,7 +767,7 @@ class GcaV4GameplayMixin:
                     (event.get("physical_dispatch_id") or event.get("event_id"))):
                 record["dispatch_confirmed"] = True
                 break
-        if record["status"] in {"completed", "failed"}:
+        if record["status"] in {"completed", "failed", "not_dispatched"}:
             self._emit_named_action_feedback(record)
             execution_event = record.get("execution_event") or {}
             if (record.get("lifecycle") and
@@ -800,6 +806,14 @@ class GcaV4GameplayMixin:
         matched_event = terminal_events[-1] if terminal_events else (
             matching_events[-1] if matching_events else None)
         event_state = str(matched_event.get("state") or "").casefold() if matched_event else ""
+        if (event_state in {"cancelled", "canceled"} and matched_event.get("actual_input") is False):
+            record["status"] = "not_dispatched"
+            record["execution_event"] = dict(matched_event)
+            record["execution_id"] = matched_event.get("execution_id")
+            record["execution_evidence_received"] = True
+            record["accepted_action"] = dict(record.get("action") or {})
+            self._evict_action_records()
+            return "not_dispatched"
         execution_status = ("completed" if event_state in {"completed", "complete"} else
             "failed" if event_state in {"failed", "cancelled", "interrupted", "partial",
                 "mismatch", "horizon_exhausted"} else "pending")
@@ -888,7 +902,7 @@ class GcaV4GameplayMixin:
         limit = 512
         while len(self._action_records) > limit or len(self._action_history) > limit:
             victim = next((record for record in self._action_history
-                if ((record.get("status") in {"failed", "unavailable"} and
+                    if ((record.get("status") in {"failed", "unavailable", "not_dispatched"} and
                         record.get("execution_evidence_received")) or
                     (record.get("status") == "completed" and
                         (record.get("arm") is None or record.get("measurement_processed"))))),
@@ -965,6 +979,51 @@ class GcaV4GameplayMixin:
         payload["action_id"] = (payload.get("action_id") or action_id)
         payload["source_observation_id"] = source_observation_id
         return payload
+
+    def _credit_behaviour_outcome(self, outcome, *, action_id=None):
+        """Credit one confirmed, target-weighted movement outcome to its action arm."""
+        if not isinstance(outcome, Mapping) or outcome.get("input_execution_completed") is not True:
+            return False
+        action_id = str(outcome.get("action_id") or action_id or "")
+        record = getattr(self, "_action_records", {}).get(action_id)
+        if (not action_id or not isinstance(record, Mapping) or
+                record.get("status") != "completed" or record.get("arm") is None or
+                record.get("behaviour_outcome_credited")):
+            return False
+        signals = {"distance_improved": 1.0, "reached": .75,
+            "no_progress": -.25, "movement_away": -1.0,
+            "blocked_movement": -.75}
+        weighted_signal = total_weight = 0.0
+        target_ids = []
+        associated_outcomes = []
+        for row in outcome.get("outcomes") or ():
+            if not isinstance(row, Mapping) or row.get("outcome") not in signals:
+                continue
+            priority = row.get("priority", 1.0)
+            if (not isinstance(priority, (int, float)) or isinstance(priority, bool) or
+                    not math.isfinite(float(priority)) or float(priority) <= 0):
+                continue
+            priority = min(1.0, float(priority))
+            weighted_signal += priority * signals[row["outcome"]]
+            total_weight += priority
+            target_id = row.get("target_id")
+            if target_id is not None:
+                target_ids.append(target_id)
+            associated_outcomes.append({"behaviour": row.get("behaviour"),
+                "target_id": target_id, "descriptor": row.get("descriptor"),
+                "outcome": row["outcome"],
+                "priority": priority})
+        if total_weight <= 0 or abs(weighted_signal) <= 1e-9:
+            return False
+        reward = .2 * weighted_signal / total_weight
+        record["behaviour_outcome_credited"] = True
+        self.explorer._credit_arm(record["arm"], reward, resolves_failure=False)
+        self._emit_debug_event("gcav4.behaviour_action_feedback", {
+            "state": "applied", "action_id": action_id,
+            "native_action_arm": record["arm"], "reward": reward,
+            "outcomes": associated_outcomes,
+            "target_ids": list(dict.fromkeys(target_ids))})
+        return True
 
     def _confirmed_actions_between(self, start_s, end_s):
         if (not isinstance(start_s, (int, float)) or

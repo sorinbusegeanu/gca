@@ -3089,17 +3089,23 @@ def _load_agent_config() -> dict[str, Any]:
     return value
 
 
+def _default_decision_timeout(config: Mapping[str, Any]) -> float:
+    """Use the complete 200 ms decision interval for native gameplay policies."""
+    if config.get("agent_kind") in {"gcastarter", "lumine2", "lumine2-cpu"}:
+        return 0.2
+    return 0.15
+
+
 class Agent:
     """Official GGA Agent class used by both local evaluation and Kaggle."""
 
     def __init__(self) -> None:
         config = _load_agent_config()
         runtime = discover_official_gga_runtime().activate()
-        default_decision_timeout = 0.2 if config.get("agent_kind") in {
-            "lumine2", "lumine2-cpu"} else 0.15
         self.adapter = GGAAgentAdapter(runtime=runtime,
             harness_factory=lambda: _default_harness_factory(config),
-            decision_timeout_s=float(config.get("decision_timeout_s", default_decision_timeout)),
+            decision_timeout_s=float(config.get("decision_timeout_s",
+                _default_decision_timeout(config))),
             config=config)
         atexit.register(self.close)
         self._previous_sigterm_handler = None
