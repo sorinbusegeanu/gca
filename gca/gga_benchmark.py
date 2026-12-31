@@ -10339,4 +10339,12 @@ _VERSION_EXECUTION_PROFILES["V4.5.115-GCA-Starter"] = {
         + "; V4.5.115 caches component prediction radii by monotonic spatial bucket ID"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.115"}
+_VERSION_EXECUTION_PROFILES["V4.5.116-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.115-GCA-Starter"],
+    "starter_version": "V4.5.116",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.115-GCA-Starter"]["profile_description"]
+        + "; V4.5.116 caches observation fingerprints and preserves per-colour component indexes"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.116"}

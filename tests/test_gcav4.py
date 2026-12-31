@@ -819,7 +819,7 @@ def test_component_id_allocation_does_not_merge_nearby_distinct_same_frame_compo
     # A descriptor-specific candidate can overlap the first box enough to pass
     # the old same-observation occupancy tolerance while representing another
     # physical component.
-    detector._component_memory_match_cache = None
+    detector._component_memory_match_cache = {}
     second_id = detector._component_id_for(("green", "round", "small"), 1,
         (16, 20, 20, 20), now=1.0, observation_id="same-frame")
 
@@ -4043,6 +4043,64 @@ def test_component_prediction_radius_is_cached_once_per_colour_bucket_observatio
     copied = copy.deepcopy(detector)
     assert copied._next_component_spatial_bucket_id == \
         detector._next_component_spatial_bucket_id
+
+
+def test_source_frame_fingerprint_is_cached_per_observation_and_representation(monkeypatch):
+    import agents._gcav4.perception as perception
+
+    detector = Detector()
+    frame = np.zeros((30, 40, 3), np.uint8)
+    calls = 0
+    original = perception.hashlib.blake2b
+
+    def count_hash(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(perception.hashlib, "blake2b", count_hash)
+    source = detector._source_frame_fingerprint(frame, observation_id="o1",
+        now=1.0, representation="source")
+    assert detector._source_frame_fingerprint(frame, observation_id="o1",
+        now=1.0, representation="source") == source
+    detector._source_frame_fingerprint(frame, observation_id="o1", now=1.0,
+        representation="resized")
+    assert calls == 2
+    detector._source_frame_fingerprint(frame, observation_id="o2", now=1.1,
+        representation="source")
+    assert calls == 3
+
+
+def test_registry_expiration_runs_once_per_observation(monkeypatch):
+    detector = Detector()
+    calls = 0
+    original = detector._expire_component_registry
+
+    def count_expiration(now):
+        nonlocal calls
+        calls += 1
+        return original(now)
+
+    monkeypatch.setattr(detector, "_expire_component_registry", count_expiration)
+    frame = np.zeros((60, 80, 3), np.uint8)
+    detector.detect(frame, ("green", None, None), now=1.0,
+        observation_id="expiration-o1")
+    detector.detect(frame, ("red", None, None), now=1.01,
+        observation_id="expiration-o1")
+    detector.detect(frame, ("red", None, None), now=1.1,
+        observation_id="expiration-o2")
+    assert calls == 2
+
+
+def test_gray_segmentation_separates_light_gray_object_from_dark_background():
+    frame = np.full((900, 1600, 3), (52, 45, 42), np.uint8)
+    cv2.circle(frame, (800, 450), 40, (175, 168, 151), -1)
+
+    objects = Detector().detect(frame, ("gray", "round", "medium"), now=1.0,
+        observation_id="gray-asteroid")
+
+    assert len(objects) == 1
+    assert objects[0].bbox[2] >= 75
 
 
 def test_registered_displacement_and_stationarity_use_timestamps_without_ids():
@@ -11494,7 +11552,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.115-GCA-Starter"
+    assert label == "V4.5.116-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

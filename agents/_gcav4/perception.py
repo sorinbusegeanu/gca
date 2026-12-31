@@ -191,11 +191,14 @@ class Detector:
         self._component_ids_by_frame_bbox = {}
         self._component_boxes_by_frame_id = {}
         self._registered_component_spatial_cache = {}
-        self._component_memory_match_cache = None
+        self._component_memory_match_cache = {}
         self._component_prediction_radius_cache = {}
         self._component_prediction_radius_cache_observation = None
         self._next_component_spatial_bucket_id = 1
         self._component_frame_token = None
+        self._source_frame_fingerprint_cache = {}
+        self._source_frame_fingerprint_observation = None
+        self._last_registry_expiration_token = None
         self._component_registry_observation_by_colour = {}
         self._component_registry_source_fingerprint = {}
         self._component_registry_tracking_by_colour = {}
@@ -231,7 +234,11 @@ class Detector:
                      "_last_component_identifier", "_component_ids_by_frame_bbox",
                      "_component_boxes_by_frame_id",
                      "_registered_component_spatial_cache",
+                     "_component_memory_match_cache",
                      "_component_frame_token",
+                     "_source_frame_fingerprint_cache",
+                     "_source_frame_fingerprint_observation",
+                     "_last_registry_expiration_token",
                      "_component_registry_observation_by_colour",
                      "_component_registry_source_fingerprint",
                      "_component_registry_tracking_by_colour",
@@ -254,6 +261,23 @@ class Detector:
         clone.component_ids = count(clone._last_component_identifier + 1)
         return clone
 
+    def _invalidate_component_memory_index(self, colour):
+        """Invalidate one colour's persistent identity index and prediction radii."""
+        self._component_memory_match_cache.pop(colour, None)
+        self._component_prediction_radius_cache = {
+            key: value for key, value in
+            self._component_prediction_radius_cache.items()
+            if key[0] != colour}
+
+    def _clear_observation_scoped_caches(self, observation_token):
+        if observation_token == self._source_frame_fingerprint_observation:
+            return
+        self._source_frame_fingerprint_observation = observation_token
+        self._source_frame_fingerprint_cache.clear()
+        self._component_memory_match_cache.clear()
+        self._component_prediction_radius_cache.clear()
+        self._component_prediction_radius_cache_observation = observation_token
+
     @staticmethod
     def _component_box_similarity(first, second):
         """Return overlap and normalized center/size differences for two boxes."""
@@ -274,8 +298,7 @@ class Detector:
     def _nearby_component_memory(self, colour, bbox, *, now=None,
             observation_id=None):
         """Return an exact superset of colour-compatible spatial memory matches."""
-        cache = (self._component_memory_match_cache
-            if self._component_memory_match_cache is not None else {})
+        cache = self._component_memory_match_cache
         observation_token = (("id", str(observation_id))
             if observation_id is not None else
             ("timestamp", float(now)) if now is not None else ("none",))
@@ -308,10 +331,8 @@ class Detector:
                 indexed.append((bucket_id, float(2 ** bucket), rows,
                     cKDTree(centres)))
             cache[colour] = tuple(indexed)
-            self._component_prediction_radius_cache = {
-                key: value for key, value in
-                self._component_prediction_radius_cache.items()
-                if key[0] != colour}
+            self._invalidate_component_memory_index(colour)
+            cache[colour] = tuple(indexed)
 
         x, y, width, height = (float(value) for value in bbox)
         centre = (x + width * .5, y + height * .5)
@@ -396,6 +417,9 @@ class Detector:
             return
         retained = self.component_memory.get(retained_id)
         superseded = self.component_memory.get(superseded_id)
+        affected_colours = {record.get("colour") for record in
+            (retained, superseded) if record is not None and
+            record.get("colour") is not None}
         if retained is None:
             retained = {"component_id": retained_id}
             self.component_memory[retained_id] = retained
@@ -510,7 +534,8 @@ class Detector:
         self.component_memory.pop(superseded_id, None)
         retained["component_id"] = retained_id
         self._registered_component_spatial_cache.clear()
-        self._component_memory_match_cache = None
+        for colour in affected_colours:
+            self._invalidate_component_memory_index(colour)
 
     def _resolve_component_alias(self, component_id):
         """Follow identity reconciliation links to the authoritative ID."""
@@ -638,6 +663,7 @@ class Detector:
     def _expire_component_registry(self, now):
         """Expire descriptor aliases and physical records on separate clocks."""
         now = float(now)
+        removed_colours = set()
         for component_id, record in tuple(self.component_memory.items()):
             descriptor_last_seen = dict(record.get("descriptor_last_seen") or {})
             expired_descriptors = {descriptor for descriptor, last_seen in
@@ -693,6 +719,8 @@ class Detector:
             last_seen = float(record.get("last_seen_observation", now))
             if now - last_seen <= self.max_dormant_seconds:
                 continue
+            if record.get("colour") is not None:
+                removed_colours.add(record["colour"])
             tracking_state = record.get("tracking_state")
             physical = record.get("physical_object")
             tracking_id = getattr(tracking_state, "identifier", None)
@@ -740,7 +768,8 @@ class Detector:
                 if (identifier not in registry_track_ids and
                         now - float(state.last_observed_at) > self.max_dormant_seconds):
                     self._expire_track_identity(identifier)
-        self._component_memory_match_cache = None
+        for colour in removed_colours:
+            self._invalidate_component_memory_index(colour)
 
     @classmethod
     def _component_occupancy_matches(cls, bbox, occupied_bbox):
@@ -943,8 +972,10 @@ class Detector:
                 previous_fingerprint != visual_fingerprint))
         if persistent_geometry_changed:
             self._registered_component_spatial_cache.pop(colour, None)
+            self._invalidate_component_memory_index(colour)
             if previous_colour is not None and previous_colour != colour:
                 self._registered_component_spatial_cache.pop(previous_colour, None)
+                self._invalidate_component_memory_index(previous_colour)
         attributes = dict(record.get("visual_attributes") or {})
         if visual_changed:
             attributes["shape_features"] = None
@@ -1013,10 +1044,21 @@ class Detector:
             digest.update(np.ascontiguousarray(crop[mask]).tobytes())
         return digest.digest()
 
-    @staticmethod
-    def _source_frame_fingerprint(bgr):
+    def _source_frame_fingerprint(self, bgr, *, observation_id=None, now=None,
+            representation="source"):
+        token = (("id", str(observation_id)) if observation_id is not None else
+            ("timestamp", float(now)) if now is not None else ("none",))
+        self._clear_observation_scoped_caches(token)
+        frame_array = np.asarray(bgr)
+        key = (token, (int(frame_array.shape[1]), int(frame_array.shape[0])),
+            str(representation))
+        cached = self._source_frame_fingerprint_cache.get(key)
+        if cached is not None:
+            return cached
         frame = np.ascontiguousarray(bgr)
-        return hashlib.blake2b(frame.data, digest_size=12).digest()
+        fingerprint = hashlib.blake2b(frame.data, digest_size=12).digest()
+        self._source_frame_fingerprint_cache[key] = fingerprint
+        return fingerprint
 
     def _register_component_sets(self, component_sets, colour, width, height,
             minimum_area, coordinate_scale, now, observation_id, frame_context,
@@ -1774,11 +1816,19 @@ class Detector:
         source_height, source_width = bgr.shape[:2]
         current_id = str(observation_id) if observation_id is not None else None
         observation_token = (float(now), current_id)
-        source_fingerprint = self._source_frame_fingerprint(bgr)
         scale = (min(1.0, float(max_width) / source_width)
             if max_width is not None and source_width > max_width else 1.0)
+        working_token = (id(bgr), float(now),
+            None if max_width is None else int(max_width))
+        if (scale < 1.0 and working_token == self._shared_working_frame_token and
+                self._shared_source_frame is not None and
+                not np.array_equal(self._shared_source_frame, bgr)):
+            # The producer reused an observation token and ndarray for changed
+            # pixels. Treat it as a new frame representation for provenance.
+            self._source_frame_fingerprint_cache.clear()
+        source_fingerprint = self._source_frame_fingerprint(bgr,
+            observation_id=observation_id, now=now, representation="source")
         if scale < 1.0:
-            working_token = (id(bgr), float(now), int(max_width))
             if (working_token == self._shared_working_frame_token and
                     self._shared_source_frame is not None and
                     np.array_equal(self._shared_source_frame, bgr)):
@@ -2235,7 +2285,7 @@ class Detector:
                 mask |= cv2.inRange(hsv, (0, 55, 80), (5, 149, 255))
             return mask
         if colour in {"white", "gray", "black"}:
-            ranges = {"white": (179, 255), "gray": (48, 178), "black": (0, 47)}
+            ranges = {"white": (179, 255), "gray": (60, 178), "black": (0, 47)}
             saturation = 55 if colour == "white" else 72 if colour == "black" else 55
             low, high = ranges[colour]
             return cv2.inRange(hsv, (0, 0, low), (179, saturation, high))
@@ -2485,7 +2535,7 @@ class Detector:
             mask = cv2.inRange(hsv, (0, 0, 179), (179, 55, 255))
             mask |= cv2.inRange(hsv, (90, 56, 185), (120, 85, 255))
         elif colour == "gray":
-            neutral_gray = cv2.inRange(hsv, (0, 0, 48), (179, 55, 178))
+            neutral_gray = cv2.inRange(hsv, (0, 0, 60), (179, 55, 178))
             cool_gray = cv2.inRange(hsv, (90, 56, 185), (120, 85, 255))
             mask = neutral_gray | cool_gray
         elif colour in HUES:
@@ -2925,7 +2975,12 @@ class Detector:
             now = (self._last_timestamp + 1 / 30 if self._last_timestamp is not None
                    else monotonic())
         now = float(now)
-        self._expire_component_registry(now)
+        expiration_token = (("id", str(observation_id))
+            if observation_id is not None else ("timestamp", now))
+        if expiration_token != self._last_registry_expiration_token:
+            self._expire_component_registry(now)
+            self._last_registry_expiration_token = expiration_token
+        self._clear_observation_scoped_caches(expiration_token)
         self._last_timestamp = now
         descriptor = tuple(descriptor)
         coordinate_scale_pair = (source_scale_x, source_scale_y)
@@ -2955,10 +3010,6 @@ class Detector:
             if registered_view is not None and not fragment_grouping_possible:
                 return registered_view
         detector_started_at = perf_counter() if pipeline_profile is not None else None
-        # Component memory can be extended between detector calls within one
-        # observation. Rebuild its spatial snapshot once for this call, then
-        # reuse it for every candidate in the descriptor.
-        self._component_memory_match_cache = {}
         detector_profile = ({"descriptor": list(descriptor), "colour": colour,
             "component_cache_hit": False, "component_label_count": 0,
             "candidate_count_before_template": 0, "candidate_count": 0,
@@ -3008,20 +3059,24 @@ class Detector:
                 frame_context["previous_observation_id"] and
             previous_candidate_cache.get("frame_identity") ==
                 frame_context.get("previous_frame_identity"))
-        frame_token = (now, str(observation_id)
-            if observation_id is not None else None)
+        frame_token = expiration_token
         if self._component_frame_token != frame_token:
             self._component_frame_token = frame_token
             self._component_ids_by_frame_bbox = {}
             self._component_boxes_by_frame_id = {}
             self._registered_component_spatial_cache = {}
+            self._component_memory_match_cache.clear()
+            self._component_prediction_radius_cache.clear()
         if same_observation_cache and previous_candidate_cache.get("objects") is not None:
             current = list(previous_candidate_cache["objects"])
             if shape is None and size is None:
                 self._component_registry_observation_by_colour[colour] = \
                     registry_observation_token
                 self._component_registry_source_fingerprint[colour] = \
-                    self._source_frame_fingerprint(bgr)
+                    self._source_frame_fingerprint(bgr,
+                        observation_id=observation_id, now=now,
+                        representation=("source" if coordinate_scale_pair ==
+                            (1.0, 1.0) else "resized"))
             if detector_profile is not None:
                 detector_profile.update({"incremental_mode": "same_observation_reuse",
                     "reused_candidate_count": len(current),
@@ -3277,6 +3332,9 @@ class Detector:
                 interpolation=cv2.INTER_LINEAR))
         extraction_rows = {row["extraction_key"]: row
             for rows in registered_components.values() for row in rows.values()}
+        extraction_rows_by_bbox = {}
+        for row in extraction_rows.values():
+            extraction_rows_by_bbox.setdefault(tuple(row["bbox"]), row)
         if track:
             selected = {}
             candidate_only = []
@@ -3290,8 +3348,7 @@ class Detector:
                             selected[extraction_key] = extraction_rows[extraction_key]
                     continue
                 source_bbox = tuple(map(int, candidate[4]))
-                row = next((item for item in extraction_rows.values()
-                    if tuple(item["bbox"]) == source_bbox), None)
+                row = extraction_rows_by_bbox.get(source_bbox)
                 if row is None:
                     candidate_only.append((source_bbox, int(candidate[2])))
                 else:
@@ -3332,7 +3389,9 @@ class Detector:
         self._component_registry_observation_by_colour[colour] = \
             registry_observation_token
         self._component_registry_source_fingerprint[colour] = \
-            self._source_frame_fingerprint(bgr)
+            self._source_frame_fingerprint(bgr, observation_id=observation_id,
+                now=now, representation=("source" if coordinate_scale_pair ==
+                    (1.0, 1.0) else "resized"))
         if not track:
             lightweight = []
             current_id = str(observation_id) if observation_id is not None else None
@@ -3355,7 +3414,10 @@ class Detector:
             self._component_registry_observation_by_colour[colour] = \
                 registry_observation_token
             self._component_registry_source_fingerprint[colour] = \
-                self._source_frame_fingerprint(bgr)
+                self._source_frame_fingerprint(bgr,
+                    observation_id=observation_id, now=now,
+                    representation=("source" if coordinate_scale_pair ==
+                        (1.0, 1.0) else "resized"))
             if detector_profile is not None:
                 detector_profile.update({"tracking_skipped": True,
                     "lightweight_component_count": len(lightweight),
@@ -3476,7 +3538,6 @@ class Detector:
                 if shape is None and size is None:
                     self._component_registry_tracking_by_colour[colour] = \
                         registry_observation_token
-                self._component_memory_match_cache = None
                 return shared_objects
         reused_appearance_by_bbox = reused_appearance
         association_started_at = (perf_counter()
@@ -3968,7 +4029,9 @@ class Detector:
         self._component_registry_observation_by_colour[colour] = \
             registry_observation_token
         self._component_registry_source_fingerprint[colour] = \
-            self._source_frame_fingerprint(bgr)
+            self._source_frame_fingerprint(bgr, observation_id=observation_id,
+                now=now, representation=("source" if coordinate_scale_pair ==
+                    (1.0, 1.0) else "resized"))
         if shape is None and size is None:
             self._component_registry_tracking_by_colour[colour] = \
                 registry_observation_token
@@ -4000,5 +4063,4 @@ class Detector:
                     "deterministic_local_matching")})
             pipeline_profile.setdefault("p06_calls", []).append(p06_profile)
             pipeline_profile.setdefault(f"{profile_stage}_calls", []).append(detector_profile)
-        self._component_memory_match_cache = None
         return current
