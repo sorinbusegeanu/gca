@@ -398,10 +398,38 @@ def test_benchmark_defaults_to_gga_starter_and_exposes_other_suites() -> None:
     assert defaults.llm_img == 4
     from gca.gga_benchmark import resolve_registered_version
     assert resolve_registered_version(defaults.agent, defaults.benchmark_version) == \
-        "V4.5.90-GCA-Starter"
+        "V4.5.91-GCA-Starter"
     args = parser().parse_args(["--suite", "gga-practice", "--duration-s", "5", "--runs", "2"])
     assert args.duration_s == 5
     assert args.runs == 2
+
+
+def test_cpu_pipeline_timing_wraps_full_gga_observation_to_action_boundary():
+    from agents.gga_adapter import Agent
+
+    agent = object.__new__(Agent)
+    emitted = []
+
+    def process_observation(_obs, _tools):
+        time.sleep(0.01)
+        agent.adapter._cpu_pipeline_timing_observation_id = "episode-1:frame-7"
+        return {"action": "press_key", "key": "ArrowRight"}
+
+    def capture_timing(*, observation_id, started_monotonic_s, status):
+        emitted.append((observation_id,
+            (time.monotonic() - started_monotonic_s) * 1000.0, status))
+
+    agent.adapter = SimpleNamespace(step=process_observation,
+        _emit_cpu_pipeline_timing=capture_timing,
+        _cpu_pipeline_timing_observation_id=None,
+        _cpu_pipeline_timing_status=None)
+    result = agent.step(SimpleNamespace(observation_id="raw-observation"), object())
+
+    assert result == {"action": "press_key", "key": "ArrowRight"}
+    assert len(emitted) == 1
+    assert emitted[0][0] == "episode-1:frame-7"
+    assert emitted[0][1] >= 10.0
+    assert emitted[0][2] == "action_emitted"
 
 
 def test_step3_timing_report_includes_internal_pipeline_measurements(tmp_path):

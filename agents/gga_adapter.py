@@ -2115,7 +2115,7 @@ class GGAAgentAdapter:
     def _emit_cpu_pipeline_timing(self, *, observation_id: str | None,
                                   started_monotonic_s: float,
                                   status: str) -> None:
-        """Record wall time from CPU decision submission through adapter output."""
+        """Record wall time from raw GGA observation entry through action return."""
         emit = getattr(self.harness, "_emit_debug_event", None)
         if not callable(emit):
             return
@@ -2125,7 +2125,7 @@ class GGAAgentAdapter:
                 "status": status,
                 "timed_out": status.startswith("timed_out") or status == "deadline_expired",
                 "decision_deadline_ms": self.decision_timeout_s * 1000.0,
-                "timing_scope": "cpu_observation_to_adapter_action",
+                "timing_scope": "gga_observation_entry_to_action_return",
                 "source_observation_id": observation_id,
             }, observation_id=observation_id)
         except Exception:
@@ -2719,6 +2719,7 @@ class GGAAgentAdapter:
             cpu_visual_monitoring=self._is_lumine2_cpu_controller(),
             observation_index=observation_index,
             execution_history=execution_history)
+        self._cpu_pipeline_timing_observation_id = observation.observation_id
         if lumine_mode:
             self._retain_lumine_history_frame(obs, int(observation_index))
         if gamescaling_mode:
@@ -2899,8 +2900,7 @@ class GGAAgentAdapter:
                         "decision_budget_s": self.decision_timeout_s,
                     }, elapsed_s=observation.t,
                         correlations={"observation_id": observation.observation_id})
-                self._emit_cpu_pipeline_timing(observation_id=observation.observation_id,
-                    started_monotonic_s=started, status="timed_out")
+                self._cpu_pipeline_timing_status = "timed_out"
                 if self._is_lumine2_controller():
                     fallback = (self._pending_cpu_fallback(observation, tools)
                         if self._is_lumine2_cpu_controller() and
@@ -2923,8 +2923,7 @@ class GGAAgentAdapter:
                 self._emit_decision_timing(observation_id=observation.observation_id,
                     latency_s=time.monotonic() - started, status="failed",
                     started_monotonic_s=started)
-                self._emit_cpu_pipeline_timing(observation_id=observation.observation_id,
-                    started_monotonic_s=started, status="failed")
+                self._cpu_pipeline_timing_status = "failed"
                 return self._skip(f"GCA decision failed: {type(exc).__name__}: {exc}")
             latency = time.monotonic() - started
             expired = latency > self.decision_timeout_s
@@ -2932,8 +2931,7 @@ class GGAAgentAdapter:
                 latency_s=latency, status="expired" if expired else "completed_within_budget",
                 started_monotonic_s=started)
             if expired:
-                self._emit_cpu_pipeline_timing(observation_id=observation.observation_id,
-                    started_monotonic_s=started, status="deadline_expired")
+                self._cpu_pipeline_timing_status = "deadline_expired"
                 reason = "decision_deadline_expired"
                 decision = getattr(proposal, "decision", proposal)
                 metadata = getattr(decision, "provider_metadata", None)
@@ -2985,9 +2983,6 @@ class GGAAgentAdapter:
         decision = getattr(proposal, "decision", proposal)
         self._emit_agent_decision_event(observation, action, execution, mode=mode,
             latency_s=latency, decision=decision, runtime_started=runtime_started)
-        if completed_pending_proposal is None:
-            self._emit_cpu_pipeline_timing(observation_id=observation.observation_id,
-                started_monotonic_s=started, status="action_emitted")
         return action
 
     def close(self) -> None:
@@ -3119,7 +3114,24 @@ class Agent:
             pass
 
     def step(self, obs: Any, tools: Any) -> Any:
-        return self.adapter.step(obs, tools)
+        adapter = self.adapter
+        started_monotonic_s = time.monotonic()
+        raw_observation_id = getattr(obs, "observation_id", None)
+        if raw_observation_id is None:
+            raw_observation_id = getattr(obs, "id", None)
+        adapter._cpu_pipeline_timing_observation_id = (
+            str(raw_observation_id) if raw_observation_id is not None else None)
+        adapter._cpu_pipeline_timing_status = "action_emitted"
+        try:
+            return adapter.step(obs, tools)
+        except BaseException:
+            adapter._cpu_pipeline_timing_status = "failed"
+            raise
+        finally:
+            adapter._emit_cpu_pipeline_timing(
+                observation_id=adapter._cpu_pipeline_timing_observation_id,
+                started_monotonic_s=started_monotonic_s,
+                status=adapter._cpu_pipeline_timing_status)
 
     def _handle_sigterm(self, signum, _frame) -> None:
         # Record expected episode-end cancellation while the trace is still open.

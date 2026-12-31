@@ -10121,3 +10121,12 @@ _VERSION_EXECUTION_PROFILES["V4.5.90-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.90"}
+_VERSION_EXECUTION_PROFILES["V4.5.91-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.90-GCA-Starter"],
+    "starter_version": "V4.5.91",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.90-GCA-Starter"]["profile_description"] +
+        "; V4.5.91 measures P00 across the full GGA observation-to-action interface"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.91"}
