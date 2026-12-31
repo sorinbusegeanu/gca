@@ -4002,6 +4002,7 @@ def test_physical_batch_assignment_resolves_competing_ids_one_to_one():
 
 
 def test_component_prediction_radius_is_cached_once_per_colour_bucket_observation():
+    import copy
     from agents._gcav4.perception import _TrackState
 
     detector = Detector()
@@ -4016,6 +4017,10 @@ def test_component_prediction_radius_is_cached_once_per_colour_bucket_observatio
     detector._nearby_component_memory("green", (30, 20, 12, 12), now=1.2,
         observation_id="radius-o2")
     cached = dict(detector._component_prediction_radius_cache)
+    initial_key = next(iter(cached))
+    assert initial_key == ("green", initial_key[1], ("id", "radius-o2"))
+    assert isinstance(initial_key[1], int)
+    assert len(initial_key) == 3
     state.state[2, 0] = 1000.0
     detector._nearby_component_memory("green", (31, 20, 12, 12), now=1.2,
         observation_id="radius-o2")
@@ -4024,7 +4029,20 @@ def test_component_prediction_radius_is_cached_once_per_colour_bucket_observatio
     assert detector._component_prediction_radius_cache == cached
     detector._nearby_component_memory("green", (32, 20, 12, 12), now=1.3,
         observation_id="radius-o3")
-    assert next(iter(detector._component_prediction_radius_cache))[-1] == ("id", "radius-o3")
+    assert next(iter(detector._component_prediction_radius_cache)) == (
+        "green", initial_key[1], ("id", "radius-o3"))
+
+    detector._component_memory_match_cache = {}
+    detector._nearby_component_memory("green", (32, 20, 12, 12), now=1.3,
+        observation_id="radius-o3")
+    rebuilt_key = next(iter(detector._component_prediction_radius_cache))
+    assert rebuilt_key[0] == "green"
+    assert rebuilt_key[1] > initial_key[1]
+    assert len(detector._component_prediction_radius_cache) == 1
+
+    copied = copy.deepcopy(detector)
+    assert copied._next_component_spatial_bucket_id == \
+        detector._next_component_spatial_bucket_id
 
 
 def test_registered_displacement_and_stationarity_use_timestamps_without_ids():
@@ -11476,7 +11494,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.114-GCA-Starter"
+    assert label == "V4.5.115-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

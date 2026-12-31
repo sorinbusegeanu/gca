@@ -194,6 +194,7 @@ class Detector:
         self._component_memory_match_cache = None
         self._component_prediction_radius_cache = {}
         self._component_prediction_radius_cache_observation = None
+        self._next_component_spatial_bucket_id = 1
         self._component_frame_token = None
         self._component_registry_observation_by_colour = {}
         self._component_registry_source_fingerprint = {}
@@ -237,6 +238,7 @@ class Detector:
                      "component_id_aliases", "environment_regions",
                      "_component_prediction_radius_cache",
                      "_component_prediction_radius_cache_observation",
+                     "_next_component_spatial_bucket_id",
                      "_environment_component_snapshots",
                      "_component_geometry_cache",
                      "lightweight_component_records",
@@ -301,23 +303,21 @@ class Detector:
             for bucket, rows in sorted(buckets.items()):
                 boxes = np.asarray([row[1] for row in rows], dtype=float)
                 centres = boxes[:, :2] + boxes[:, 2:] * .5
-                indexed.append((float(2 ** bucket), rows, cKDTree(centres)))
+                bucket_id = self._next_component_spatial_bucket_id
+                self._next_component_spatial_bucket_id += 1
+                indexed.append((bucket_id, float(2 ** bucket), rows,
+                    cKDTree(centres)))
             cache[colour] = tuple(indexed)
-            bucket_signatures = {(id(tree), float(bucket_dimension), tuple(
-                (int(component_id), tuple(previous_bbox)) for component_id,
-                previous_bbox, _previous_observation_id in rows))
-                for bucket_dimension, rows, tree in indexed}
             self._component_prediction_radius_cache = {
                 key: value for key, value in
                 self._component_prediction_radius_cache.items()
-                if key[0] != colour or (key[1] in bucket_signatures and
-                    key[2] == observation_token)}
+                if key[0] != colour}
 
         x, y, width, height = (float(value) for value in bbox)
         centre = (x + width * .5, y + height * .5)
         current_dimension = max(width, height)
         selected = {}
-        for bucket_dimension, rows, tree in cache[colour]:
+        for bucket_id, bucket_dimension, rows, tree in cache[colour]:
             overlap_radius = hypot((width + bucket_dimension) * .5,
                 (height + bucket_dimension) * .5)
             gate_radius = max(18.0, .75 * max(current_dimension, bucket_dimension))
@@ -327,10 +327,7 @@ class Detector:
             # Tracking predictions can legitimately move farther than the
             # geometry-only identity gate between observations. Keep indexed
             # lookup as a conservative superset of both gates.
-            bucket_identity = (id(tree), float(bucket_dimension), tuple(
-                (int(component_id), tuple(previous_bbox)) for component_id,
-                previous_bbox, _previous_observation_id in rows))
-            radius_cache_key = (colour, bucket_identity, observation_token)
+            radius_cache_key = (colour, bucket_id, observation_token)
             prediction_radius = self._component_prediction_radius_cache.get(
                 radius_cache_key)
             if prediction_radius is None:

@@ -10331,4 +10331,12 @@ _VERSION_EXECUTION_PROFILES["V4.5.114-GCA-Starter"] = {
         + "; V4.5.114 preserves authoritative displacement across descriptor views and caches extraction and spatial prediction work"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.114"}
+_VERSION_EXECUTION_PROFILES["V4.5.115-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.114-GCA-Starter"],
+    "starter_version": "V4.5.115",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.114-GCA-Starter"]["profile_description"]
+        + "; V4.5.115 caches component prediction radii by monotonic spatial bucket ID"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.115"}
