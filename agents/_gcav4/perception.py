@@ -26,7 +26,6 @@ SIZE_DIMENSION_RANGES = {
 MAX_APPEARANCE_DESCRIPTORS = 12
 MAX_APPEARANCE_EXAMPLES = 4
 MIN_SHAPE_COMPATIBILITY = {"round": .28, "rectangular": .65, "elongated": .58}
-MIN_ROUND_CIRCULARITY = .30
 MIN_TEMPLATE_VARIANCE = 4.0
 MIN_COMPONENT_AREA_PX = 18
 MIN_COMPONENT_AREA_FRACTION = .000008
@@ -900,8 +899,7 @@ class Detector:
         rows = [(component_id, record) for component_id, record in
             self.component_memory.items() if record.get("colour") == colour and
                 (record.get("component_kind") != "group" or
-                    (shape == "elongated" and
-                     tuple(record.get("group_descriptor", ())) == descriptor)) and
+                    tuple(record.get("group_descriptor", ())) == descriptor) and
                 isinstance(record.get("physical_object"), Object) and
                 record.get("physical_observation_id") == current_id and
                 (current_id is not None or record.get(
@@ -1487,30 +1485,45 @@ class Detector:
         return max(scores)
 
     @staticmethod
-    def _shape_fit(shape, width, height, fill, circularity, corners):
-        ratio = min(width, height) / max(1.0, max(width, height))
+    def _shape_fit(shape, width, height, fill, circularity, corners,
+                   aspect_ratio=None):
+        ratio = (min(width, height) / max(1.0, max(width, height))
+            if aspect_ratio is None else float(aspect_ratio))
         if shape == "round":
-            return .25 + .55 * circularity + .20 * min(1.0, corners / 8)
+            corner_fit = min(1.0, max(0.0, corners / 8.0))
+            fill_fit = min(1.0, max(0.0, fill / .50))
+            return (.45 * circularity + .30 * ratio + .15 * corner_fit +
+                .10 * fill_fit)
         if shape == "rectangular":
-            corner_fit = max(0.0, 1.0 - abs(corners - 4) / 4.0)
-            return .25 + .35 * fill + .20 * ratio + .20 * corner_fit
+            corner_fit = (1.0 if 3 <= corners <= 6 else
+                .4 if 7 <= corners <= 8 else 0.0)
+            return .20 + .35 * fill + .20 * ratio + .25 * corner_fit
         if shape == "elongated":
-            return .35 + .65 * (1.0 - ratio)
+            return .25 + .75 * (1.0 - ratio)
         return 1.0
 
     @staticmethod
-    def _shape_compatible(shape, fit, width, height, circularity, corners, fill):
+    def _shape_compatible(shape, fit, width, height, circularity, corners, fill,
+                          aspect_ratio=None, contour_count=1):
         if shape is None:
             return True
         if fit < MIN_SHAPE_COMPATIBILITY[shape]:
             return False
-        ratio = min(width, height) / max(1.0, max(width, height))
+        ratio = (min(width, height) / max(1.0, max(width, height))
+            if aspect_ratio is None else float(aspect_ratio))
         if shape == "round":
-            return (circularity >= MIN_ROUND_CIRCULARITY or
-                corners >= 8 and fill >= .45)
+            solid_round = (circularity >= .50 and fill >= .50 and ratio >= .65)
+            polygon_round = corners >= 8 and fill >= .45 and ratio >= .65
+            fragmented_round = (1 < contour_count <= 8 and
+                circularity >= .55 and fill >= .08 and ratio >= .65)
+            irregular_round = (circularity >= .55 and fill >= .40 and
+                ratio >= .75)
+            return (ratio >= .58 and fill >= .08 and
+                (solid_round or polygon_round or fragmented_round or
+                    irregular_round))
         if shape == "rectangular":
-            return 3 <= corners <= 7
-        return ratio <= .50
+            return 3 <= corners <= 8 and fill >= .08
+        return ratio <= .52
 
     @staticmethod
     def _size_fit(size, width, height, frame_width, frame_height, shape):
@@ -1619,7 +1632,7 @@ class Detector:
         shape_features = Detector._shape_features_from_mask(crop)
         geometry = Detector._evaluate_descriptor_geometry(descriptor,
             (x1, y1, x2 - x1, y2 - y1), (image_height, image_width),
-            shape_features)
+            shape_features, colour_fit=min(1.0, colour_fit * 4.0))
         if not geometry["compatible"]:
             return None
         size_fit = Detector._size_fit(size, x2 - x1, y2 - y1,
@@ -1847,21 +1860,40 @@ class Detector:
         contours, _ = cv2.findContours(component, cv2.RETR_EXTERNAL,
                                         cv2.CHAIN_APPROX_SIMPLE)
         if not contours:
-            return 0.0, 0, 0.0
-        contour = contours[0]
-        perimeter = cv2.arcLength(contour, True)
-        circularity = min(1.0, 4 * pi * cv2.contourArea(contour) /
+            return 0.0, 0, 0.0, 0.0, 0
+        points = np.concatenate(contours, axis=0)
+        hull = cv2.convexHull(points)
+        perimeter = cv2.arcLength(hull, True)
+        hull_circularity = min(1.0, 4 * pi * cv2.contourArea(hull) /
             max(1.0, perimeter ** 2))
-        corners = len(cv2.approxPolyDP(contour, .04 * perimeter, True))
+        # Average each fragment's compactness so a broken round sprite keeps
+        # its shape evidence instead of inheriting whichever contour was first.
+        weights = np.asarray([max(1.0, cv2.contourArea(contour))
+            for contour in contours], dtype=float)
+        compactness = np.asarray([min(1.0, 4 * pi * cv2.contourArea(contour) /
+            max(1.0, cv2.arcLength(contour, True) ** 2))
+            for contour in contours], dtype=float)
+        circularity = float(np.average(compactness, weights=weights))
+        corners = len(cv2.approxPolyDP(hull, .035 * perimeter, True))
         if area is None:
             area = int(np.count_nonzero(component))
         height, width = component.shape[:2]
         fill = min(1.0, float(area) / max(1, width * height))
-        return circularity, corners, fill
+        coordinates = np.column_stack(np.nonzero(component))
+        if len(coordinates) >= 3:
+            eigenvalues = np.linalg.eigvalsh(np.cov(coordinates.T))
+            aspect = sqrt(max(0.0, float(eigenvalues[0])) /
+                max(float(eigenvalues[-1]), 1e-9))
+        else:
+            aspect = min(width, height) / max(1.0, max(width, height))
+        # Keep hull compactness in the cached tuple's first slot for compatibility
+        # with existing three-value records while adding fragment-aware attributes.
+        circularity = max(circularity, .65 * hull_circularity)
+        return circularity, corners, fill, aspect, len(contours)
 
     @staticmethod
     def _evaluate_descriptor_geometry(descriptor, bbox, frame_shape,
-            shape_features, *, size_fit=None):
+            shape_features, *, size_fit=None, colour_fit=1.0):
         """Apply the established shape, size and confidence rules once."""
         colour, shape, size = descriptor
         frame_height, frame_width = frame_shape
@@ -1869,18 +1901,25 @@ class Detector:
         if size_fit is None:
             size_fit = Detector._size_fit(size, box_width, box_height,
                 frame_width, frame_height, shape)
-        circularity, corners, fill = shape_features
+        features = tuple(shape_features or ())
+        circularity, corners, fill = (features + (0.0, 0, 0.0))[:3]
+        aspect = (float(features[3]) if len(features) > 3 else
+            min(box_width, box_height) / max(1.0, max(box_width, box_height)))
+        contour_count = int(features[4]) if len(features) > 4 else 1
         shape_fit = Detector._shape_fit(shape, box_width, box_height, fill,
-            circularity, corners)
+            circularity, corners, aspect)
         compatible = Detector._shape_compatible(shape, shape_fit, box_width,
-            box_height, circularity, corners, fill)
-        confidence = (.65 + .30 * (.15 + .25 * shape_fit + .60 * size_fit)
-            if compatible else 0.0)
+            box_height, circularity, corners, fill, aspect, contour_count)
+        colour_fit = min(1.0, max(0.0, float(colour_fit)))
+        confidence = (.25 * colour_fit + .25 * shape_fit +
+            .50 * size_fit if compatible else 0.0)
         accepted_size_fit = size_fit if compatible else 0.0
         return {"shape_fit": float(shape_fit),
             "compatible": bool(compatible), "size_fit": float(accepted_size_fit),
+            "colour_fit": colour_fit, "aspect_ratio": aspect,
+            "contour_count": contour_count,
             "confidence": float(confidence),
-            "accepted": bool(compatible and confidence >= .80)}
+            "accepted": bool(compatible and confidence >= .63)}
 
     def _cached_descriptor_evaluation(self, record, descriptor, bbox,
             frame_shape, shape_features, *, size_fit=None):
@@ -1986,7 +2025,7 @@ class Detector:
                         shape_started_at) * 1000.0
                 if not compatible:
                     continue
-                if confidence < .80:
+                if not evaluation.get("accepted"):
                     continue
                 point = centers[index]
                 candidates.append(((float(point[0]) + offset_x,
@@ -1994,10 +2033,10 @@ class Detector:
                     confidence, (x + offset_x, y + offset_y,
                         box_width, box_height)))
 
-            # Nearby same-colour fragments can belong to one elongated sprite.
-            # Group only components with a small gap and a descriptor-compatible
-            # union, then suppress their misleading singleton boxes.
-            if shape == "elongated" and len(eligible_fragments) > 1:
+            # Nearby same-colour fragments can form any described object shape.
+            # Pair gates use relative component scale and local distance; the
+            # descriptor evaluator then validates the combined geometry.
+            if shape in SHAPES and len(eligible_fragments) > 1:
                 parent = {row[0]: row[0] for row in eligible_fragments}
                 by_index = {row[0]: row for row in eligible_fragments}
 
@@ -2027,11 +2066,16 @@ class Detector:
                             nearby.update(cells.get((cell_x, cell_y), ()))
                     for other_index in sorted(nearby):
                         _, ox, oy, ow, oh, _ = by_index[other_index]
+                        first_scale = max(box_width, box_height)
+                        other_scale = max(ow, oh)
+                        if max(first_scale, other_scale) / max(1.0,
+                                min(first_scale, other_scale)) > 2.5:
+                            continue
                         gap_x = max(0, ox - (x + box_width),
                             x - (ox + ow))
                         gap_y = max(0, oy - (y + box_height),
                             y - (oy + oh))
-                        gap_limit = max(3.0, .10 * min(
+                        gap_limit = max(4.0, .45 * min(
                             hypot(box_width, box_height), hypot(ow, oh)))
                         if hypot(gap_x, gap_y) > gap_limit:
                             continue
@@ -2052,6 +2096,8 @@ class Detector:
                 for group in groups.values():
                     if len(group) < 2:
                         continue
+                    if shape == "round" and len(group) < 3:
+                        continue
                     left = min(row[1] for row in group)
                     top = min(row[2] for row in group)
                     right = max(row[1] + row[3] for row in group)
@@ -2059,7 +2105,7 @@ class Detector:
                     box_width, box_height = right - left, bottom - top
                     size_fit = self._size_fit(size, box_width, box_height,
                         width, height, shape)
-                    if size_fit < .80:
+                    if size_fit < .50:
                         continue
                     pixels = np.zeros((box_height, box_width), dtype=np.uint8)
                     for index, x, y, fragment_width, fragment_height, _area in group:
@@ -2068,19 +2114,24 @@ class Detector:
                         view = pixels[y - top:y - top + fragment_height,
                             x - left:x - left + fragment_width]
                         view[fragment_labels] = 1
-                    points = np.column_stack(np.nonzero(pixels))
-                    if len(points) < 3:
-                        continue
-                    eigenvalues = np.linalg.eigvalsh(np.cov(points.T))
-                    axis_elongation = 1.0 - sqrt(max(0.0,
-                        float(eigenvalues[0])) / max(float(eigenvalues[-1]), 1e-9))
-                    shape_fit = .35 + .65 * axis_elongation
-                    if shape_fit < MIN_SHAPE_COMPATIBILITY[shape]:
-                        continue
-                    area = sum(row[5] for row in group)
-                    confidence = .65 + .30 * (.15 + .25 * shape_fit + .60 * size_fit)
+                    shape_features = self._shape_features_from_mask(pixels,
+                        area=int(np.count_nonzero(pixels)))
                     grouped_bbox = (left + offset_x, top + offset_y,
                         box_width, box_height)
+                    evaluation = self._evaluate_descriptor_geometry(descriptor,
+                        grouped_bbox, (height, width), shape_features,
+                        size_fit=size_fit)
+                    if not evaluation["accepted"]:
+                        continue
+                    area = sum(row[5] for row in group)
+                    confidence = float(evaluation["confidence"])
+                    individual_confidence = max((candidate[3]
+                        for candidate in candidates
+                        if candidate[4] in {(row[1] + offset_x, row[2] + offset_y,
+                                row[3], row[4]) for row in group}), default=0.0)
+                    if confidence <= individual_confidence + .01:
+                        continue
+                    points = np.column_stack(np.nonzero(pixels))
                     if grouped_components is not None:
                         member_ids = []
                         for fragment in group:
@@ -2091,8 +2142,7 @@ class Detector:
                         grouped_components[grouped_bbox] = {
                             "area": area,
                             "member_component_ids": tuple(member_ids),
-                            "shape_features": self._shape_features_from_mask(pixels,
-                                area=int(np.count_nonzero(pixels))),
+                            "shape_features": shape_features,
                         }
                     grouped_fragment_boxes.update((row[1], row[2], row[3], row[4])
                         for row in group)
@@ -2175,7 +2225,13 @@ class Detector:
                 pipeline_profile=pipeline_profile, profile_stage=profile_stage,
                 operation_timings_ms=operation_timings_ms,
                 coordinate_scale=coordinate_scale_pair)
-            if registered_view is not None:
+            fragment_grouping_may_improve_size = bool(
+                registered_view is not None and shape in SHAPES and
+                size is not None and (not registered_view or any(
+                    self._size_fit(size, item.bbox[2], item.bbox[3],
+                        bgr.shape[1], bgr.shape[0], shape) < .75
+                    for item in registered_view)))
+            if registered_view is not None and not fragment_grouping_may_improve_size:
                 return registered_view
         detector_started_at = perf_counter() if pipeline_profile is not None else None
         # Component memory can be extended between detector calls within one

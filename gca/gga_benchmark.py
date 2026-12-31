@@ -10212,3 +10212,22 @@ _VERSION_EXECUTION_PROFILES["V4.5.100-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.100"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.101-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.100-GCA-Starter"],
+    "starter_version": "V4.5.101",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.100-GCA-Starter"]["profile_description"] +
+        "; V4.5.101 requires lifecycle OCR to match the current observation or screenshot before confirming active gameplay"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.101"}
+_VERSION_EXECUTION_PROFILES["V4.5.102-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.101-GCA-Starter"],
+    "starter_version": "V4.5.102",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.101-GCA-Starter"]["profile_description"]
+        + "; V4.5.102 uses fragment-aware shape features, descriptor confidence, and persistent grouping across supported shapes"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.102"}

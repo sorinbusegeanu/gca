@@ -3528,6 +3528,76 @@ def test_detector_groups_nearby_colour_fragments_for_rotated_elongated_object():
     assert point == pytest.approx((57.0, 48.0), abs=5.0)
 
 
+def test_detector_groups_fragmented_round_object_when_combined_match_is_stronger():
+    def frame(x_offset=0):
+        image = np.zeros((200, 300, 3), np.uint8)
+        # Four separated round fragments form one larger, approximately round
+        # pickup. Each fragment is too small for the strategic medium descriptor.
+        for point in ((150, 88), (150, 112), (138, 100), (162, 100)):
+            cv2.circle(image, (point[0] + x_offset, point[1]), 4,
+                (0, 255, 0), -1)
+        return image
+
+    detector = Detector()
+    descriptor = ("green", "round", "medium")
+    first = detector.detect(frame(), descriptor, now=1.0,
+        observation_id="round-fragments-1", incremental=False)
+
+    assert len(first) == 1
+    assert first[0].bbox == (134, 84, 33, 33)
+    component_id = first[0].component_id
+    record = detector.component_memory[component_id]
+    assert record["component_kind"] == "group"
+    assert len(record["group_member_component_ids"]) == 4
+
+    moved = detector.detect(frame(2), descriptor, now=1.1,
+        observation_id="round-fragments-2", incremental=False)
+    assert len(moved) == 1
+    assert moved[0].component_id == component_id
+    assert detector.component_memory[component_id]["bbox"] == moved[0].bbox
+
+
+def test_shape_features_include_all_fragment_contours():
+    mask = np.zeros((40, 40), np.uint8)
+    for point in ((20, 6), (20, 34), (6, 20), (34, 20)):
+        cv2.circle(mask, point, 4, 1, -1)
+
+    features = Detector._shape_features_from_mask(mask)
+
+    assert len(features) >= 5
+    circularity, corners, fill, aspect, contour_count = features[:5]
+    assert circularity > .6
+    assert corners == 4
+    assert fill == pytest.approx(np.count_nonzero(mask) / mask.size)
+    assert aspect == pytest.approx(1.0)
+    assert contour_count == 4
+
+
+def test_round_descriptor_rejects_the_s04_cavebots_tooltip_component():
+    tooltip = Detector._evaluate_descriptor_geometry(
+        ("white", "round", "small"), (529, 444, 54, 41), (900, 1600),
+        (.537, 5, .407, .598, 1))
+    core = Detector._evaluate_descriptor_geometry(
+        ("white", "round", "small"), (759, 500, 29, 21), (900, 1600),
+        (.568, 5, .568, .735, 1))
+
+    assert not tooltip["accepted"]
+    assert core["accepted"]
+
+
+def test_detector_keeps_nearby_distinct_round_objects_apart_for_medium_descriptor():
+    frame = np.zeros((200, 300, 3), np.uint8)
+    cv2.circle(frame, (145, 95), 4, (0, 255, 0), -1)
+    cv2.circle(frame, (158, 108), 4, (0, 255, 0), -1)
+
+    detected = Detector().detect(frame, ("green", "round", "medium"),
+        incremental=False)
+
+    assert len(detected) == 2
+    assert sorted(tuple(item.bbox) for item in detected) == [
+        (141, 91, 9, 9), (154, 104, 9, 9)]
+
+
 def test_grouped_descriptor_has_persistent_registry_identity_and_current_state(
         monkeypatch):
     def image(x_offset=0):
@@ -4969,20 +5039,50 @@ def test_behavior_feedback_is_correlated_and_keeps_unresolved_movement():
     assert cpu.pending is None
 
 
-def test_tesseract_active_result_accepts_fresh_hud_and_rejects_stale_hud():
+def test_tesseract_active_result_requires_current_or_visually_matching_frame():
+    from io import BytesIO
     from PIL import Image
 
     from agents._gcav4.start_restart import StartRestart
 
     source = _frame()
-    current = Image.new("RGB", (300, 200), "purple")
+    with Image.open(BytesIO(source)) as source_image:
+        equivalent = source_image.convert("RGB")
+    different = Image.new("RGB", (300, 200), "purple")
     result = {"state": "active", "text": "Score: 4"}
-    fresh = StartRestart._external_recognition(result, "old-frame", source, current,
+    current_observation = StartRestart._external_recognition(result, "same-frame", None,
+        different, "same-frame", .8, 1.0, 1.5)
+    equivalent_observation = StartRestart._external_recognition(result, "old-frame",
+        source, equivalent, "current-frame", .8, 1.0, 1.5)
+    delayed_different_frame = StartRestart._external_recognition(result, "old-frame",
+        source, different,
         "current-frame", .8, 1.0, 1.5)
-    stale = StartRestart._external_recognition(result, "old-frame", source, current,
+    stale = StartRestart._external_recognition(result, "old-frame", source, different,
         "current-frame", .8, 1.0, 3.0)
-    assert fresh is not None and fresh.state == "active"
+    assert current_observation is not None and current_observation.state == "active"
+    assert equivalent_observation is not None and equivalent_observation.state == "active"
+    assert delayed_different_frame is None
     assert stale is None
+
+    output = BytesIO()
+    different.save(output, format="PNG")
+    controller = StartRestart(asynchronous_ocr=True)
+    controller.state = "restart"
+    controller._has_been_active = True
+    controller._recovery_from = different.copy()
+    controller._recovery_screen_image = different.copy()
+    controller._recovery_context_initialized = True
+    controller._previous_attempt = {"attempt_id": "restart-attempt", "state": "restart",
+        "action": {"keys": ["Space"]}, "screen_reference": equivalent}
+    transition = controller.observe(output.getvalue(), elapsed_s=1.5,
+        observation_id="current-frame", allowed_keys=("Space",),
+        restart_keys=("Space",), previous_execution_status="completed",
+        previous_execution_attempt_id="restart-attempt",
+        previous_execution_dispatched=True, lifecycle_ocr=result,
+        lifecycle_ocr_observation_id="old-frame", lifecycle_ocr_image_bytes=source,
+        lifecycle_ocr_source_timestamp_s=1.0)
+    assert transition.state == "restart"
+    assert not transition.transition_confirmed
 
 
 def test_tesseract_uses_sparse_text_tsv_and_cpu_safe_timeout(monkeypatch):
@@ -10719,7 +10819,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.100-GCA-Starter"
+    assert label == "V4.5.102-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -10736,6 +10836,7 @@ def test_v4_registry_constructs_independent_policy():
     assert resolve_registered_version("gcastarter", "V4.1.0") == "V4.1.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.2.0") == "V4.2.0-GCA-Starter"
     profile = _version_execution_profile(label)
+    assert "fragment-aware shape features" in profile["profile_description"]
     policy = _default_harness_factory({"agent_kind": "gcastarter",
                                       "gcastarter_architecture": profile["starter_architecture"],
                                       "gcav4_agent_version": profile["starter_version"],

@@ -1090,13 +1090,6 @@ class StartRestart:
             str(lifecycle["start_key"]) if lifecycle.get("start_key") else None,
             alternative_buttons=tuple(position for position in positions if position != button),
             button_regions_normalized=tuple(button_regions))
-        source_is_fresh = (state == "active" and
-            isinstance(source_timestamp_s, (int, float)) and
-            isinstance(current_timestamp_s, (int, float)) and
-            0 <= float(current_timestamp_s) - float(source_timestamp_s) <= 1.5 and
-            bool(_ACTIVE_HUD.search(str(lifecycle.get("text") or ""))))
-        if not frame_matches and source_is_fresh:
-            frame_matches = True
         if not frame_matches:
             # OCR can finish after a menu frame has changed elsewhere, for
             # example while animated art moves. Keep delayed lifecycle evidence
