@@ -11,6 +11,7 @@ from typing import Any, Mapping
 _V4_CONSOLE_METRIC_ROWS = (
     ("raw_score", "Raw gameplay score", "number"),
     ("normalized_score", "Normalized score", "normalized"),
+    ("p00_cpu_pipeline_latency_mean_ms", "P00 CPU pipeline latency mean (ms)", "number"),
     ("player_localization_rate", "Player localization rate (%)", "percent"),
     ("obsolete_strategic_responses", "Obsolete strategic responses (%)", "percent"),
     ("applied_numerical_score_measurements", "Applied numerical score measurements", "count"),
@@ -441,6 +442,7 @@ def v4_trace_metrics(trace_path: Path) -> dict[str, float | int | None] | None:
     applied_scores = 0
     achievement_count = 0
     movement_away_count = 0
+    p00_latencies_ms: list[float] = []
     try:
         with Path(trace_path).open(encoding="utf-8") as handle:
             for line in handle:
@@ -451,7 +453,13 @@ def v4_trace_metrics(trace_path: Path) -> dict[str, float | int | None] | None:
                 if not isinstance(payload, Mapping):
                     continue
                 event_type = event.get("event_type")
-                if event_type == "gca_v4.behaviour":
+                if event_type == "gcav4.cpu_pipeline_timing":
+                    elapsed_ms = payload.get("elapsed_ms")
+                    if (isinstance(elapsed_ms, (int, float)) and
+                            not isinstance(elapsed_ms, bool) and
+                            math.isfinite(float(elapsed_ms))):
+                        p00_latencies_ms.append(float(elapsed_ms))
+                elif event_type == "gca_v4.behaviour":
                     behaviour_events.append(payload)
                     outcomes = payload.get("outcomes")
                     if isinstance(outcomes, list):
@@ -491,6 +499,9 @@ def v4_trace_metrics(trace_path: Path) -> dict[str, float | int | None] | None:
     completed_responses = [row for row in strategy_events
         if str(row.get("state") or "").casefold() == "completed"]
     return {
+        "p00_cpu_pipeline_latency_mean_ms": (
+            round(sum(p00_latencies_ms) / len(p00_latencies_ms), 6)
+            if p00_latencies_ms else None),
         "player_localization_rate": (round(100.0 * sum(localization_samples) /
             len(localization_samples), 6) if localization_samples else None),
         "obsolete_strategic_responses": (round(100.0 * sum(
@@ -556,7 +567,7 @@ def format_v4_console_table(runs: list[Mapping[str, Any]], game_ids: list[str]) 
 
 
 def print_v4_console_summary(runs: list[Mapping[str, Any]], game_ids: list[str]) -> None:
-    """Emit the canonical seven-metric V4 table for any execution runtime."""
+    """Emit the canonical V4 metric table for any execution runtime."""
     print(format_v4_console_table(runs, game_ids), flush=True)
 
 

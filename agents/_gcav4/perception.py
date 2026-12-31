@@ -326,6 +326,110 @@ class Detector:
             return tuple(descriptor)
         return (tuple(descriptor), tuple(map(int, bgr.shape)), bgr.dtype.str, scale)
 
+    def _reconcile_component_ids(self, retained_id, superseded_id):
+        """Move every registry reference to one surviving physical identity."""
+        retained_id, superseded_id = int(retained_id), int(superseded_id)
+        if retained_id == superseded_id:
+            return
+        retained = self.component_memory.get(retained_id)
+        superseded = self.component_memory.get(superseded_id)
+        if retained is None:
+            retained = {"component_id": retained_id}
+            self.component_memory[retained_id] = retained
+        if superseded is not None:
+            for field in ("descriptors", "llm_descriptors"):
+                values = list(retained.get(field, ()))
+                values.extend(value for value in superseded.get(field, ())
+                    if value not in values)
+                if values:
+                    retained[field] = tuple(values)
+            if (retained.get("llm_descriptor") is None and
+                    superseded.get("llm_descriptor") is not None):
+                retained["llm_descriptor"] = superseded["llm_descriptor"]
+            if superseded.get("group_member_component_ids") is not None:
+                group_members = list(retained.get("group_member_component_ids", ()))
+                group_members.extend(value for value in
+                    superseded["group_member_component_ids"]
+                    if value not in group_members)
+                retained["group_member_component_ids"] = tuple(sorted(set(
+                    retained_id if value == superseded_id else value
+                    for value in group_members)))
+            for field in ("semantics", "visual_attributes", "detector_views",
+                    "descriptor_evaluations", "descriptor_last_seen"):
+                merged = dict(superseded.get(field) or {})
+                merged.update(retained.get(field) or {})
+                if merged:
+                    retained[field] = merged
+            if retained.get("tracking_state") is None:
+                retained["tracking_state"] = superseded.get("tracking_state")
+            if retained.get("physical_object") is None:
+                retained["physical_object"] = superseded.get("physical_object")
+            retained.setdefault("first_seen_observation",
+                superseded.get("first_seen_observation"))
+            if superseded.get("last_seen_observation", -float("inf")) > \
+                    retained.get("last_seen_observation", -float("inf")):
+                for field in ("last_seen_observation", "last_seen_observation_id",
+                        "source_observation_id", "detected_at"):
+                    if field in superseded:
+                        retained[field] = superseded[field]
+            retained["visual_revision"] = max(
+                int(retained.get("visual_revision", 0)),
+                int(superseded.get("visual_revision", 0)))
+        for track_key, component_id in tuple(self._component_identity_by_track.items()):
+            if component_id == superseded_id:
+                self._component_identity_by_track[track_key] = retained_id
+        for frame_key, component_id in tuple(self._component_ids_by_frame_bbox.items()):
+            if component_id == superseded_id:
+                self._component_ids_by_frame_bbox[frame_key] = retained_id
+        boxes = self._component_boxes_by_frame_id.pop(superseded_id, [])
+        retained_boxes = self._component_boxes_by_frame_id.setdefault(retained_id, [])
+        retained_boxes.extend(box for box in boxes if box not in retained_boxes)
+        for metadata in self._incremental_view_metadata.values():
+            component_ids = metadata.get("component_ids")
+            if component_ids is not None:
+                metadata["component_ids"] = tuple(dict.fromkeys(
+                    retained_id if item == superseded_id else item
+                    for item in component_ids))
+        for stream in self._incremental_frame_streams.values():
+            context = stream.get("context")
+            if context is None:
+                continue
+            for rows in context.get("registered_component_extractions", {}).values():
+                for row in rows.values():
+                    if row.get("component_id") == superseded_id:
+                        row["component_id"] = retained_id
+                        row["record"] = retained
+        for record in self.component_memory.values():
+            members = record.get("group_member_component_ids")
+            if members is not None:
+                record["group_member_component_ids"] = tuple(sorted(set(
+                    retained_id if item == superseded_id else item
+                    for item in members)))
+            physical = record.get("physical_object")
+            if isinstance(physical, Object) and physical.component_id == superseded_id:
+                record["physical_object"] = replace(physical,
+                    component_id=retained_id)
+            for view in (record.get("detector_views") or {}).values():
+                cached_object = view.get("object") if isinstance(view, dict) else None
+                if isinstance(cached_object, Object) and \
+                        cached_object.component_id == superseded_id:
+                    view["object"] = replace(cached_object,
+                        component_id=retained_id)
+        for track_key, objects in self.tracks.items():
+            self.tracks[track_key] = [replace(item, component_id=retained_id)
+                if isinstance(item, Object) and item.component_id == superseded_id
+                else item for item in objects]
+        for track_key, dormant in self.dormant.items():
+            self.dormant[track_key] = {
+                identifier: (replace(item, component_id=retained_id)
+                    if isinstance(item, Object) and item.component_id == superseded_id
+                    else item, missed)
+                for identifier, (item, missed) in dormant.items()}
+        self.component_memory.pop(superseded_id, None)
+        retained["component_id"] = retained_id
+        self._registered_component_spatial_cache.clear()
+        self._component_memory_match_cache = None
+
     def _component_id_for(self, descriptor, track_id, bbox, *, now=None,
             observation_id=None):
         """Associate descriptor tracks with one persistent physical component."""
@@ -344,27 +448,7 @@ class Detector:
                 frame_key = (colour, bbox)
                 registered_id = self._component_ids_by_frame_bbox.get(frame_key)
                 if registered_id is not None and registered_id != component_id:
-                    provisional = self.component_memory.get(registered_id)
-                    target = self.component_memory.get(component_id)
-                    if provisional is not None and target is not None:
-                        for field in ("descriptors", "llm_descriptors"):
-                            merged = list(target.get(field, ()))
-                            merged.extend(item for item in provisional.get(field, ())
-                                if item not in merged)
-                            if merged:
-                                target[field] = tuple(merged)
-                        target.setdefault("semantics", {}).update(
-                            provisional.get("semantics", {}))
-                        if (provisional.get("last_seen_observation_id") ==
-                                (str(observation_id) if observation_id is not None else None) and
-                                provisional.get("physical_object") is None):
-                            self.component_memory.pop(registered_id, None)
-                    old_boxes = self._component_boxes_by_frame_id.get(registered_id, [])
-                    self._component_boxes_by_frame_id[registered_id] = [box
-                        for box in old_boxes if box != bbox]
-                    if not self._component_boxes_by_frame_id[registered_id]:
-                        self._component_boxes_by_frame_id.pop(registered_id, None)
-                    self._registered_component_spatial_cache.pop(colour, None)
+                    self._reconcile_component_ids(component_id, registered_id)
                 self._component_ids_by_frame_bbox[frame_key] = component_id
                 boxes = self._component_boxes_by_frame_id.setdefault(component_id, [])
                 if bbox not in boxes:
@@ -435,6 +519,106 @@ class Detector:
         for track_key in tuple(self._component_identity_by_track):
             if track_key[1] == identifier:
                 self._component_identity_by_track.pop(track_key, None)
+        for template_key in tuple(self.track_appearance_templates):
+            if template_key[1] == identifier:
+                self.track_appearance_templates.pop(template_key, None)
+
+    def _expire_component_registry(self, now):
+        """Expire descriptor aliases and physical records on separate clocks."""
+        now = float(now)
+        for component_id, record in tuple(self.component_memory.items()):
+            descriptor_last_seen = dict(record.get("descriptor_last_seen") or {})
+            expired_descriptors = {descriptor for descriptor, last_seen in
+                descriptor_last_seen.items()
+                if now - float(last_seen) > self.max_dormant_seconds}
+            if expired_descriptors:
+                record["descriptors"] = tuple(descriptor for descriptor in
+                    record.get("descriptors", ())
+                    if descriptor not in expired_descriptors)
+                record["llm_descriptors"] = tuple(descriptor for descriptor in
+                    record.get("llm_descriptors", ())
+                    if descriptor not in expired_descriptors)
+                for descriptor in expired_descriptors:
+                    record["descriptor_last_seen"].pop(descriptor, None)
+                    record.get("descriptor_evaluations", {}).pop(descriptor, None)
+                    for track_key, mapped_id in tuple(
+                            self._component_identity_by_track.items()):
+                        if track_key[0] == descriptor and mapped_id == component_id:
+                            self._component_identity_by_track.pop(track_key, None)
+                    for state_key, states in tuple(self._states.items()):
+                        state_descriptor = (state_key[0] if isinstance(state_key,
+                            tuple) and state_key and isinstance(state_key[0], tuple)
+                            else state_key)
+                        if state_descriptor == descriptor:
+                            tracking_state = record.get("tracking_state")
+                            if tracking_state is not None:
+                                states.pop(tracking_state.identifier, None)
+                    self.track_appearance_templates.pop((descriptor,
+                        getattr(record.get("tracking_state"), "identifier", -1)), None)
+                    for view_key in tuple(record.get("detector_views", {})):
+                        if view_key and view_key[0] == descriptor:
+                            record["detector_views"].pop(view_key, None)
+                            self._incremental_view_metadata.pop(view_key, None)
+                if record.get("descriptor") in expired_descriptors:
+                    remaining = record.get("descriptors", ())
+                    record["descriptor"] = remaining[0] if remaining else None
+                for track_key, objects in self.tracks.items():
+                    key_descriptor = (track_key[0] if isinstance(track_key,
+                        tuple) and track_key and isinstance(track_key[0], tuple)
+                        else track_key)
+                    if key_descriptor == descriptor:
+                        self.tracks[track_key] = [item for item in objects
+                            if item.component_id != component_id]
+                for track_key, dormant in self.dormant.items():
+                    key_descriptor = (track_key[0] if isinstance(track_key,
+                        tuple) and track_key and isinstance(track_key[0], tuple)
+                        else track_key)
+                    if key_descriptor == descriptor:
+                        self.dormant[track_key] = {identifier: value
+                            for identifier, value in dormant.items()
+                            if value[0].component_id != component_id}
+
+            last_seen = float(record.get("last_seen_observation", now))
+            if now - last_seen <= self.max_dormant_seconds:
+                continue
+            tracking_state = record.get("tracking_state")
+            physical = record.get("physical_object")
+            tracking_id = getattr(tracking_state, "identifier", None)
+            if tracking_id is None and isinstance(physical, Object):
+                tracking_id = physical.id
+            if tracking_id is not None:
+                self._expire_track_identity(tracking_id)
+            for frame_key, mapped_id in tuple(self._component_ids_by_frame_bbox.items()):
+                if mapped_id == component_id:
+                    self._component_ids_by_frame_bbox.pop(frame_key, None)
+            self._component_boxes_by_frame_id.pop(component_id, None)
+            self._registered_component_spatial_cache.clear()
+            for metadata in self._incremental_view_metadata.values():
+                component_ids = metadata.get("component_ids")
+                if component_ids is not None:
+                    metadata["component_ids"] = tuple(value for value in
+                        component_ids if value != component_id)
+            for track_key, objects in self.tracks.items():
+                self.tracks[track_key] = [item for item in objects
+                    if item.component_id != component_id]
+            for track_key, dormant in self.dormant.items():
+                self.dormant[track_key] = {identifier: value
+                    for identifier, value in dormant.items()
+                    if value[0].component_id != component_id}
+            self.component_memory.pop(component_id, None)
+            for other in self.component_memory.values():
+                members = other.get("group_member_component_ids")
+                if members is not None and component_id in members:
+                    other["group_member_component_ids"] = tuple(value for value in
+                        members if value != component_id)
+        registry_track_ids = {getattr(record.get("tracking_state"), "identifier", None)
+            for record in self.component_memory.values()}
+        for states in tuple(self._states.values()):
+            for identifier, state in tuple(states.items()):
+                if (identifier not in registry_track_ids and
+                        now - float(state.last_observed_at) > self.max_dormant_seconds):
+                    self._expire_track_identity(identifier)
+        self._component_memory_match_cache = None
 
     @classmethod
     def _component_occupancy_matches(cls, bbox, occupied_bbox):
@@ -653,6 +837,7 @@ class Detector:
             "last_seen_observation_id": current_id,
             "source_observation_id": current_id, "detected_at": float(now),
             "registry_source": "grouped_component_extraction"})
+        record.setdefault("descriptor_last_seen", {})[descriptor] = float(now)
         return component_id, record
 
     def _registered_component_id_for(self, colour, bbox):
@@ -694,9 +879,23 @@ class Detector:
     def _registered_descriptor_view(self, bgr, descriptor, *, now,
             observation_id, appearance_cache, template_mask_cache,
             template_gray_cache, include_appearance_signature,
-            pipeline_profile, profile_stage, operation_timings_ms):
+            pipeline_profile, profile_stage, operation_timings_ms,
+            coordinate_scale=(1.0, 1.0)):
         """Evaluate a descriptor against registered physical observations."""
         colour, shape, size = descriptor
+        scale_x, scale_y = map(float, coordinate_scale)
+        source_width = max(1, int(round(bgr.shape[1] * scale_x)))
+        source_height = max(1, int(round(bgr.shape[0] * scale_y)))
+        if (scale_x, scale_y) == (1.0, 1.0):
+            source_bgr = bgr
+        elif (bgr is self._shared_working_frame and
+                self._shared_source_frame is not None and
+                self._shared_source_frame.shape[:2] ==
+                    (source_height, source_width)):
+            source_bgr = self._shared_source_frame
+        else:
+            source_bgr = cv2.resize(bgr, (source_width, source_height),
+                interpolation=cv2.INTER_LINEAR)
         current_id = str(observation_id) if observation_id is not None else None
         rows = [(component_id, record) for component_id, record in
             self.component_memory.items() if record.get("colour") == colour and
@@ -711,10 +910,9 @@ class Detector:
             return None
 
         started_at = perf_counter()
-        height, width = bgr.shape[:2]
-        frame_shape = (height, width)
+        frame_shape = (source_height, source_width)
         minimum_area = max(MIN_COMPONENT_AREA_PX,
-            int(width * height * MIN_COMPONENT_AREA_FRACTION))
+            int(source_width * source_height * MIN_COMPONENT_AREA_FRACTION))
         candidates = []
         for component_id, record in rows:
             bbox = tuple(int(value) for value in (record.get("bbox") or ()))
@@ -722,7 +920,7 @@ class Detector:
                 continue
             box_width, box_height = bbox[2:]
             area = int(record.get("pixel_area", box_width * box_height))
-            if area < minimum_area or area / max(1, width * height) > .24:
+            if area < minimum_area or area / max(1, source_width * source_height) > .24:
                 continue
             attributes = record.get("visual_attributes") or {}
             geometry = attributes.get("shape_features")
@@ -737,7 +935,8 @@ class Detector:
                 float(evaluation["confidence"]), bbox))
 
         candidates.sort(key=lambda row: -row[2])
-        kernel_size = min(7, max(3, round(min(width, height) / 150) | 1))
+        kernel_size = min(7, max(3,
+            round(min(source_width, source_height) / 150) | 1))
         merge_started = perf_counter()
         candidates = self._merge_components(candidates, kernel_size)
         if operation_timings_ms is not None:
@@ -746,9 +945,9 @@ class Detector:
                 (perf_counter() - merge_started) * 1000.0)
         descriptor_examples = self.appearance_templates.get(descriptor, ())
         if descriptor_examples:
-            hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-            candidates = self._template_candidates(bgr, descriptor, candidates,
-                hsv=hsv, colour_mask_cache=template_mask_cache,
+            source_hsv = cv2.cvtColor(source_bgr, cv2.COLOR_BGR2HSV)
+            candidates = self._template_candidates(source_bgr, descriptor, candidates,
+                hsv=source_hsv, colour_mask_cache=template_mask_cache,
                 gray_cache=template_gray_cache)
 
         record_by_id = {int(component_id): record for component_id, record in rows}
@@ -766,13 +965,13 @@ class Detector:
                 # colour segmentation. Give it an ID and a registry-owned track.
                 record = self._register_physical_component(colour, bbox,
                     area=area, now=now, observation_id=observation_id,
-                    visual_fingerprint=self._visual_fingerprint(bgr, bbox),
+                    visual_fingerprint=self._visual_fingerprint(source_bgr, bbox),
                     component_kind="template")
                 component_id = int(record["component_id"])
                 if not (record.get("visual_attributes") or {}).get(
                         "shape_features"):
                     x, y, box_width, box_height = bbox
-                    crop = bgr[y:y + box_height, x:x + box_width]
+                    crop = source_bgr[y:y + box_height, x:x + box_width]
                     crop_hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
                     component_mask = self._colour_mask(crop_hsv, colour)
                     shape_features = self._shape_features_from_mask(component_mask)
@@ -823,10 +1022,11 @@ class Detector:
             if descriptor not in associated_descriptors:
                 associated_descriptors.append(descriptor)
                 record["descriptors"] = tuple(associated_descriptors)
+            record.setdefault("descriptor_last_seen", {})[descriptor] = float(now)
             shared_state = record.get("tracking_state")
             if isinstance(shared_state, _TrackState):
                 descriptor_tracking_key = self._tracking_key(descriptor, bgr,
-                    (1.0, 1.0))
+                    (scale_x, scale_y))
                 self._states.setdefault(descriptor_tracking_key, {})[
                     shared_state.identifier] = shared_state
                 self._component_identity_by_track[(descriptor,
@@ -836,7 +1036,7 @@ class Detector:
             similarity = None
             signature = physical.appearance_signature
             if track_examples or include_appearance_signature:
-                appearance = self._appearance_data(bgr, bbox, appearance_cache,
+                appearance = self._appearance_data(source_bgr, bbox, appearance_cache,
                     include_features=bool(track_examples))
                 signature = appearance[1]
                 if track_examples:
@@ -851,8 +1051,8 @@ class Detector:
             current_candidate = (point, diameter, area, confidence, bbox)
             source_observation_id = (physical.source_observation_id or
                 current_id)
-            cache_token = (float(now), id(bgr), current_id, (1.0, 1.0))
-            view_key = self._view_key(descriptor, bgr, (1.0, 1.0))
+            cache_token = (float(now), id(bgr), current_id, (scale_x, scale_y))
+            view_key = self._view_key(descriptor, bgr, (scale_x, scale_y))
             record.setdefault("detector_views", {})[view_key] = {
                 "cache_token": cache_token, "candidate": current_candidate,
                 "appearance": (None, signature),
@@ -860,17 +1060,17 @@ class Detector:
                     "detected_at": physical.detected_at},
                 "object": current[-1]}
 
-        tracking_key = self._tracking_key(descriptor, bgr, (1.0, 1.0))
+        tracking_key = self._tracking_key(descriptor, bgr, (scale_x, scale_y))
         self.tracks[tracking_key] = current
         if current:
             frame_context = self._prepare_incremental_frame(bgr, now,
                 observation_id)
             self._incremental_view_metadata[self._view_key(descriptor, bgr,
-                (1.0, 1.0))] = {"cache_token": (float(now), id(bgr), current_id,
-                    (1.0, 1.0)), "observation_id": float(now),
+                (scale_x, scale_y))] = {"cache_token": (float(now), id(bgr), current_id,
+                    (scale_x, scale_y)), "observation_id": float(now),
                 "observation_token": frame_context.get("observation_token"),
                 "frame_identity": id(bgr), "frame_context": frame_context,
-                "coordinate_scale": (1.0, 1.0),
+                "coordinate_scale": (scale_x, scale_y),
                 "source_observation_id": current_id,
                 "detected_at": float(now),
                 "component_ids": tuple(item.component_id for item in current)}
@@ -1088,19 +1288,21 @@ class Detector:
             coordinate_scale, *, current_hsv):
         """Combine deltas, then expand and cache one region set per colour."""
         cache = frame_context.setdefault("expanded_regions_by_colour", {})
-        if colour in cache:
-            return cache[colour]
+        scale_key = tuple(float(value) for value in coordinate_scale)
+        cache_key = (colour, int(width), int(height), scale_key)
+        if cache_key in cache:
+            return cache[cache_key]
         colour_regions, fallback_reason = self._incremental_colour_delta_regions(
             current_hsv, frame_context, colour)
         if fallback_reason is not None:
             result = {"regions": None, "fallback_reason": fallback_reason}
-            cache[colour] = result
+            cache[cache_key] = result
             return result
         regions = list(self._merge_region_boxes((
             *frame_context.get("regions", ()), *colour_regions)))
         if not regions:
             result = {"regions": (), "fallback_reason": None}
-            cache[colour] = result
+            cache[cache_key] = result
             return result
         scale_x, scale_y = coordinate_scale
         component_boxes = []
@@ -1138,7 +1340,7 @@ class Detector:
                 "fallback_reason": "large_or_fragmented_expanded_colour_delta"}
         else:
             result = {"regions": tuple(regions), "fallback_reason": None}
-        cache[colour] = result
+        cache[cache_key] = result
         return result
 
     def _prepare_incremental_frame(self, bgr, now, observation_id=None):
@@ -1932,8 +2134,10 @@ class Detector:
             now = (self._last_timestamp + 1 / 30 if self._last_timestamp is not None
                    else monotonic())
         now = float(now)
+        self._expire_component_registry(now)
         self._last_timestamp = now
         descriptor = tuple(descriptor)
+        coordinate_scale_pair = (source_scale_x, source_scale_y)
         # Establish the frame context before any registry-backed fast return so
         # all paths advance the same incremental stream and provenance state.
         entry_frame_context = (self._prepare_incremental_frame(bgr, now,
@@ -1969,7 +2173,8 @@ class Detector:
                 template_gray_cache=template_gray_cache,
                 include_appearance_signature=include_appearance_signature,
                 pipeline_profile=pipeline_profile, profile_stage=profile_stage,
-                operation_timings_ms=operation_timings_ms)
+                operation_timings_ms=operation_timings_ms,
+                coordinate_scale=coordinate_scale_pair)
             if registered_view is not None:
                 return registered_view
         detector_started_at = perf_counter() if pipeline_profile is not None else None
@@ -2001,7 +2206,6 @@ class Detector:
             if pipeline_profile is not None else None)
         hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV) if hsv is None else hsv
         height, width = hsv.shape[:2]
-        coordinate_scale_pair = (source_scale_x, source_scale_y)
         view_key = self._view_key(descriptor, bgr, coordinate_scale_pair)
         tracking_key = self._tracking_key(descriptor, bgr,
             coordinate_scale_pair)
@@ -2319,12 +2523,7 @@ class Detector:
             if operation_timings_ms is not None or detector_profile is not None else None)
         states = self._states.setdefault(tracking_key, {})
         for identifier, state in tuple(states.items()):
-            if now - state.last_observed_at > self.max_dormant_seconds:
-                states.pop(identifier, None)
-                self.track_appearance_templates.pop((descriptor, identifier), None)
-                self._expire_track_identity(identifier)
-            else:
-                state.predict(now)
+            state.predict(now)
         previous = tuple(states.values())
         if detector_profile is not None:
             detector_profile["track_count"] = len(previous)
@@ -2671,6 +2870,9 @@ class Detector:
                 "reused_unchanged": reused_unchanged})
             if record.get("descriptor") is None and not _registry_population:
                 record["descriptor"] = tuple(descriptor)
+            if not _registry_population:
+                record.setdefault("descriptor_last_seen", {})[
+                    tuple(descriptor)] = float(now)
             physical_is_current = (record.get("physical_observation_id") ==
                 current_observation_id and (current_observation_id is not None or
                     record.get("physical_observation_timestamp") == float(now)))
@@ -2721,20 +2923,11 @@ class Detector:
                     displacement = tuple(a - b for a, b in
                         zip(state.state[:2, 0], state.last_observed_point))
                     dormant[identifier] = (state.as_object(displacement), state.missed)
-            elif identifier not in matched and now - state.last_observed_at > self.max_dormant_seconds:
-                states.pop(identifier, None)
-                self._expire_track_identity(identifier)
         self.tracks[tracking_key] = current
         self.dormant[tracking_key] = dormant
         if shape is None and size is None:
             self._component_registry_observation_by_colour[colour] = \
                 registry_observation_token
-        active_component_ids = set(self._component_identity_by_track.values())
-        for memory_id, record in tuple(self.component_memory.items()):
-            if (memory_id not in active_component_ids and
-                    now - float(record.get("last_seen_observation", now)) >
-                        self.max_dormant_seconds):
-                self.component_memory.pop(memory_id, None)
         if association_started_at is not None and operation_timings_ms is not None:
             operation_timings_ms["candidate_association_ms"] = (
                 operation_timings_ms.get("candidate_association_ms", 0.0) +

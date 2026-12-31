@@ -10194,3 +10194,21 @@ _VERSION_EXECUTION_PROFILES["V4.5.98-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.98"}
+_VERSION_EXECUTION_PROFILES["V4.5.99-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.98-GCA-Starter"],
+    "starter_version": "V4.5.99",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.98-GCA-Starter"]["profile_description"]
+        + "; V4.5.99 includes mean P00 CPU pipeline latency in benchmark stdout"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.99"}
+_VERSION_EXECUTION_PROFILES["V4.5.100-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.99-GCA-Starter"],
+    "starter_version": "V4.5.100",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.99-GCA-Starter"]["profile_description"]
+        + "; V4.5.100 reconciles component identities centrally, evaluates scaled registry views in screenshot coordinates, and centralizes association and physical-track expiration"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.100"}

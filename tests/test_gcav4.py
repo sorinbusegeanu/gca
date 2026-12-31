@@ -240,6 +240,148 @@ def test_registered_descriptor_views_reuse_physical_tracking_without_assignment(
     assert detector.component_memory[expected.component_id]["physical_object"].id == expected.id
 
 
+def test_component_identity_reconciliation_migrates_registry_state_and_caches():
+    detector = Detector()
+    descriptor = ("green", "round", "small")
+    bbox = (30, 40, 20, 20)
+    retained_id, superseded_id = 1_000_000_021, 1_000_000_022
+    shared_state = detector._states.setdefault(descriptor, {})
+    from agents._gcav4.perception import _TrackState
+    state = _TrackState(42, np.zeros((4, 1)), np.eye(4), 1.0, 1.0,
+        (40.0, 50.0), 20.0, .9, bbox)
+    shared_state[42] = state
+    detector._component_identity_by_track[(descriptor, 42)] = retained_id
+    detector._component_ids_by_frame_bbox[("green", bbox)] = superseded_id
+    detector._component_boxes_by_frame_id = {
+        retained_id: [(30, 40, 20, 20)], superseded_id: [bbox]}
+    retained = {"component_id": retained_id, "colour": "green",
+        "bbox": bbox, "descriptors": (descriptor,),
+        "semantics": {"retained": {"role": "player"}}}
+    superseded = {"component_id": superseded_id, "colour": "green",
+        "bbox": bbox, "descriptors": (("green", None, None),),
+        "semantics": {"superseded": {"role": "target"}},
+        "detector_views": {"view": {"candidate": (1, 2, 3, 4, bbox)}},
+        "group_member_component_ids": (superseded_id,)}
+    detector.component_memory = {retained_id: retained,
+        superseded_id: superseded}
+    detector._incremental_view_metadata["view"] = {
+        "component_ids": (superseded_id,)}
+
+    assigned = detector._component_id_for(descriptor, 42, bbox, now=1.0,
+        observation_id="merge-frame")
+
+    assert assigned == retained_id
+    assert superseded_id not in detector.component_memory
+    assert detector._component_ids_by_frame_bbox[("green", bbox)] == retained_id
+    assert detector._component_identity_by_track[(descriptor, 42)] == retained_id
+    assert detector._incremental_view_metadata["view"]["component_ids"] == \
+        (retained_id,)
+    assert detector.component_memory[retained_id]["semantics"] == {
+        "retained": {"role": "player"}, "superseded": {"role": "target"}}
+    assert detector.component_memory[retained_id]["group_member_component_ids"] == \
+        (retained_id,)
+
+
+def test_scaled_registry_descriptor_uses_source_scale_for_size_and_appearance(
+        monkeypatch):
+    source = np.zeros((300, 480, 3), np.uint8)
+    cv2.circle(source, (120, 100), 9, (0, 255, 0), -1)
+    working = cv2.resize(source, (240, 150), interpolation=cv2.INTER_AREA)
+    detector = Detector()
+    original_size_fit = Detector._size_fit
+    size_dimensions = []
+
+    def record_size_context(size, width, height, frame_width, frame_height, shape):
+        size_dimensions.append((frame_width, frame_height))
+        return original_size_fit(size, width, height, frame_width, frame_height,
+            shape)
+
+    monkeypatch.setattr(Detector, "_size_fit", staticmethod(record_size_context))
+    appearance_inputs = []
+    original_appearance_data = detector._appearance_data
+
+    def record_appearance_input(image, bbox, cache, **kwargs):
+        appearance_inputs.append((image.shape[:2], tuple(bbox)))
+        return original_appearance_data(image, bbox, cache, **kwargs)
+
+    detector._appearance_data = record_appearance_input
+    detected = detector.detect(working, ("green", "round", "tiny"), now=1.0,
+        observation_id="scaled-frame", coordinate_scale=(2.0, 2.0))
+
+    assert len(detected) == 1
+    assert detected[0].bbox == (110, 90, 20, 20)
+    assert (480, 300) in size_dimensions
+    assert appearance_inputs == [((300, 480), (110, 90, 20, 20))]
+
+
+def test_component_registry_expires_physical_tracks_even_without_descriptor_call():
+    detector = Detector()
+    descriptor = ("green", "round", "small")
+    component_id = 1_000_000_031
+    from agents._gcav4.perception import _TrackState
+    state = _TrackState(51, np.zeros((4, 1)), np.eye(4), 1.0, 1.0,
+        (20.0, 20.0), 12.0, .9, (14, 14, 12, 12))
+    detector._states[descriptor] = {51: state}
+    detector._component_identity_by_track[(descriptor, 51)] = component_id
+    detector.component_memory[component_id] = {"component_id": component_id,
+        "colour": "green", "bbox": (14, 14, 12, 12),
+        "last_seen_observation": 1.0, "tracking_state": state,
+        "descriptors": (descriptor,), "descriptor_last_seen": {descriptor: 1.0}}
+
+    detector.detect(np.zeros((80, 100, 3), np.uint8),
+        ("blue", None, None), now=4.0, observation_id="unrelated-frame")
+
+    assert component_id not in detector.component_memory
+    assert (descriptor, 51) not in detector._component_identity_by_track
+    assert all(51 not in states for states in detector._states.values())
+
+
+def test_descriptor_association_expires_while_physical_component_remains():
+    detector = Detector()
+    descriptor = ("green", "round", "small")
+    component_id = 1_000_000_032
+    from agents._gcav4.perception import _TrackState
+    state = _TrackState(52, np.zeros((4, 1)), np.eye(4), 3.0, 3.0,
+        (20.0, 20.0), 12.0, .9, (14, 14, 12, 12))
+    detector._states[("green", None, None)] = {52: state}
+    detector._states[descriptor] = {52: state}
+    detector._component_identity_by_track[("green", None, None), 52] = component_id
+    detector._component_identity_by_track[descriptor, 52] = component_id
+    detector.component_memory[component_id] = {"component_id": component_id,
+        "colour": "green", "bbox": (14, 14, 12, 12),
+        "last_seen_observation": 3.0, "tracking_state": state,
+        "descriptors": (descriptor,), "descriptor_last_seen": {descriptor: 1.0}}
+
+    detector.detect(np.zeros((80, 100, 3), np.uint8),
+        ("blue", None, None), now=4.0, observation_id="descriptor-expiry")
+
+    assert component_id in detector.component_memory
+    assert descriptor not in detector.component_memory[component_id]["descriptors"]
+    assert descriptor not in detector.component_memory[component_id][
+        "descriptor_last_seen"]
+    assert (descriptor, 52) not in detector._component_identity_by_track
+    assert 52 in detector._states[("green", None, None)]
+
+
+def test_expanded_region_cache_is_scoped_to_coordinate_context():
+    detector = Detector()
+    component_id = 1_000_000_041
+    detector.component_memory[component_id] = {"component_id": component_id,
+        "colour": "green", "bbox": (15, 15, 20, 20)}
+    previous = np.zeros((100, 100, 3), np.uint8)
+    context = {"previous_frame": previous,
+        "previous_hsv": cv2.cvtColor(previous, cv2.COLOR_BGR2HSV),
+        "regions": ((12, 12, 5, 5),), "colour_delta_regions": {}}
+    current_hsv = context["previous_hsv"]
+
+    full = detector._shared_incremental_regions(context, "green", 100, 100,
+        (1.0, 1.0), current_hsv=current_hsv)
+    half = detector._shared_incremental_regions(context, "green", 100, 100,
+        (2.0, 2.0), current_hsv=current_hsv)
+
+    assert full["regions"] != half["regions"]
+
+
 def test_registered_descriptor_detection_skips_component_extraction(monkeypatch):
     frame = np.zeros((180, 260, 3), np.uint8)
     cv2.circle(frame, (70, 80), 10, (0, 255, 0), -1)
@@ -10577,7 +10719,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.98-GCA-Starter"
+    assert label == "V4.5.100-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
