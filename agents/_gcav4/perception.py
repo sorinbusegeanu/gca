@@ -2116,12 +2116,22 @@ class Detector:
                     int(previous_hsv.shape[1]), int(previous_hsv.shape[0]))
                 previous_mask = previous_foreground_masks.get(previous_mask_key)
                 if previous_mask is None:
-                    previous_mask = self._neutral_gray_foreground_mask(
-                        previous_hsv, self._colour_mask(previous_hsv, "gray"))
+                    previous_base, previous_mask = \
+                        self._neutral_gray_foreground_mask(previous_hsv,
+                            self._colour_mask(previous_hsv, "gray"),
+                            return_base=True)
                     previous_foreground_masks[previous_mask_key] = previous_mask
+                    frame_context.setdefault("previous_base_foreground_masks", {})[
+                        previous_mask_key] = previous_base
             else:
-                previous_mask = self._neutral_gray_foreground_mask(previous_hsv,
-                    self._colour_mask(previous_hsv, "gray"))
+                previous_base, previous_mask = \
+                    self._neutral_gray_foreground_mask(previous_hsv,
+                        self._colour_mask(previous_hsv, "gray"), return_base=True)
+                previous_foreground_masks[(None, int(previous_hsv.shape[1]),
+                    int(previous_hsv.shape[0]))] = previous_mask
+                frame_context.setdefault("previous_base_foreground_masks", {})[
+                    (None, int(previous_hsv.shape[1]), int(previous_hsv.shape[0]))] = \
+                    previous_base
             current_mask = self._gray_foreground_mask(frame_context,
                 current_gray_hsv)
             previous_bgr = previous_frame
@@ -2283,6 +2293,9 @@ class Detector:
             "previous_frame_context_id": (int(context["frame_context_id"])
                 if context is not None else None),
             "previous_foreground_masks": (context.setdefault("foreground_masks", {})
+                if context is not None else {}),
+            "previous_base_foreground_masks": (
+                context.setdefault("base_foreground_masks", {})
                 if context is not None else {}),
             "frame_identity": id(bgr),
             # Candidate caches are keyed by the caller's decoded-frame object,
@@ -2712,10 +2725,8 @@ class Detector:
         return mask
 
     @staticmethod
-    def _neutral_gray_foreground_mask(hsv, mask, *, previous_hsv=None,
-                                      previous_foreground_mask=None,
-                                      camera_displacement=None):
-        """Remove the connected dark background and its stable gray fragments."""
+    def _neutral_gray_base_foreground_mask(hsv, mask):
+        """Remove only the large border-connected dark background region."""
         height, width = mask.shape[:2]
         low_value = np.where((mask != 0) & (hsv[:, :, 2] < 60), 255, 0).astype(
             np.uint8)
@@ -2731,6 +2742,17 @@ class Detector:
             if area >= minimum_background_area and touches_frame:
                 background_mask[low_labels == index] = 255
                 result[low_labels == index] = 0
+        return result, background_mask
+
+    @staticmethod
+    def _neutral_gray_foreground_mask(hsv, mask, *, previous_hsv=None,
+                                      previous_base_foreground_mask=None,
+                                      camera_displacement=None, return_base=False):
+        """Return final gray foreground and optionally its pre-temporal base."""
+        base, background_mask = Detector._neutral_gray_base_foreground_mask(
+            hsv, mask)
+        result = base.copy()
+        height, width = mask.shape[:2]
 
         # Dark-space textures often break into small gray islands just above
         # the background brightness cutoff. Remove only islands adjacent to
@@ -2742,10 +2764,10 @@ class Detector:
                 np.ones((7, 7), dtype=np.uint8), iterations=1)
             background_pixels = hsv[background_mask != 0]
             background_appearance = np.median(background_pixels, axis=0)
-            prior_mask = (Detector._neutral_gray_foreground_mask(previous_hsv,
-                Detector._colour_mask(previous_hsv, "gray"))
-                if previous_foreground_mask is None else
-                np.asarray(previous_foreground_mask, dtype=np.uint8))
+            prior_mask = (Detector._neutral_gray_base_foreground_mask(
+                previous_hsv, Detector._colour_mask(previous_hsv, "gray"))[0]
+                if previous_base_foreground_mask is None else
+                np.asarray(previous_base_foreground_mask, dtype=np.uint8))
             if prior_mask.shape != hsv.shape[:2]:
                 prior_mask = cv2.resize(prior_mask,
                     (width, height), interpolation=cv2.INTER_NEAREST)
@@ -2766,7 +2788,7 @@ class Detector:
             stable_pixels = ((result != 0) & (prior_mask != 0) &
                 (expanded_background != 0) & background_like)
             fragment_count, fragment_labels, fragment_stats, _ = \
-                cv2.connectedComponentsWithStats(result)
+                cv2.connectedComponentsWithStats(base)
             stable_counts = np.bincount(
                 fragment_labels[stable_pixels], minlength=fragment_count)
             fragment_areas = fragment_stats[:, 4]
@@ -2774,7 +2796,7 @@ class Detector:
                 (stable_counts >= .72 * np.maximum(1, fragment_areas)))
             background_fragments[0] = False
             result[background_fragments[fragment_labels]] = 0
-        return result
+        return (base, result) if return_base else result
 
     def _gray_foreground_mask(self, frame_context, hsv):
         """Return the source-resolution gray foreground mask for this frame."""
@@ -2785,7 +2807,7 @@ class Detector:
         mask = masks.get(key)
         if mask is None:
             previous_hsv = None
-            previous_foreground_mask = None
+            previous_base_foreground_mask = None
             previous_frame = frame_context.get("previous_frame")
             if previous_frame is not None:
                 previous_hsv = frame_context.get("previous_hsv")
@@ -2793,21 +2815,22 @@ class Detector:
                     previous_hsv = cv2.cvtColor(previous_frame, cv2.COLOR_BGR2HSV)
                     frame_context["previous_hsv"] = previous_hsv
                 previous_context_id = frame_context.get("previous_frame_context_id")
-                previous_masks = frame_context.setdefault(
-                    "previous_foreground_masks", {})
+                previous_key = (int(previous_context_id),
+                    int(previous_hsv.shape[1]), int(previous_hsv.shape[0])) \
+                    if previous_context_id is not None else None
+                previous_masks = frame_context.setdefault("previous_base_foreground_masks", {})
                 if previous_context_id is not None:
-                    previous_key = (int(previous_context_id),
-                        int(previous_hsv.shape[1]), int(previous_hsv.shape[0]))
-                    previous_foreground_mask = previous_masks.get(previous_key)
-                    if previous_foreground_mask is None:
-                        previous_foreground_mask = self._neutral_gray_foreground_mask(
-                            previous_hsv,
-                            self._colour_mask(previous_hsv, "gray"))
-                        previous_masks[previous_key] = previous_foreground_mask
-            mask = self._neutral_gray_foreground_mask(hsv,
+                    previous_base_foreground_mask = previous_masks.get(previous_key)
+                    if previous_base_foreground_mask is None:
+                        previous_base_foreground_mask = \
+                            self._neutral_gray_base_foreground_mask(previous_hsv,
+                                self._colour_mask(previous_hsv, "gray"))[0]
+                        previous_masks[previous_key] = previous_base_foreground_mask
+            base, mask = self._neutral_gray_foreground_mask(hsv,
                 self._colour_mask(hsv, "gray"), previous_hsv=previous_hsv,
-                previous_foreground_mask=previous_foreground_mask,
-                camera_displacement=self.camera_displacement)
+                previous_base_foreground_mask=previous_base_foreground_mask,
+                camera_displacement=self.camera_displacement, return_base=True)
+            frame_context.setdefault("base_foreground_masks", {})[key] = base
             masks[key] = mask
         return mask
 

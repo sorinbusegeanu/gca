@@ -1193,6 +1193,28 @@ def test_player_identity_does_not_switch_to_unrelated_single_candidate():
     assert behavior.track_id == 7
 
 
+def test_player_does_not_localize_an_untracked_singleton_without_action_evidence():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.install(_strategy(colour="green"))
+    controller.observation_id = "hud-singleton"
+    controller.now = 1.0
+    hud_candidate = Object(371, (63.5, 24.5), 18.0, .79,
+        displacement=(-.1, -27.3), bbox=(55, 16, 18, 17), component_id=1000000371)
+
+    assert controller._player([hud_candidate], ()) is None
+    assert controller.track_component_id is None
+
+    controller.observation_id = "hud-stationary"
+    controller.now = 1.1
+    stationary_hud = Object(371, (63.5, 24.5), 18.0, .81,
+        displacement=(0.0, 0.0), bbox=(55, 16, 18, 17), component_id=1000000371)
+    assert controller._player([stationary_hud], ()) is None
+    assert controller.track_component_id is None
+
+
 def test_gray_foreground_mask_removes_stable_background_fragments_but_keeps_motion():
     detector = Detector()
     previous = np.zeros((160, 220, 3), dtype=np.uint8)
@@ -1209,6 +1231,42 @@ def test_gray_foreground_mask_removes_stable_background_fragments_but_keeps_moti
 
     assert not np.any(foreground[35:40, 45:50])
     assert np.any(foreground[90:95, 112:117])
+
+
+def test_gray_temporal_filter_uses_previous_base_mask_after_final_filtering():
+    detector = Detector()
+    detector.camera_displacement = (0.0, 0.0)
+    background_hsv = np.full((160, 220, 3), (111, 49, 52), dtype=np.uint8)
+    background = cv2.cvtColor(background_hsv, cv2.COLOR_HSV2BGR)
+    gray_fragment_bgr = cv2.cvtColor(
+        np.asarray([[[111, 49, 70]]], dtype=np.uint8), cv2.COLOR_HSV2BGR)[0, 0]
+    static_fragment = (slice(35, 40), slice(45, 50))
+    moving_fragment = (slice(90, 95), slice(105, 110))
+    contexts = []
+    results = []
+
+    for index in range(3):
+        frame = background.copy()
+        frame[static_fragment] = gray_fragment_bgr
+        moving_x = 105 + 7 * index
+        frame[90:95, moving_x:moving_x + 5] = gray_fragment_bgr
+        context = detector._prepare_incremental_frame(frame, 1.0 + index * .1,
+            f"gray-base-{index}")
+        mask = detector._gray_foreground_mask(context,
+            cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
+        key = (int(context["frame_context_id"]), frame.shape[1], frame.shape[0])
+        base = context["base_foreground_masks"][key]
+        contexts.append(context)
+        results.append((base, mask))
+
+    assert np.any(results[1][0][static_fragment])
+    assert not np.any(results[1][1][static_fragment])
+    assert not np.any(results[2][1][static_fragment])
+    assert np.any(results[2][1][90:95, 119:124])
+    previous_key = (int(contexts[1]["frame_context_id"]), 220, 160)
+    assert contexts[2]["previous_base_foreground_masks"][previous_key] is \
+        results[1][0]
+    assert contexts[2]["previous_foreground_masks"][previous_key] is results[1][1]
 
 
 def test_incremental_detector_reuses_candidates_on_unchanged_frame(monkeypatch):
@@ -12213,7 +12271,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.129-GCA-Starter"
+    assert label == "V4.5.131-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

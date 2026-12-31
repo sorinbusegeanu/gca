@@ -10451,4 +10451,20 @@ _VERSION_EXECUTION_PROFILES["V4.5.129-GCA-Starter"] = {
         + "; V4.5.129 evaluates reduced-resolution fragment pairs using source-resolution component geometry"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.129"}
+_VERSION_EXECUTION_PROFILES["V4.5.130-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.129-GCA-Starter"],
+    "starter_version": "V4.5.130",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.129-GCA-Starter"]["profile_description"]
+        + "; V4.5.130 requires action-correlated evidence before first singleton player localization"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V4.5.131-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.130-GCA-Starter"],
+    "starter_version": "V4.5.131",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.130-GCA-Starter"]["profile_description"]
+        + "; V4.5.131 caches base gray foreground separately for temporal background classification"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.131"}

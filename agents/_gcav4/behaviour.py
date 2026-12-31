@@ -956,6 +956,11 @@ class BehaviourController:
             retained_identity = self.track_component_id
             if retained_identity is None and self.track_id is not None:
                 retained_identity = self.track_id
+            if retained_identity is None and self.last_descriptor_action_alignment < .45:
+                # A lone colour/shape/size match can be a stationary HUD mark.
+                # Establish the first identity only after the correlated-action
+                # path above has supplied movement evidence.
+                return None
             if retained_identity is not None and identity != retained_identity:
                 # A single surviving descriptor candidate is not proof that it
                 # is the previously localized player. Keep identity stable
