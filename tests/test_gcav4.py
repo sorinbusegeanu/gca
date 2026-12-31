@@ -112,6 +112,33 @@ def test_component_ids_and_descriptor_outputs_are_repeatable():
         item[1] for item in outputs[0][1]]
 
 
+def test_registered_component_lookup_uses_current_colour_spatial_index(monkeypatch):
+    detector = Detector()
+    for index in range(50):
+        component_id = 1_000_000_001 + index
+        bbox = (index * 50, 40, 20, 20)
+        detector._component_ids_by_frame_bbox[("green", bbox)] = component_id
+    similarity_calls = 0
+    original = Detector._component_box_similarity
+
+    def count_similarity(first, second):
+        nonlocal similarity_calls
+        similarity_calls += 1
+        return original(first, second)
+
+    monkeypatch.setattr(Detector, "_component_box_similarity",
+        staticmethod(count_similarity))
+
+    assert detector._registered_component_id_for("green", (1251, 40, 20, 20)) == \
+        1_000_000_026
+    assert similarity_calls == 1
+    cached_index = detector._registered_component_spatial_cache["green"]
+    assert detector._registered_component_id_for("green", (1251, 40, 20, 20)) == \
+        1_000_000_026
+    assert detector._registered_component_spatial_cache["green"] is cached_index
+    assert similarity_calls == 2
+
+
 def test_component_memory_shares_identity_across_matching_descriptors():
     frame = np.zeros((220, 320, 3), np.uint8)
     cv2.circle(frame, (70, 80), 10, (0, 255, 0), -1)
@@ -121,12 +148,88 @@ def test_component_memory_shares_identity_across_matching_descriptors():
     round_only = detector.detect(frame, ("green", "round", "small"), now=1.0)
 
     circle = next(row for row in broad if row.bbox == round_only[0].bbox)
-    assert circle.id != round_only[0].id
+    assert circle.id == round_only[0].id
     assert circle.component_id == round_only[0].component_id
     memory = detector.component_memory[circle.component_id]
     assert memory["descriptors"] == (("green", None, None),
         ("green", "round", "small"))
     assert len({row.component_id for row in broad}) == len(broad)
+
+
+def test_registered_descriptor_views_reuse_physical_tracking_without_assignment(
+        monkeypatch):
+    frame = np.zeros((180, 260, 3), np.uint8)
+    cv2.circle(frame, (70, 80), 10, (0, 255, 0), -1)
+    detector = Detector()
+    physical = detector.observe_components(frame, now=1.0,
+        observation_id="shared-o1", colours=("green",), max_width=260)
+    assert len(physical) == 1
+    expected = physical[0]
+
+    def unexpected_assignment(*_args, **_kwargs):
+        raise AssertionError("descriptor views must reuse physical tracking")
+
+    monkeypatch.setattr(detector, "_local_assignment", unexpected_assignment)
+    descriptor_view = detector.detect(frame, ("green", "round", "small"),
+        now=1.0, observation_id="shared-o1", hsv=cv2.cvtColor(
+            frame, cv2.COLOR_BGR2HSV))
+
+    assert len(descriptor_view) == 1
+    assert descriptor_view[0].id == expected.id
+    assert descriptor_view[0].component_id == expected.component_id
+    assert descriptor_view[0].point == expected.point
+    assert descriptor_view[0].displacement == expected.displacement
+    assert set(detector._states) == {("green", None, None)}
+    assert detector.component_memory[expected.component_id]["physical_object"].id == expected.id
+
+
+def test_registered_descriptor_detection_skips_component_extraction(monkeypatch):
+    frame = np.zeros((180, 260, 3), np.uint8)
+    cv2.circle(frame, (70, 80), 10, (0, 255, 0), -1)
+    detector = Detector()
+    physical = detector.observe_components(frame, now=1.0,
+        observation_id="shared-o1", colours=("green",), max_width=260)[0]
+
+    def unexpected_extraction(*_args, **_kwargs):
+        raise AssertionError("descriptor matching must read registered attributes")
+
+    monkeypatch.setattr(Detector, "_connected_colour_components",
+        staticmethod(unexpected_extraction))
+    profile = {"p03_calls": [], "p06_calls": []}
+    view = detector.detect(frame, ("green", "round", "small"), now=1.0,
+        observation_id="shared-o1", pipeline_profile=profile)
+
+    assert [item.component_id for item in view] == [physical.component_id]
+    assert profile["p03_calls"][0]["incremental_mode"] == \
+        "shared_component_registry"
+    assert profile["p06_calls"][0]["association_algorithm"] == \
+        "shared_component_registry"
+
+
+def test_descriptor_localization_uses_registered_component_displacement():
+    detector = Detector()
+    controller = BehaviourController()
+    controller.install(_strategy(colour="green"))
+    observations = []
+    for now, center, observation_id in (
+            (1.0, (70, 80), "physical-o1"),
+            (1.1, (75, 80), "physical-o2")):
+        frame = np.zeros((180, 260, 3), np.uint8)
+        cv2.circle(frame, center, 10, (0, 255, 0), -1)
+        physical = detector.observe_components(frame, now=now,
+            observation_id=observation_id, colours=("green",), max_width=260)
+        descriptor = detector.detect(frame, ("green", "round", "small"),
+            now=now, observation_id=observation_id,
+            hsv=cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
+        observations.append((physical[0], descriptor[0]))
+
+    physical, localized = observations[1]
+    assert localized.component_id == physical.component_id
+    assert localized.id == physical.id
+    assert localized.displacement == physical.displacement
+    assert localized.displacement == pytest.approx((5.0, 0.0))
+    assert controller._player([localized], ["ArrowRight"], (1.0, 1.1)) is localized
+    assert controller.last_descriptor_action_alignment == pytest.approx(1.0)
 
 
 def test_approximate_component_memory_association_preserves_identity_across_descriptors():
@@ -464,6 +567,23 @@ def test_component_id_allocation_does_not_merge_nearby_distinct_same_frame_compo
     assert second_id != first_id
 
 
+def test_component_id_track_mapping_is_checked_against_current_frame_occupancy():
+    detector = Detector()
+    descriptor = ("green", None, None)
+    component_id = 1_000_000_250
+    detector._component_identity_by_track[(descriptor, 9)] = component_id
+    detector.component_memory[component_id] = {
+        "component_id": component_id, "colour": "green",
+        "bbox": (10, 20, 20, 20), "last_seen_observation": 1.0,
+        "last_seen_observation_id": "older-observation"}
+    detector._component_boxes_by_frame_id[component_id] = [(10, 20, 20, 20)]
+
+    assigned = detector._component_id_for(descriptor, 9, (16, 20, 20, 20),
+        now=2.0, observation_id="current-observation")
+
+    assert assigned != component_id
+
+
 def test_incremental_cache_isolated_between_scaled_and_full_resolution_views(
         monkeypatch):
     detector = Detector()
@@ -530,6 +650,46 @@ def test_changed_region_extraction_is_shared_across_descriptors_of_one_colour(
     assert [row["changed_region_count"] for row in profiles] == [2, 2]
     assert profiles[0]["component_extraction_ms"] > 0.0
     assert profiles[1]["component_extraction_ms"] == 0.0
+
+
+def test_colour_delta_is_combined_before_shared_component_region_expansion(monkeypatch):
+    detector = Detector()
+    frame_context = {"regions": ((10, 10, 5, 5),), "colour_delta_regions": {}}
+    detector.component_memory[91] = {
+        "component_id": 91, "colour": "green", "bbox": (40, 20, 20, 20)}
+    delta_calls = []
+
+    def colour_delta(_hsv, _context, colour):
+        delta_calls.append(colour)
+        return ((36, 24, 8, 8),), None
+
+    monkeypatch.setattr(detector, "_incremental_colour_delta_regions", colour_delta)
+    first = detector._shared_incremental_regions(frame_context, "green", 100, 80,
+        (1.0, 1.0), current_hsv=np.zeros((80, 100, 3), np.uint8))
+    second = detector._shared_incremental_regions(frame_context, "green", 100, 80,
+        (1.0, 1.0), current_hsv=np.zeros((80, 100, 3), np.uint8))
+
+    assert first == second
+    assert delta_calls == ["green"]
+    assert any(x <= 28 and x + width >= 72
+        for x, _y, width, _height in first["regions"])
+
+
+def test_shared_expanded_regions_apply_full_frame_fallback_after_expansion(
+        monkeypatch):
+    detector = Detector()
+    detector.component_memory[92] = {
+        "component_id": 92, "colour": "green", "bbox": (0, 0, 70, 70)}
+    monkeypatch.setattr(detector, "_incremental_colour_delta_regions",
+        lambda *_args: ((), None))
+    frame_context = {"regions": ((60, 60, 4, 4),)}
+
+    result = detector._shared_incremental_regions(frame_context, "green", 100, 100,
+        (1.0, 1.0), current_hsv=np.zeros((100, 100, 3), np.uint8))
+
+    assert result["regions"] is None
+    assert result["fallback_reason"] == \
+        "large_or_fragmented_expanded_colour_delta"
 
 
 def test_component_touching_screenshot_boundary_does_not_force_full_frame_fallback():
@@ -814,22 +974,23 @@ def test_observation_populates_shared_component_registry_before_descriptor_filte
     extracted_colours = []
     descriptor_registry_counts = []
     original_extract = Detector._connected_colour_components
-    original_filter = Detector._filter_component_sets
+    original_view = Detector._registered_descriptor_view
 
     def counted_extract(hsv, colour, **kwargs):
         extracted_colours.append(colour)
         return original_extract(hsv, colour, **kwargs)
 
-    def observe_registry(self, component_sets, descriptor, *args, **kwargs):
+    def observe_registry(self, bgr, descriptor, *args, **kwargs):
         if descriptor[1] is not None or descriptor[2] is not None:
             descriptor_registry_counts.append(sum(
-                record.get("colour") == descriptor[0]
+                record.get("colour") == descriptor[0] and
+                    record.get("physical_object") is not None
                 for record in self.component_memory.values()))
-        return original_filter(self, component_sets, descriptor, *args, **kwargs)
+        return original_view(self, bgr, descriptor, *args, **kwargs)
 
     monkeypatch.setattr(Detector, "_connected_colour_components",
         staticmethod(counted_extract))
-    monkeypatch.setattr(Detector, "_filter_component_sets", observe_registry)
+    monkeypatch.setattr(Detector, "_registered_descriptor_view", observe_registry)
 
     controller.observe(_frame(), 1.0, observation_id="shared-components")
 
@@ -837,6 +998,29 @@ def test_observation_populates_shared_component_registry_before_descriptor_filte
         "yellow": 1, "orange": 1, "red": 1})
     assert descriptor_registry_counts
     assert all(count > 0 for count in descriptor_registry_counts)
+
+
+def test_physical_components_are_registered_before_descriptor_filtering_and_reused():
+    detector = Detector()
+    frame = np.zeros((180, 260, 3), np.uint8)
+    cv2.circle(frame, (65, 70), 10, (0, 255, 0), -1)
+    cv2.circle(frame, (190, 120), 12, (0, 255, 0), -1)
+    descriptor = ("green", "round", "small")
+    profile = {"p03_calls": [], "p06_calls": []}
+
+    detailed = detector.detect(frame, descriptor, now=1.0,
+        observation_id="registry-first", pipeline_profile=profile)
+    broad = detector.detect(frame, ("green", None, None), now=1.0,
+        observation_id="registry-first")
+
+    assert len(detailed) == len(broad) == 2
+    assert {row.component_id for row in detailed} == {
+        row.component_id for row in broad}
+    assert len(detector.component_memory) == 2
+    assert all(record.get("registry_source") == "component_extraction"
+        for record in detector.component_memory.values())
+    assert all(record.get("visual_attributes", {}).get("area", 0) >= 18
+        for record in detector.component_memory.values())
 
 
 def test_detector_reuses_component_geometry_and_appearance_features(monkeypatch):
@@ -907,7 +1091,7 @@ def test_detector_pipeline_profile_records_descriptor_and_assignment_work():
     assert profile["p06_calls"][0]["local_matching_count"] == 0
 
 
-def test_detector_association_profile_separates_pair_work_and_cost_stages():
+def test_registered_descriptor_profile_skips_redundant_association():
     frame_a = np.zeros((180, 240, 3), np.uint8)
     frame_b = np.zeros_like(frame_a)
     for x, y in ((45, 55), (115, 90), (185, 130)):
@@ -915,22 +1099,21 @@ def test_detector_association_profile_separates_pair_work_and_cost_stages():
         cv2.circle(frame_b, (x + 2, y - 1), 9, (0, 255, 0), -1)
     detector = Detector()
     descriptor = ("green", "round", "tiny")
-    detector.detect(frame_a, descriptor, now=1.0)
+    detector.observe_components(frame_a, now=1.0, observation_id="a",
+        colours=("green",), max_width=240)
+    detector.observe_components(frame_b, now=1.1, observation_id="b",
+        colours=("green",), max_width=240)
     profile = {"p03_calls": [], "p06_calls": []}
 
-    detector.detect(frame_b, descriptor, now=1.1, pipeline_profile=profile)
+    detector.detect(frame_b, descriptor, now=1.1, observation_id="b",
+        pipeline_profile=profile)
 
     row = profile["p03_calls"][0]
-    assert row["candidate_track_comparison_count"] >= \
-        profile["p06_calls"][0]["eligible_pair_count"]
-    assert row["spatial_query_result_count"] == row["candidate_track_comparison_count"]
-    assert row["eligibility_check_count"] == row["candidate_track_comparison_count"]
-    assert row["track_history_lookup_count"] == row["track_count"]
-    assert row["cost_calculation_count"] == profile["p06_calls"][0]["eligible_pair_count"]
-    assert row["eligibility_check_ms"] >= 0
-    assert row["track_history_lookup_ms"] >= 0
-    assert row["cost_calculation_ms"] >= 0
-    assert row["assignment_preparation_ms"] >= 0
+    assert row["incremental_mode"] == "shared_component_registry"
+    assert row["candidate_track_comparison_count"] == 0
+    assert row["association_ms"] == 0
+    assert profile["p06_calls"][0]["association_algorithm"] == \
+        "shared_component_registry"
 
 
 def test_p06_batches_candidate_queries_per_spatial_group(monkeypatch):
@@ -951,7 +1134,8 @@ def test_p06_batches_candidate_queries_per_spatial_group(monkeypatch):
         def __init__(self, points):
             self.tree = exact(points)
         def query_ball_point(self, points, radii):
-            query_shapes.append((np.asarray(points).ndim, len(points)))
+            if np.asarray(points).ndim == 2:
+                query_shapes.append((np.asarray(points).ndim, len(points)))
             return self.tree.query_ball_point(points, radii)
 
     detector = Detector()
@@ -982,7 +1166,10 @@ def test_p06_grouped_spatial_queries_keep_all_exactly_eligible_associations(monk
     class AllTrackTree:
         def __init__(self, points):
             self.count = len(points)
+            self.tree = exact(points)
         def query_ball_point(self, points, _radius):
+            if np.asarray(points).ndim == 1:
+                return self.tree.query_ball_point(points, _radius)
             return [list(range(self.count)) for _point in points]
 
     reference = Detector()
@@ -10275,7 +10462,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.94-GCA-Starter"
+    assert label == "V4.5.97-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

@@ -10157,3 +10157,31 @@ _VERSION_EXECUTION_PROFILES["V4.5.94-GCA-Starter"] = {
     ),
 }
 _ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.94"}
+_VERSION_EXECUTION_PROFILES["V4.5.95-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.94-GCA-Starter"],
+    "starter_version": "V4.5.95",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.94-GCA-Starter"]["profile_description"] +
+        "; V4.5.95 registers extracted components before descriptor filtering and shares final colour regions"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.95"}
+
+_VERSION_EXECUTION_PROFILES["V4.5.96-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.95-GCA-Starter"],
+    "starter_version": "V4.5.96",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.95-GCA-Starter"]["profile_description"]
+        + "; current-frame registry candidate lookup uses a cached per-colour spatial index"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.96"}
+_VERSION_EXECUTION_PROFILES["V4.5.97-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.96-GCA-Starter"],
+    "starter_version": "V4.5.97",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.96-GCA-Starter"]["profile_description"]
+        + "; V4.5.97 shares registered physical tracking and descriptor evaluation across perception consumers"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.97"}

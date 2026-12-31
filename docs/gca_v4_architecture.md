@@ -71,13 +71,13 @@ Episode memory retains relevant knowledge within its budget. Persistent strategi
 
 OpenCV perception uses HSV colour segmentation, connected components, geometric shape and size matching, appearance matching and spatial tracking. Frame differences identify changed regions; unchanged detector views are retained in `component_memory`, changed regions are re-extracted and associated, and periodic full-frame reconciliation refreshes detection.
 
-The existing `component_memory` associates physical component IDs with bounding boxes, colour, descriptors, semantic information and per-descriptor detector views. For observations with strategic descriptors, the controller first runs the shared colour-component detector for each required colour and populates the registry; descriptor-specific filtering then reuses the same extracted component sets and physical IDs. Incremental descriptor views live on their component records, while lightweight frame metadata tracks which records form the prior descriptor view. Unchanged views retain their identity and provenance; changed regions are re-extracted and associated using existing tracking rules. Descriptor-local tracking and association remain in place. Broad motion discovery still uses the shared detector with colour-only descriptors, optionally at reduced resolution, and converts positions to screenshot coordinates.
+The existing `component_memory` is the authoritative physical-component registry. Raw components are registered and spatially associated once per colour and extraction region before descriptor matching. Frame and colour deltas are combined before registry boundaries expand changed regions, and the final regions and extraction results are shared by descriptors in that frame context. Incremental detector views are stored on component records and scoped by image dimensions and coordinate scale. Unchanged records retain identity and provenance; changed regions are re-extracted and reconciled with existing tracking rules. The colour-level physical tracker supplies one position, displacement and identity to matching descriptor views. Descriptor filters evaluate registered geometry and cache results by descriptor, visual revision and frame shape; template appearance remains descriptor-specific. Elongated fragment descriptors retain their established topology grouping over shared component extraction. Motion discovery reads the same colour-level component observations, and player localization uses their component IDs and observed displacement for action correlation. Gameplay target and outcome state is keyed by persistent component identity.
 
 Player localization combines visual descriptors with action-correlated movement. Camera-motion estimation supports interpretation of observed displacement.
 
-### 5.2 Target architecture: component-centric perception
+### 5.2 Shared component consumers
 
-The existing component registry becomes the authoritative source of physical components for perception, player localization and gameplay object identification.
+The component registry is the authoritative source of physical components for descriptor matching, motion evidence, player localization and gameplay object identification.
 
 ```mermaid
 flowchart TD
@@ -101,7 +101,7 @@ Each physical component has one persistent record:
 | Last seen | Observation and lifecycle information |
 | LLM associations | Matching strategic descriptors and object classes |
 
-Existing segmentation, grouping, spatial association, tracking and lifecycle mechanisms maintain the registry. Existing cached visual attributes support identification.
+Existing segmentation, grouping, spatial association, tracking and lifecycle mechanisms maintain the registry. A physical component ID maps to one color-level tracking state. Matching descriptors share the registered position, observed displacement and identity; descriptor evaluation can be refreshed independently when descriptor definitions or component visual attributes change.
 
 Components are extracted once per required colour and affected region. Unchanged components retain their records and associations; moved or changed components receive updated geometry or visual attributes. New components enter the registry, disappeared components update their lifecycle state, and reappearing components can recover their identity through existing association mechanisms. Periodic full-frame reconciliation maintains consistency.
 
