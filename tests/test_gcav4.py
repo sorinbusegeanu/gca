@@ -59,6 +59,40 @@ def test_detector_applies_absolute_and_relative_component_area_thresholds():
     assert Detector().detect(larger_frame, ("green", None, None), now=1.0) == []
 
 
+def test_lightweight_color_only_extraction_skips_unused_shape_geometry(monkeypatch):
+    frame = np.zeros((120, 160, 3), np.uint8)
+    cv2.circle(frame, (45, 60), 8, (0, 255, 0), -1)
+    cv2.rectangle(frame, (100, 50), (118, 62), (0, 255, 0), -1)
+
+    def unexpected_shape_geometry(*_args, **_kwargs):
+        raise AssertionError("lightweight color-only extraction must not calculate shape geometry")
+
+    original_shape_features = Detector._shape_features_from_mask
+    monkeypatch.setattr(Detector, "_shape_features_from_mask",
+        staticmethod(unexpected_shape_geometry))
+    detector = Detector()
+    detected = detector.detect(frame, ("green", None, None), now=1.0,
+        observation_id="lightweight-color-only", track=False)
+
+    assert [item.bbox for item in detected] == [
+        (100, 50, 19, 13), (37, 52, 17, 17)]
+    assert all(item.component_id is None for item in detected)
+    assert all(item.confidence == pytest.approx(1.0) for item in detected)
+    assert all(item.observation_id == "lightweight-color-only" and
+        item.source_observation_id == "lightweight-color-only" and
+        item.detected_at == pytest.approx(1.0) for item in detected)
+
+    monkeypatch.setattr(Detector, "_shape_features_from_mask",
+        staticmethod(original_shape_features))
+    profile = {"p03_calls": []}
+    shaped = detector.detect(frame, ("green", "round", "small"), now=1.0,
+        observation_id="lightweight-color-only", pipeline_profile=profile)
+
+    assert {item.bbox for item in shaped} == {
+        (100, 50, 19, 13), (37, 52, 17, 17)}
+    assert profile["p03_calls"][0]["component_cache_hit"] is True
+
+
 def test_retained_blarglike_panel_uses_18_pixel_area_floor():
     from pathlib import Path
 
@@ -1204,14 +1238,14 @@ def test_player_does_not_localize_an_untracked_singleton_without_action_evidence
     hud_candidate = Object(371, (63.5, 24.5), 18.0, .79,
         displacement=(-.1, -27.3), bbox=(55, 16, 18, 17), component_id=1000000371)
 
-    assert controller._player([hud_candidate], ()) is None
+    assert controller._player([hud_candidate], (), frame_shape=(720, 1280, 3)) is None
     assert controller.track_component_id is None
 
     controller.observation_id = "hud-stationary"
     controller.now = 1.1
     stationary_hud = Object(371, (63.5, 24.5), 18.0, .81,
         displacement=(0.0, 0.0), bbox=(55, 16, 18, 17), component_id=1000000371)
-    assert controller._player([stationary_hud], ()) is None
+    assert controller._player([stationary_hud], (), frame_shape=(720, 1280, 3)) is None
     assert controller.track_component_id is None
 
 
@@ -1397,6 +1431,26 @@ def test_incremental_detector_reuses_shape_and_appearance_for_stable_components(
 
     assert geometry_calls == []
     assert appearance_calls == []
+
+
+def test_full_frame_shape_filter_avoids_discarded_component_geometry(monkeypatch):
+    frame = np.zeros((240, 320, 3), np.uint8)
+    cv2.circle(frame, (90, 100), 10, (0, 255, 0), -1)
+    original = Detector._component_shape_features
+    calls = []
+
+    def count_discarded_geometry(labels, index, stats_row):
+        calls.append(index)
+        return original(labels, index, stats_row)
+
+    monkeypatch.setattr(Detector, "_component_shape_features",
+        staticmethod(count_discarded_geometry))
+
+    detected = Detector().detect(frame, ("green", "round", "small"),
+        now=1.0, incremental=False)
+
+    assert len(detected) == 1
+    assert calls == []
 
 
 def test_incremental_descriptor_views_are_stored_in_component_registry():
@@ -1599,20 +1653,20 @@ def test_detector_reuses_component_geometry_and_appearance_features(monkeypatch)
     expected = [reference.detect(frame, descriptor, now=1.0)
         for descriptor in descriptors]
     shared = Detector()
-    original_geometry = Detector._component_shape_features
+    original_geometry = Detector._shape_features_from_mask
     original_appearance = Detector._appearance_features
     geometry_calls = []
     appearance_calls = []
 
-    def count_geometry(labels, index, stats_row):
-        geometry_calls.append(index)
-        return original_geometry(labels, index, stats_row)
+    def count_geometry(component, *, area=None):
+        geometry_calls.append(component.shape)
+        return original_geometry(component, area=area)
 
     def count_appearance(bgr, bbox):
         appearance_calls.append(tuple(bbox))
         return original_appearance(bgr, bbox)
 
-    monkeypatch.setattr(Detector, "_component_shape_features",
+    monkeypatch.setattr(Detector, "_shape_features_from_mask",
         staticmethod(count_geometry))
     monkeypatch.setattr(Detector, "_appearance_features",
         staticmethod(count_appearance))
@@ -12271,7 +12325,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.132-GCA-Starter"
+    assert label == "V4.5.135-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

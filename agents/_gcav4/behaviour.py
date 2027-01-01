@@ -956,10 +956,17 @@ class BehaviourController:
             retained_identity = self.track_component_id
             if retained_identity is None and self.track_id is not None:
                 retained_identity = self.track_id
-            if retained_identity is None and self.last_descriptor_action_alignment < .45:
-                # A lone colour/shape/size match can be a stationary HUD mark.
-                # Establish the first identity only after the correlated-action
-                # path above has supplied movement evidence.
+            frame_height = (int(frame_shape[0]) if frame_shape is not None else 0)
+            top_edge_hud_candidate = (frame_height > 0 and
+                objects[0].bbox is not None and
+                float(objects[0].bbox[1] + objects[0].bbox[3]) <=
+                    .08 * frame_height)
+            if (retained_identity is None and top_edge_hud_candidate and
+                    self.last_descriptor_action_alignment < .45):
+                # A stationary singleton in the screen's top status band is
+                # not sufficient to establish the player identity. The
+                # action-correlated path above can still localize a real player
+                # that occupies the same region.
                 return None
             if retained_identity is not None and identity != retained_identity:
                 # A single surviving descriptor candidate is not proof that it

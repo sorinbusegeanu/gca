@@ -2989,7 +2989,8 @@ class Detector:
                                grouped_components=None, source_dimensions=None,
                                coordinate_scale=(1.0, 1.0),
                                source_geometry_mask=None,
-                               source_component_labels=None):
+                               source_component_labels=None,
+                               calculate_shape_features=True):
         colour, shape, size = descriptor
         source_width, source_height = (source_dimensions or (width, height))
         scale_x, scale_y = map(float, coordinate_scale)
@@ -3013,8 +3014,6 @@ class Detector:
                 mask = cv2.resize(np.asarray(mask, dtype=np.uint8),
                     (source_shape[1], source_shape[0]),
                     interpolation=cv2.INTER_NEAREST)
-            if scale_x == 1.0 and scale_y == 1.0:
-                self._component_shape_features(labels, index, stats[index])
             return self._shape_features_from_mask(mask,
                 area=int(np.count_nonzero(mask)))
 
@@ -3051,23 +3050,27 @@ class Detector:
                     int(round((y + int(offset_y)) * scale_y)),
                     max(1, int(round(box_width * scale_x))),
                     max(1, int(round(box_height * scale_y))))
-                fragment_mask = labels[y:y + box_height, x:x + box_width] == index
-                geometry_digest = hashlib.blake2b(np.packbits(
-                    fragment_mask).tobytes(), digest_size=8).digest()
-                geometry_key = (colour, source_bbox_key, area, geometry_digest)
-                geometry = (geometry_cache.get(index) or
-                    self._component_geometry_cache.get(geometry_key))
-                if geometry is None:
-                    geometry = source_geometry(fragment_mask.astype(np.uint8),
-                        source_bbox_key)
-                    geometry_cache[index] = geometry
-                    self._component_geometry_cache[geometry_key] = geometry
-                    if len(self._component_geometry_cache) > 8192:
-                        self._component_geometry_cache.pop(next(iter(
-                            self._component_geometry_cache)))
-                else:
-                    geometry_cache[index] = geometry
-                if registry_row is not None:
+                geometry = ()
+                if calculate_shape_features:
+                    fragment_mask = labels[y:y + box_height,
+                        x:x + box_width] == index
+                    geometry_digest = hashlib.blake2b(np.packbits(
+                        fragment_mask).tobytes(), digest_size=8).digest()
+                    geometry_key = (colour, source_bbox_key, area,
+                        geometry_digest)
+                    geometry = (geometry_cache.get(index) or
+                        self._component_geometry_cache.get(geometry_key))
+                    if geometry is None:
+                        geometry = source_geometry(fragment_mask.astype(
+                            np.uint8), source_bbox_key)
+                        geometry_cache[index] = geometry
+                        self._component_geometry_cache[geometry_key] = geometry
+                        if len(self._component_geometry_cache) > 8192:
+                            self._component_geometry_cache.pop(next(iter(
+                                self._component_geometry_cache)))
+                    else:
+                        geometry_cache[index] = geometry
+                if registry_row is not None and calculate_shape_features:
                     attributes = record.setdefault(
                         "visual_attributes", {})
                     previous_geometry = attributes.get("shape_features")
@@ -3687,7 +3690,9 @@ class Detector:
                             int(round(height * source_scale_y))),
                         coordinate_scale=coordinate_scale_pair,
                         source_geometry_mask=source_geometry_mask,
-                        source_component_labels=source_component_labels))
+                        source_component_labels=source_component_labels,
+                        calculate_shape_features=(track or shape is not None or
+                            size is not None)))
                     for row in candidates:
                         candidate_origins.setdefault(row[4], {
                             "source_observation_id": observation_id,
@@ -3755,7 +3760,9 @@ class Detector:
                     int(round(height * source_scale_y))),
                 coordinate_scale=coordinate_scale_pair,
                 source_geometry_mask=source_geometry_mask,
-                source_component_labels=source_component_labels)
+                source_component_labels=source_component_labels,
+                calculate_shape_features=(track or shape is not None or
+                    size is not None))
             candidate_origins = {row[4]: {"source_observation_id": observation_id,
                 "detected_at": now} for row in candidates}
             if detector_profile is not None and filter_profile is not None:

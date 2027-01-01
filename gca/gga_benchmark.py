@@ -10475,4 +10475,28 @@ _VERSION_EXECUTION_PROFILES["V4.5.132-GCA-Starter"] = {
         + "; V4.5.132 reuses source-resolution component labels across descriptor and changed-region evaluation"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.132"}
+_VERSION_EXECUTION_PROFILES["V4.5.133-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.132-GCA-Starter"],
+    "starter_version": "V4.5.133",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.132-GCA-Starter"]["profile_description"]
+        + "; V4.5.133 requires action evidence before accepting an untracked singleton in the top status band as the player"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V4.5.134-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.133-GCA-Starter"],
+    "starter_version": "V4.5.134",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.133-GCA-Starter"]["profile_description"]
+        + "; V4.5.134 skips unused shape geometry in lightweight color-only extraction"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V4.5.135-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.134-GCA-Starter"],
+    "starter_version": "V4.5.135",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.134-GCA-Starter"]["profile_description"]
+        + "; V4.5.135 removes a discarded duplicate component-shape calculation"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.135"}
