@@ -40,17 +40,18 @@ def _canonical_indicator_identifier(name):
     return str(name or "").strip().casefold()
 
 
-def _target_resource_names(descriptor, associations=()):
+def _target_resource_names(descriptor, associations=(), *, class_id=None):
     """Return indicator names explicitly associated with a target descriptor."""
     target = {key: value for key, value in zip(("colour", "shape", "size"), descriptor or ())}
     return {str(row.get("resource_indicator", "")).strip().casefold()
              for row in associations if isinstance(row, dict) and
-             all(row.get("target", {}).get(key) == value for key, value in target.items())}
+             (row["class_id"] == class_id if row.get("class_id") else
+              all(row.get("target", {}).get(key) == value for key, value in target.items()))}
 
 
-def _target_resource_increased(descriptor, resource_changes, associations=()):
+def _target_resource_increased(descriptor, resource_changes, associations=(), *, class_id=None):
     """Match positive measurement deltas to an LLM-associated target descriptor."""
-    names = _target_resource_names(descriptor, associations)
+    names = _target_resource_names(descriptor, associations, class_id=class_id)
     for name, value in resource_changes.items():
         if (str(name).strip().casefold() in names and isinstance(value, (int, float))
                 and not isinstance(value, bool) and value > 0):
@@ -108,7 +109,10 @@ class Movement:
 
 
 class BehaviourController:
-    def __init__(self):
+    def __init__(self, *, advanced_prediction=True, graph_recovery_enabled=True):
+        self.advanced_prediction = advanced_prediction
+        self.graph_recovery_enabled = graph_recovery_enabled
+        self.navigation_graph_active = False
         self.stage_verification_window_s = 130.0
         self.detector = Detector()
         self.candidate_frame = None
@@ -302,7 +306,10 @@ class BehaviourController:
                     row.get("keys", ()))), maxlen=self.blocked_transition_history.maxlen)
             self.frontier_visits = {edge: visits for edge, visits in
                 self.frontier_visits.items() if not changed_movement_keys.intersection(edge[1])}
-            self._rebuild_navigation_graph()
+            if self.navigation_graph_active or self.navigation_graph:
+                self._rebuild_navigation_graph()
+            else:
+                self._reindex_reactive_navigation()
             self.navigation_plan = {"mode": "reactive", "keys": None, "route": ()}
         self.strategy = strategy
         next_sequence = strategy.get("behaviour_sequence", [])
@@ -1485,6 +1492,12 @@ class BehaviourController:
         return next((_descriptor(row["target"]) for row in
             (self.strategy or {}).get("guidance", ()) if row.get("class_id") == key), ())
 
+    def perception_requirements_key(self):
+        rows, localize = self._active_perception_requirements()
+        return (localize, (self.strategy or {}).get("player") if localize else None,
+            tuple((row["behaviour"], row.get("class_id"), _descriptor(row["target"]),
+                row.get("priority"), row.get("action_name")) for row in rows))
+
     def _active_perception_requirements(self):
         """Derive visual work from the current stage and applicable guidance."""
         stage = self._active_behaviour_stage(evaluate_conditions=False)
@@ -1492,7 +1505,8 @@ class BehaviourController:
         if stage is None:
             for row in guidance:
                 binding = self._action_binding(row.get("action_name") or row["behaviour"])
-                if not (binding.get("key") or binding.get("mouse_button")):
+                if (self._spatial_stage(row) and not binding.get("mouse_button") or
+                        not (binding.get("key") or binding.get("mouse_button"))):
                     return guidance, True
             return guidance, False
         target = stage.get("target")
@@ -1505,10 +1519,12 @@ class BehaviourController:
                 rows.append({"behaviour": "condition", "target": condition["target"],
                     "priority": 0.0, "class_id": condition.get("class_id")})
         binding = self._action_binding(stage.get("action_name") or stage["behaviour"])
-        requires_player = ((stage["behaviour"] != "wait" and
-            not (binding.get("key") or binding.get("mouse_button"))) or any(condition["kind"] in {"distance", "relative_position"}
+        requires_player = (self._spatial_stage(stage) or
+            (stage["behaviour"] in {"attack", "interact"} and target and
+                not (binding.get("key") or binding.get("mouse_button"))) or
+            any(condition["kind"] in {"distance", "relative_position"}
                 for condition in conditions))
-        if target or conditions:
+        if conditions or (target and not self._spatial_stage(stage)):
             rows.extend(row for row in guidance
                 if _descriptor(row["target"]) != _descriptor(target) and any(
                     self._action_binding(row.get("action_name") or row["behaviour"]).get(field)
@@ -1649,13 +1665,14 @@ class BehaviourController:
         height, width = frame.shape[:2]
         self.viewport = width, height
         context = self._current_perception_context or {}
+        camera_required = (decoded_frame is None or localization_eligible or
+            any(row["target"]["colour"] == "gray" for row in guidance_rows))
         if (context.get("frame") is not frame or context.get("token") !=
                 (self.observation_id, now)):
             camera_started_at = (time.perf_counter()
                 if operation_timings_ms is not None else None)
             gray = np.asarray(decoded_frame.gray) if decoded_frame is not None else None
-            if (decoded_frame is None or localization_eligible or
-                    any(row["target"]["colour"] == "gray" for row in guidance_rows)):
+            if camera_required:
                 p02_profile = (pipeline_profile.setdefault("p02", {})
                     if pipeline_profile is not None else None)
                 gray = self._estimate_camera_motion(frame, profile=p02_profile, gray=gray)
@@ -1671,9 +1688,16 @@ class BehaviourController:
                 cv2.cvtColor(frame, cv2.COLOR_BGR2HSV))
             context = {"frame": frame, "hsv": hsv, "token": (self.observation_id, now),
                 "component_cache": {}, "template_mask_cache": {}, "detections": {},
-                "template_gray_cache": {id(frame): gray}, "appearance_cache": {}}
+                "template_gray_cache": {id(frame): gray}, "appearance_cache": {},
+                "camera_processed": camera_required}
             self._current_perception_context = context
             record_operation("descriptor_detection_ms", descriptor_started_at)
+        if camera_required and not context["camera_processed"]:
+            camera_started_at = time.perf_counter() if operation_timings_ms is not None else None
+            self._estimate_camera_motion(frame, gray=context["template_gray_cache"][id(frame)])
+            self.detector.camera_displacement = self.environment_displacement
+            context["camera_processed"] = True
+            record_operation("camera_motion_ms", camera_started_at)
         if not self._navigation_coordinates_stable() and (
                 self.navigation_graph or self.blocked or self.movement_transitions):
             self._reset_navigation()
@@ -1794,6 +1818,17 @@ class BehaviourController:
             self._motion_result_observation_token = None
             self._motion_result_observation_value = None
         detections = context["detections"]
+        appearance_required = set()
+        if decoded_frame is None or localization_eligible:
+            appearance_required.update(_descriptor(row["target"]) for row in guidance_rows)
+            if player_descriptor is not None:
+                appearance_required.add(player_descriptor)
+        classes_by_descriptor = {}
+        for row in self.strategy.get("guidance", ()):
+            if row.get("class_id"):
+                classes_by_descriptor.setdefault(_descriptor(row["target"]), set()).add(row["class_id"])
+        appearance_required.update(descriptor for descriptor, classes in classes_by_descriptor.items()
+            if len(classes) > 1)
         detector_duration_ms = 0.0
         detector_timing_kwargs = (
             {"operation_timings_ms": operation_timings_ms}
@@ -1802,7 +1837,9 @@ class BehaviourController:
         def detect(descriptor):
             nonlocal detector_duration_ms
             identity = _descriptor(descriptor)
-            if identity not in detections:
+            need_appearance = identity in appearance_required
+            appearance_ready = context.setdefault("detection_appearance_ready", set())
+            if identity not in detections or need_appearance and identity not in appearance_ready:
                 detection_started_at = time.perf_counter()
                 detect_kwargs = {"now": now, "observation_id": self.observation_id,
                     "component_cache": component_cache,
@@ -1810,11 +1847,15 @@ class BehaviourController:
                     "template_gray_cache": template_gray_cache,
                     "appearance_cache": appearance_cache,
                     **detector_timing_kwargs}
+                if not need_appearance:
+                    detect_kwargs["include_appearance_signature"] = False
                 if pipeline_profile is not None:
                     detect_kwargs.update(pipeline_profile=pipeline_profile,
                         profile_stage="p03")
                 detections[identity] = self.detector.detect(frame, identity, hsv=hsv,
                     **detect_kwargs)
+                if need_appearance:
+                    appearance_ready.add(identity)
                 detector_duration_ms += (time.perf_counter() - detection_started_at) * 1000
                 record_operation("descriptor_detection_ms", detection_started_at)
             return detections[identity]
@@ -2090,6 +2131,7 @@ class BehaviourController:
         if self.player is not None:
             self.last_player_point = self.player.point
         if (self.player is not None and self.player.confidence >= DESCRIPTOR_CONFIDENCE_MIN
+                and self.navigation_graph_active
                 and localization_eligible and self._navigation_coordinates_stable()):
             self._remember_position(self.player.point)
         record_operation("player_localization_ms", localization_started_at)
@@ -2165,10 +2207,13 @@ class BehaviourController:
             if operation_timings_ms is not None else None)
         self.visible = self._deduplicate_visible_targets(
             [row for row in grouped_targets if row[0] != "condition"])
+        objects_by_descriptor = {}
         for _, descriptor, objects, _ in grouped_targets:
-            bucket = self._visible_objects_by_descriptor.setdefault(descriptor, [])
-            if not bucket:
-                self._visible_objects_by_descriptor[descriptor] = objects
+            bucket = objects_by_descriptor.setdefault(descriptor, {})
+            for obj in objects:
+                bucket.setdefault((_component_id(obj), obj.semantic_class_id), obj)
+        self._visible_objects_by_descriptor = {
+            descriptor: list(objects.values()) for descriptor, objects in objects_by_descriptor.items()}
         self.environment_regions = tuple(self.detector.environment_regions.values())
         record_operation("object_deduplication_ms", deduplication_started_at)
         current_target_by_component = {}
@@ -2736,6 +2781,34 @@ class BehaviourController:
                     self.pending.confirmed_at is not None and
                     self.strategy["controls"]["motion"] == "discrete")
 
+    def _target_retry_eligible(self, kind, descriptor, obj):
+        identity = _target_identity(kind, descriptor, obj)
+        if self.target_failures.get(identity, 0) < TARGET_RESELECTION_FAILURES:
+            return True
+        failed_point = self.target_failure_positions.get(identity)
+        if (failed_point is not None and not obj.reused_unchanged and
+                dist(failed_point, obj.point) >= max(4.0, obj.size * .5)):
+            self.target_failures.pop(identity, None)
+            self.target_failure_positions.pop(identity, None)
+            return True
+        return False
+
+    @staticmethod
+    def _guidance_matches(row, kind, descriptor, class_id):
+        if row.get("behaviour") != kind:
+            return False
+        if row.get("class_id"):
+            return row["class_id"] == class_id
+        return _descriptor(row.get("target")) == descriptor
+
+    def _target_guidance(self, kind, descriptor, obj):
+        return next((row for row in (self.strategy or {}).get("guidance", ())
+            if self._guidance_matches(row, kind, descriptor, obj.semantic_class_id)), {})
+
+    @staticmethod
+    def _spatial_stage(stage):
+        return stage["behaviour"] in {"approach", "collect", "avoid"}
+
     def targets(self):
         player = self.player if (self.player is not None and
             self.player.confidence >= DESCRIPTOR_CONFIDENCE_MIN) else None
@@ -2766,51 +2839,41 @@ class BehaviourController:
             self.behaviour_sequence_state[self.behaviour_sequence_index]["state"] = "running"
         candidates = []
         for kind, identity, detected, priority in self.visible:
-            if player is None:
-                guidance = next((row for row in (self.strategy or {}).get("guidance", ())
-                    if row["behaviour"] == kind and _descriptor(row["target"]) == identity), {})
-                binding = self._action_binding((stage or {}).get("action_name") or
-                    guidance.get("action_name") or kind)
-                if not (binding.get("key") or binding.get("mouse_button")):
-                    continue
-            if self._stage_suppresses_target(kind, identity):
-                continue
-            if stage is not None and (kind, identity) != (stage["behaviour"],
-                    _descriptor(stage["target"])):
-                continue
-            if stage is not None and stage.get("class_id"):
-                detected = [obj for obj in detected if obj.semantic_class_id == stage["class_id"]]
-            detected = [obj for obj in detected if obj.confidence >= DESCRIPTOR_CONFIDENCE_MIN]
-            if not detected:
-                continue
-            # Failure history selects recovery behaviour. A visible target stays
-            # actionable so the CPU can continue recovery while close to it.
-            objects = [obj for obj in detected
-                       if _target_identity(kind, identity, obj) not in self.resolved_targets]
-            if not objects:
-                continue
-            priority = self._effective_priority(identity, priority)
-            for target in objects:
-                if target.semantic_behaviour is not None and target.semantic_behaviour != kind:
+            for target in detected:
+                class_id = target.semantic_class_id
+                if (target.confidence < DESCRIPTOR_CONFIDENCE_MIN or
+                        (target.semantic_behaviour is not None and target.semantic_behaviour != kind) or
+                        (stage is not None and not self._guidance_matches(stage, kind, identity, class_id)) or
+                        self._stage_suppresses_target(kind, identity, class_id)):
                     continue
                 target_identity = _target_identity(kind, identity, target)
+                if target_identity in self.resolved_targets or not self._target_retry_eligible(
+                        kind, identity, target):
+                    continue
+                if player is None:
+                    guidance = self._target_guidance(kind, identity, target)
+                    binding = self._action_binding((stage or {}).get("action_name") or
+                        target.semantic_action or guidance.get("action_name") or kind)
+                    if not (binding.get("key") or binding.get("mouse_button")):
+                        continue
                 failures = self.target_failures.get(target_identity, 0)
                 target_priority = (target.semantic_priority if
                     target.semantic_priority is not None else priority)
                 candidates.append((kind, identity, target, target_priority, failures))
-        if not candidates:
+        eligible = candidates
+        if not eligible:
+            self.selected_target = None
+            self.selected_target_point = None
+            self.selected_target_size = 0.0
             return ()
-        eligible = [row for row in candidates
-            if row[4] < TARGET_RESELECTION_FAILURES] or candidates
         selected = next((row for row in eligible if self.selected_target ==
             _target_identity(row[0], row[1], row[2])), None)
         target_distances = {id(row[2]):
             (self._geometry_distance_for_observation(player.point, row[2],
                 player.size * .5) if player is not None else 0.0) for row in eligible}
-        best = max(eligible, key=lambda row: (row[3], self._critical_resource(row[1]),
-            -target_distances[id(row[2])], -row[4]))
-        if selected is None or (best[3], self._critical_resource(best[1])) > (
-                selected[3], self._critical_resource(selected[1])):
+        best = max(eligible, key=lambda row: (row[3], self._critical_resource(row[1], row[2].semantic_class_id),
+            -row[4], -target_distances[id(row[2])]))
+        if selected is None:
             selected = best
             self.selected_target = _target_identity(selected[0], selected[1], selected[2])
             self.selected_target_point = selected[2].point
@@ -2820,8 +2883,8 @@ class BehaviourController:
             self.selected_target_size = selected[2].size
         ordered = [selected]
         ordered.extend(sorted((row for row in eligible if row is not selected),
-            key=lambda row: (row[3], self._critical_resource(row[1]),
-                -target_distances[id(row[2])], -row[4]), reverse=True))
+            key=lambda row: (row[3], self._critical_resource(row[1], row[2].semantic_class_id),
+                -row[4], -target_distances[id(row[2])]), reverse=True))
         return tuple(row[:4] for row in ordered)
 
     def _action_binding(self, name):
@@ -2852,12 +2915,14 @@ class BehaviourController:
                 return {**step, "keys": [], "mouse_buttons": [], "mouse_position": None,
                     "wait": True, "stage_id": stage["id"],
                     "duration_ms": stage.get("duration_ms", 200)}, ("wait",), ()
-            if stage.get("action_name") or kind in {"attack", "interact", "shoot"}:
+            if not self._spatial_stage(stage) and (stage.get("action_name") or
+                    kind in {"attack", "interact", "shoot"}):
                 objects = [obj for _, descriptor, rows, _ in self.visible
                     if descriptor == identity for obj in rows
                     if obj.confidence >= DESCRIPTOR_CONFIDENCE_MIN and
                         (not stage.get("class_id") or obj.semantic_class_id == stage["class_id"]) and
-                        _target_identity(kind, descriptor, obj) not in self.resolved_targets]
+                        _target_identity(kind, descriptor, obj) not in self.resolved_targets and
+                        self._target_retry_eligible(kind, descriptor, obj)]
                 target = max(objects, key=lambda obj: obj.confidence, default=None)
                 if identity is None or target is not None:
                     changed = self._direct_step(step, binding, target)
@@ -2869,18 +2934,18 @@ class BehaviourController:
         if self.player is not None and self.player.confidence >= DESCRIPTOR_CONFIDENCE_MIN:
             return step, (), ()
         candidates = []
-        guidance = self.strategy.get("guidance", ())
         for kind, identity, objects, priority in self.visible:
-            if ((stage is not None and identity == _descriptor(stage.get("target"))) or
-                    self._stage_suppresses_target(kind, identity)):
-                continue
-            row = next((item for item in guidance if item["behaviour"] == kind and
-                _descriptor(item["target"]) == identity), {})
             for obj in objects:
+                class_id = obj.semantic_class_id
+                if ((stage is not None and self._guidance_matches(stage, kind, identity, class_id)) or
+                        self._stage_suppresses_target(kind, identity, class_id)):
+                    continue
+                row = self._target_guidance(kind, identity, obj)
                 name = obj.semantic_action or row.get("action_name") or kind
                 if (obj.confidence < DESCRIPTOR_CONFIDENCE_MIN or
                         _target_identity(kind, identity, obj) in self.resolved_targets or
-                        self._stage_action_exhausted(kind, identity, name)):
+                        self._stage_action_exhausted(kind, identity, name, class_id) or
+                        not self._target_retry_eligible(kind, identity, obj)):
                     continue
                 changed = self._direct_step(step, self._action_binding(name), obj)
                 if changed is not None and priority > 0:
@@ -2927,7 +2992,11 @@ class BehaviourController:
         if state["state"] in {"running", "awaiting_verification"}:
             success_conditions = stage.get("success_conditions", ())
             verification_ready = (state["state"] != "awaiting_verification" or
-                state.get("verification_received"))
+                state.get("verification_received") or
+                (self._spatial_stage(stage) and
+                    self.action_outcomes.get(str(state.get("last_action_id"))) ==
+                        "input_execution_confirmed" and not any(
+                    condition["kind"] == "objective_progress" for condition in success_conditions)))
             explicit_success = (bool(success_conditions) and verification_ready and
                 all(self._condition_met(condition, action_id=action_id)
                     for condition in success_conditions))
@@ -2937,7 +3006,13 @@ class BehaviourController:
             native_completion = (not success_conditions and state.get("direct") and
                 self.action_outcomes.get(str(action_id)) in {"input_execution_confirmed",
                     "visual_effect_observed", "achievement_confirmed"})
-            if explicit_success or correlated_achievement or native_completion:
+            stage_target_key = stage.get("class_id") or _descriptor(stage.get("target"))
+            target_outcomes = {value for key, value in self.action_target_outcomes.get(
+                str(state.get("last_action_id")), {}).items()
+                if key[:2] == (stage["behaviour"], stage_target_key)}
+            reached_target = (not success_conditions and stage["behaviour"] == "approach" and
+                "reached" in target_outcomes)
+            if explicit_success or correlated_achievement or native_completion or reached_target:
                 state["state"] = "succeeded"
                 self.last_stage_action_id = action_id or self.last_stage_action_id
                 return self._active_behaviour_stage()
@@ -2951,9 +3026,19 @@ class BehaviourController:
             verification_expired = (state["state"] == "awaiting_verification" and
                 state.get("verification_deadline_s") is not None and
                 self.now >= state["verification_deadline_s"])
-            if verified_failure or verification_expired:
+            partial_movement = (self._spatial_stage(stage) and not state.get("direct") and
+                outcome in {"input_execution_confirmed", "visual_effect_observed"} and
+                bool(target_outcomes & {"distance_improved", "temporary_detour"}) and
+                not any(condition["kind"] == "objective_progress" for condition in success_conditions))
+            blocked_movement = (self._spatial_stage(stage) and
+                outcome in {"input_execution_confirmed", "visual_effect_observed"} and
+                bool(target_outcomes & {"blocked_movement", "no_progress", "movement_away", "target_lost"}))
+            if partial_movement or verified_failure or verification_expired or blocked_movement:
                 self.last_stage_action_id = action_id or self.last_stage_action_id
-                if state.get("attempts", 0) >= stage["max_attempts"]:
+                if partial_movement:
+                    state["attempts"] = max(0, state["attempts"] - 1)
+                    self.behaviour_sequence_attempts[stage["id"]] = state["attempts"]
+                elif state.get("attempts", 0) >= stage["max_attempts"]:
                     state["state"] = "failed"
                     return self._active_behaviour_stage()
                 state["state"] = "pending"
@@ -2964,17 +3049,16 @@ class BehaviourController:
                 state["verification_outcome"] = None
         return stage
 
-    def _stage_action_exhausted(self, kind, identity, action_name):
+    def _stage_action_exhausted(self, kind, identity, action_name, class_id=None):
         stage = self._active_behaviour_stage()
         index = self.behaviour_sequence_index
         if (stage is None or index >= len(self.behaviour_sequence_state) or
-                stage["behaviour"] != kind or _descriptor(stage["target"]) != identity or
+                not self._guidance_matches(stage, kind, identity, class_id) or
                 (action_name and stage.get("action_name") != action_name)):
-            if self._active_stage_replaces_failed_target(stage, kind, identity):
+            if (stage is not None and self._guidance_matches(stage, kind, identity, class_id)):
                 return False
             return any(state.get("state") == "failed" and
-                failed_stage.get("behaviour") == kind and
-                _descriptor(failed_stage["target"]) == identity and action_name and
+                self._guidance_matches(failed_stage, kind, identity, class_id) and action_name and
                 failed_stage.get("action_name") == action_name
                 for failed_stage, state in zip(
                     (self.strategy or {}).get("behaviour_sequence", ()),
@@ -2984,16 +3068,15 @@ class BehaviourController:
             (state.get("state") == "running" and
              state.get("attempts", 0) >= stage["max_attempts"]))
 
-    def _stage_suppresses_target(self, kind, identity):
+    def _stage_suppresses_target(self, kind, identity, class_id=None):
         stage = self._active_behaviour_stage()
         index = self.behaviour_sequence_index
         if (stage is None or index >= len(self.behaviour_sequence_state) or
-                stage["behaviour"] != kind or _descriptor(stage["target"]) != identity):
-            if self._active_stage_replaces_failed_target(stage, kind, identity):
+                not self._guidance_matches(stage, kind, identity, class_id)):
+            if (stage is not None and self._guidance_matches(stage, kind, identity, class_id)):
                 return False
             return any(state.get("state") == "failed" and
-                failed_stage.get("behaviour") == kind and
-                _descriptor(failed_stage["target"]) == identity
+                self._guidance_matches(failed_stage, kind, identity, class_id)
                 for failed_stage, state in zip(
                     (self.strategy or {}).get("behaviour_sequence", ()),
                     self.behaviour_sequence_state))
@@ -3001,11 +3084,6 @@ class BehaviourController:
         return (state.get("state") in {"awaiting_verification", "failed"} or
             (state.get("state") not in {"succeeded", "skipped"} and
              state.get("attempts", 0) >= stage["max_attempts"]))
-
-    @staticmethod
-    def _active_stage_replaces_failed_target(stage, kind, identity):
-        return (stage is not None and stage.get("behaviour") == kind and
-            _descriptor(stage["target"]) == identity)
 
     def _condition_met(self, condition, *, action_id=None):
         kind, operator, expected = condition["kind"], condition["operator"], condition["value"]
@@ -3044,8 +3122,9 @@ class BehaviourController:
                 descriptor = _descriptor(condition["target"])
                 matching = [value for (_behaviour, identity, _target_id), value in
                     self.action_target_outcomes.get(str(action_id), {}).items()
-                    if (identity == descriptor or isinstance(identity, str) and
-                        self._identity_descriptor((_behaviour, identity, _target_id)) == descriptor)]
+                    if (identity == condition["class_id"] if condition.get("class_id") else
+                        (identity == descriptor or isinstance(identity, str) and
+                        self._identity_descriptor((_behaviour, identity, _target_id)) == descriptor))]
                 if not matching:
                     return False
                 precedence = {"input_execution_confirmed": 1,
@@ -3092,16 +3171,17 @@ class BehaviourController:
         return self.behaviour_sequence_state[self.behaviour_sequence_index]["state"]
 
     def _effective_priority(self, descriptor, priority):
-        """Return ordinary strategic priority, independent of survival urgency."""
         return priority
 
-    def _critical_resource(self, descriptor):
+    def _critical_resource(self, descriptor, class_id=None):
         """Return temporary survival urgency without rewriting strategic priority."""
         if not self.strategy:
             return False
         descriptor_map = dict(zip(("colour", "shape", "size"), descriptor))
         for association in self.strategy.get("resource_associations", ()):
-            if not isinstance(association, dict) or association.get("target") != descriptor_map:
+            if not isinstance(association, dict) or (
+                    association.get("class_id") != class_id if association.get("class_id")
+                    else association.get("target") != descriptor_map):
                 continue
             threshold = association.get("critical_threshold")
             indicator = str(association.get("resource_indicator", "")).casefold()
@@ -3117,9 +3197,10 @@ class BehaviourController:
         action_ids = set(action_ids)
         associations = self.strategy.get("resource_associations", ()) if self.strategy else ()
         for identity, pending in self.pending_achievement_confirmations.items():
-            kind, _, _target_id = identity
+            kind, semantic, _target_id = identity
             descriptor = self._identity_descriptor(identity)
-            if kind != "collect" or name not in _target_resource_names(descriptor, associations):
+            if kind != "collect" or name not in _target_resource_names(descriptor, associations,
+                    class_id=semantic if isinstance(semantic, str) else None):
                 continue
             if any(action_id in action_ids and evidence.get("target_disappeared_near")
                     for action_id, evidence in pending.items()):
@@ -3161,11 +3242,11 @@ class BehaviourController:
             for row in self._resource_use_estimates(descriptor, resource_changes,
                                                     action_count))
 
-    def _resource_use_estimates(self, descriptor, resource_changes, action_count):
+    def _resource_use_estimates(self, descriptor, resource_changes, action_count, *, class_id=None):
         if action_count <= 0:
             return []
         names = _target_resource_names(descriptor,
-            self.strategy.get("resource_associations", ()) if self.strategy else ())
+            self.strategy.get("resource_associations", ()) if self.strategy else (), class_id=class_id)
         estimates = []
         for name, change in resource_changes.items():
             normalized = str(name).strip().casefold()
@@ -3209,6 +3290,7 @@ class BehaviourController:
 
     def _reset_navigation(self):
         """Clear episode-specific spatial knowledge, retaining validated step sizes."""
+        self.navigation_graph_active = False
         self.movement_transitions.clear()
         self.movement_lengths = deque((hypot(*effect) for effect in self.effects.values()
             if hypot(*effect) >= 2), maxlen=21)
@@ -3293,7 +3375,17 @@ class BehaviourController:
         previous = self.navigation_cell_size
         if previous is None or abs(previous - cell_size) >= max(2.0, previous * .15):
             self.navigation_cell_size = cell_size
-            self._rebuild_navigation_graph()
+            if self.navigation_graph_active or self.navigation_graph:
+                self._rebuild_navigation_graph()
+            else:
+                self._reindex_reactive_navigation()
+
+    def _reindex_reactive_navigation(self):
+        self.blocked = {self._edge_key(row["origin"], row["keys"]): row["expires"]
+            for row in self.blocked_transition_history if row["expires"] > self.now}
+        self.direction_states = {self._edge_key(row["from_position"], row["keys"]): "traversable"
+            for row in self.movement_transitions}
+        self.direction_states.update(dict.fromkeys(self.blocked, "blocked"))
 
     def _add_graph_transition(self, origin, destination, keys, cost, at):
         source = self._remember_position(origin)
@@ -3580,8 +3672,8 @@ class BehaviourController:
         stable = self._navigation_coordinates_stable()
         if not stable and (self.navigation_graph or self.blocked or self.movement_transitions):
             self._reset_navigation()
-        if (not targets or self.player is None or self.player.confidence < DESCRIPTOR_CONFIDENCE_MIN
-                or not stable or not self.movement_transitions or
+        if (not self.graph_recovery_enabled or not targets or self.player is None or
+                self.player.confidence < DESCRIPTOR_CONFIDENCE_MIN or not stable or not self.movement_transitions or
                 targets[0][2].confidence < DESCRIPTOR_CONFIDENCE_MIN):
             self.navigation_plan = {"mode": "reactive", "keys": None, "route": ()}
             return self.navigation_plan
@@ -3606,6 +3698,15 @@ class BehaviourController:
         stagnant = self.target_failures.get(identity, 0) >= NAVIGATION_RECOVERY_FAILURES
         plan = {"mode": "reactive", "keys": None, "route": (), "target": identity}
         if direct_blocked or stagnant:
+            if not self.navigation_graph_active:
+                self.navigation_graph_active = True
+                if not self.navigation_graph:
+                    blocked_edges = dict(self.blocked)
+                    self._rebuild_navigation_graph()
+                    now_blocked = {edge: expiry for edge, expiry in blocked_edges.items()
+                        if expiry > self.now}
+                    self.blocked.update(now_blocked)
+                    self.direction_states.update(dict.fromkeys(now_blocked, "blocked"))
             route = self._astar_to_target(target, kind)
             if route and len(route) > 1:
                 plan = {"mode": "astar", "keys": self._edge_keys(route[0], route[1]),
@@ -3652,6 +3753,8 @@ class BehaviourController:
         return replace(target, point=point, bbox=bbox, confidence=float(confidence))
 
     def _predict_target_for_observation(self, target, seconds):
+        if not self.advanced_prediction:
+            return target
         key = (id(target), float(seconds), tuple(self.viewport))
         predicted = self._predicted_target_cache.get(key)
         if predicted is None:
@@ -3786,8 +3889,9 @@ class BehaviourController:
             "keys": keys, "displacement": tuple(b - a for a, b in
                 zip(move.origin, destination)), "cost": cost,
             "action_id": move.action_id, "target_ids": target_ids, "at": self.now})
-        self._add_graph_transition(move.origin, destination, keys, cost, self.now)
-        self._mark_repeated_cycles()
+        if self.navigation_graph_active or self.navigation_graph:
+            self._add_graph_transition(move.origin, destination, keys, cost, self.now)
+            self._mark_repeated_cycles()
 
     def _record_blocked_transition(self, move):
         direction = self._expected_direction(move.keys)
@@ -3804,6 +3908,11 @@ class BehaviourController:
             "keys": tuple(sorted(move.keys)), "cost": cost, "at": self.now,
             "expires": self.now + BLOCKED_EDGE_TTL_S}
         self.blocked_transition_history.append(row)
+        if not self.navigation_graph_active:
+            edge = self._edge_key(move.origin, row["keys"])
+            self.direction_states[edge] = "blocked"
+            self.blocked[edge] = row["expires"]
+            return
         width, height = self.viewport
         if width > 1 and height > 1:
             graph_destination = (
@@ -3958,7 +4067,7 @@ class BehaviourController:
                 evidence = self.pending_achievement_confirmations.get(identity, {}).get(
                     action_id, {})
                 resource_names = (_target_resource_names(descriptor,
-                    self.strategy.get("resource_associations", ()) if self.strategy else ())
+                    self.strategy.get("resource_associations", ()) if self.strategy else (), class_id=class_id)
                     if kind == "collect" else set())
                 outcome_names_for_target = _target_outcome_names(
                     kind, descriptor, outcome_associations, class_id=class_id)
@@ -3999,7 +4108,7 @@ class BehaviourController:
                 evidence = self.pending_achievement_confirmations.get(identity, {}).get(
                     action_id, {})
                 matching_names = _target_resource_names(descriptor,
-                    self.strategy.get("resource_associations", ()) if self.strategy else ())
+                    self.strategy.get("resource_associations", ()) if self.strategy else (), class_id=class_id)
                 outcome_names = _target_outcome_names(kind, descriptor, outcome_associations, class_id=class_id)
                 outcome_directions = _target_outcome_directions(kind, descriptor,
                     outcome_associations, class_id=class_id)
@@ -4012,12 +4121,12 @@ class BehaviourController:
                 use_action_count = max((len(indicator_action_ids(name)) for name in
                     matching_names), default=0)
                 resource_use_estimate = (self._resource_use_estimates(descriptor,
-                    unique_resource_changes, use_action_count)
+                    unique_resource_changes, use_action_count, class_id=class_id)
                     if kind == "collect" and evidence.get("target_disappeared_near")
                     else [])
                 resource_increased = (kind == "collect" and (
                     _target_resource_increased(descriptor, unique_resource_changes,
-                        self.strategy.get("resource_associations", ()) if self.strategy else ()) or
+                        self.strategy.get("resource_associations", ()) if self.strategy else (), class_id=class_id) or
                     any(row["sufficient"] and row["exceeds_expected_use"]
                         for row in resource_use_estimate)))
                 associated_changes = {name: value for name, value in indicator_changes.items()
@@ -4097,7 +4206,7 @@ class BehaviourController:
                 elif (kind == "collect" and outcome == "objective_measurement_unconfirmed" and
                         any(str(name).strip().casefold() in _target_resource_names(descriptor,
                             self.strategy.get("resource_associations", ())
-                            if self.strategy else ()) for name in resource_changes)):
+                            if self.strategy else (), class_id=class_id) for name in resource_changes)):
                     failure_key = (request_id, identity)
                     if failure_key not in self.measurement_failed_targets:
                         self.measurement_failed_targets.add(failure_key)
@@ -4286,6 +4395,9 @@ class BehaviourController:
         if keys and self._edge_blocked(origin, keys):
             return (origin,)
         if keys or self.movement_dynamics.get(tuple(keys)):
+            if not self.advanced_prediction:
+                return self.predict_action_trajectory(keys, duration_s, motion="discrete",
+                    origin=origin)
             motion = controls.get("motion") if self.movement_dynamics.get(tuple(keys)) else "discrete"
             return self.predict_action_trajectory(keys, duration_s, motion=motion, origin=origin)
         return (origin,)
@@ -4311,10 +4423,6 @@ class BehaviourController:
             return step, 0.0, 0.0, ()
         origin = self.player.point
         controls = self.strategy["controls"]
-        guidance_actions = {}
-        for guidance_row in self.strategy.get("guidance", ()):
-            guidance_actions.setdefault((guidance_row["behaviour"],
-                _descriptor(guidance_row["target"])), guidance_row.get("action_name"))
         action_bindings = {}
         for action_row in controls.get("actions", ()):
             action_bindings.setdefault(action_row["name"], action_row)
@@ -4402,11 +4510,11 @@ class BehaviourController:
                     gain += float(applied)
             stage = self._active_behaviour_stage()
             stage_action = (stage.get("action_name") if stage is not None and
-                stage["behaviour"] == kind and _descriptor(stage["target"]) == identity
+                self._guidance_matches(stage, kind, identity, target.semantic_class_id)
                 else None)
-            guidance_action = guidance_actions.get((kind, identity))
+            guidance_action = self._target_guidance(kind, identity, target).get("action_name")
             action_name = stage_action or target.semantic_action or guidance_action
-            if self._stage_action_exhausted(kind, identity, action_name):
+            if self._stage_action_exhausted(kind, identity, action_name, target.semantic_class_id):
                 action_name = None
             if action_name and priority > 0 and before <= max(24,
                     (target.size + self.player.size) * .8):
@@ -4444,7 +4552,7 @@ class BehaviourController:
                     gain = max(gain, .55)
                 gain += action_bonus
             confidence = min(self.player.confidence, target.confidence)
-            effectiveness = self.reliability.get((kind, identity), .7)
+            effectiveness = self.reliability.get(_target_identity(kind, identity, target)[:2], .7)
             target_score = priority * gain * confidence * effectiveness
             evaluated.append({"kind": kind, "identity": identity, "target": target,
                 "priority": priority, "gain": gain, "score": target_score,
@@ -4582,8 +4690,8 @@ class BehaviourController:
         if not direct_stage and self.pending is not None:
             target_rows = self.pending.targets
         if (stage is not None and (stage["id"] == direct_stage or
-                any(row[0] == stage["behaviour"] and
-                    row[1] == _descriptor(stage["target"]) for row in target_rows))):
+                any(self._guidance_matches(stage, row[0], row[1], row[2].semantic_class_id)
+                    for row in target_rows))):
             state = self.behaviour_sequence_state[self.behaviour_sequence_index]
             action_matches_stage = (direct_stage == stage["id"] or not stage.get("action_name") or
                 stage["action_name"] in named_action_names)

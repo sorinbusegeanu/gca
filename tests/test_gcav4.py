@@ -2921,6 +2921,7 @@ def test_astar_penalizes_revisited_nodes_when_equal_routes_exist():
 
     cpu = BehaviourController()
     cpu.install(_strategy())
+    cpu.navigation_graph_active = True
     cpu.viewport = (300, 200)
     cpu.player = Object(1, (40, 40), 12, .95, None)
     route = (
@@ -2949,6 +2950,7 @@ def test_repeated_three_edge_transition_cycle_marks_recovery_edges():
 
     cpu = BehaviourController()
     cpu.install(_strategy())
+    cpu.navigation_graph_active = True
     cpu.viewport = (300, 200)
     target = Object(7, (120, 100), 12, .95, None)
     identity = ("collect", ("orange", None, "small"), target.id)
@@ -3088,6 +3090,7 @@ def test_validated_movement_graph_records_cost_and_reset_clears_spatial_knowledg
 
     cpu = BehaviourController()
     cpu.install(_strategy())
+    cpu.navigation_graph_active = True
     cpu.viewport = (300, 200)
     move = Movement(keys=("ArrowRight",), origin=(60, 100), started=1.0,
         targets=(), confidence=.95, last_point=(60, 100),
@@ -3534,8 +3537,8 @@ def test_blocked_movement_is_recorded_as_a_blocked_direction():
     assert cpu.direction_status((100, 100), ("ArrowRight",)) == "blocked"
     attempted = tuple(b + d for b, d in zip(cpu.player.point,
         tuple(value * max(8.0, min(cpu.viewport) * .033) for value in (1, 0))))
-    attempted_cell = cpu._position_cell(attempted)
-    assert cpu.navigation_graph.nodes[attempted_cell]["observed"] is False
+    assert not cpu.navigation_graph
+    assert cpu.blocked_transition_history[-1]["attempted_destination"] == attempted
     assert attempted not in cpu.navigation_positions
 
 
@@ -5137,6 +5140,7 @@ def test_validated_movement_records_location_transition_and_detects_oscillation(
 
     cpu = BehaviourController()
     cpu.install(_strategy())
+    cpu.navigation_graph_active = True
     positions = (150, 160, 150, 160, 150, 160)
     for index, x in enumerate(positions[:-1]):
         next_x = positions[index + 1]
@@ -7509,7 +7513,7 @@ def test_v9_descriptor_and_policy_contract_is_incremental():
 
     schema = response_schema()
     assert set(schema["properties"]) == {"player", "objects", "measurements", "memory",
-        "gameplay_failures", "controls", "gameplay_policy", "behaviour_sequence"}
+        "gameplay_failures", "controls", "gameplay_policy", "behaviour_sequence", "objective_indicators"}
     assert schema["required"] == ["measurements"]
     payload = {"objects": [{"id": "coin", "colour": "yellow", "shape": "round",
         "size": "small",
@@ -7648,8 +7652,8 @@ def test_v9_prompt_separates_stable_game_context_from_dynamic_observation():
     assert "visual descriptor values" in SYSTEM
     assert "candidate" not in SYSTEM.lower()
     assert "bounding box" not in SYSTEM.lower()
-    assert "Report current values for all requested objective indicators" in SYSTEM
-    assert "Use null for unreadable values." in SYSTEM
+    assert "Report values for registered and newly declared indicators" in SYSTEM
+    assert "Use null when a value is unreadable." in SYSTEM
     assert "new, reusable gameplay mechanics and strategic" in SYSTEM
     assert "STRATEGIC PRINCIPLES" in SYSTEM
     assert "scoring objective" in SYSTEM
@@ -7657,7 +7661,7 @@ def test_v9_prompt_separates_stable_game_context_from_dynamic_observation():
     assert "Execution feedback:" in USER and "Screenshots are chronological, newest last." in USER
     assert set(response_schema()["properties"]) == {
         "player", "objects", "measurements", "memory", "gameplay_failures",
-        "controls", "gameplay_policy", "behaviour_sequence"}
+        "controls", "gameplay_policy", "behaviour_sequence", "objective_indicators"}
 
 
 def test_v9_new_classes_require_complete_supported_definitions_but_updates_are_incremental():
@@ -7963,7 +7967,7 @@ def test_v9_measurement_validation_reports_invalid_names_and_values_but_keeps_nu
     schema = response_schema(objective_indicators=[{"name": "health"}, {"name": "armor"}])
     assert set(schema["properties"]["measurements"]["properties"]) == {
         "score", "health", "armor"}
-    assert schema["properties"]["measurements"]["additionalProperties"] is False
+    assert schema["properties"]["measurements"]["additionalProperties"]["anyOf"]
     response = validate({"measurements": {"score": None, "health": True,
         "armor": None, "unconfigured": 4}}, objective_indicators=[
             {"name": "health"}, {"name": "armor"}])
@@ -9107,10 +9111,15 @@ def test_v9_screenshots_sample_during_uncertain_lifecycle_and_refill_before_requ
         strategy.submit(policy, obs(2.1, "new-uncertain-1"), active=False)
         assert [row[1] for row in strategy.frames] == ["new-uncertain-1"]
         strategy.submit(policy, obs(5, "active-before-due"), active=True)
+        assert strategy.inflight is None
+        strategy.submit(policy, obs(6, "active-due"), active=True)
         assert strategy.inflight is not None
         await strategy.inflight
 
-        assert prepared == [["new-uncertain-1", "active-before-due"]]
+        assert len(prepared) == 1
+        assert prepared[0][-1] == "active-due"
+        assert len(prepared[0]) == 2
+        assert not set(prepared[0]) & {"uncertain-1", "uncertain-2"}
 
     asyncio.run(exercise())
 
@@ -10705,7 +10714,7 @@ def test_context_invalidation_keeps_pending_request_single_flight(monkeypatch):
 
         async def prepare_current(*_args, source_observation_id=None, **_kwargs):
             scheduled.append(source_observation_id)
-            return None
+            return (({"parsed": {"measurements": {}}}, .01), 0, (source_observation_id,))
 
         strategy._prepare_and_request = prepare_current
         strategy.submit(policy, SimpleNamespace(t=2.2, observation_id="newer",
@@ -10739,7 +10748,7 @@ def test_unverified_lifecycle_state_does_not_open_strategic_request_gate():
             width=300, height=200, game_name="test", game_rules="rules")))
         policy._start_restart = Lifecycle()
         calls = []
-        policy.strategy.submit = lambda _policy, _observation, *, active: calls.append(active)
+        policy.strategy.publish = lambda _policy, _observation, *, active: calls.append(active)
         policy._harvest_strategic_response = lambda _observation: None
         result = await policy._decide_native(SimpleNamespace(image_bytes=_frame(),
             screenshot_path=None, t=0.0, observation_id="unverified", previous_result=None,
@@ -12253,7 +12262,7 @@ def test_inconsistent_action_motion_is_not_reported_as_correlated_localization()
     assert cpu.tracking_confidence == 1.0
 
 
-def test_higher_priority_guidance_supersedes_selected_target():
+def test_keep_applicable_target_when_other_target_priority_increases():
     from agents._gcav4.behaviour import BehaviourController
 
     cpu = BehaviourController()
@@ -12268,7 +12277,7 @@ def test_higher_priority_guidance_supersedes_selected_target():
     replacement["guidance"][0]["priority"] = 1.0
     replacement["guidance"][1]["priority"] = 0.9
     cpu.install(replacement)
-    assert cpu.targets()[0][0] == "collect"
+    assert cpu.targets()[0][0] == "avoid"
 
 
 def test_action_correlated_motion_disambiguates_player_descriptor_candidates():
@@ -12371,7 +12380,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.137-GCA-Starter"
+    assert label == "V4.5.140-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -13226,7 +13235,7 @@ def test_runtime_strategic_submission_uses_cpu_descriptor_localization():
             snapshots.append((observation.observation_id,
                 policy_arg.strategy._snapshot(policy_arg, observation)))
 
-        policy.strategy.submit = submit
+        policy.strategy.publish = submit
         try:
             await policy.decide(HarnessObservation(1, 1.0, image_bytes=_frame(),
                 observation_id="current-frame", public_info={"width": 300, "height": 200}))
@@ -13531,6 +13540,7 @@ def test_active_policy_keeps_deciding_during_delayed_v9_reply():
         policy._start_restart.observe = lambda *_args, **_kwargs: StartRestartDecision(
             "active", False, reason="active gameplay confirmed")
         policy._strategic_interval_s = 0.1
+        policy._strategic_screenshot_frequency_s = 0.2
 
         def observation(step, previous_action_id=None):
             outcome = (ActionOutcome(program_status="completed",
@@ -15127,3 +15137,54 @@ def test_noop_during_native_program_preserves_original_execution_identity():
     assert completed.program_status == "completed"
     assert completed.execution_events[0]["execution_id"] == "adapter-program"
     assert completed.execution_events[0]["gca_action_id"] == "policy-program"
+
+
+def test_exhausted_target_reenters_selection_when_its_geometry_changes():
+    from dataclasses import replace
+    from agents._gcav4.behaviour import BehaviourController, TARGET_RESELECTION_FAILURES
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.install(_strategy())
+    controller.player = Object(1, (100, 100), 12, .95, None)
+    target = Object(2, (130, 100), 12, .95, None, component_id=2)
+    descriptor = ("orange", None, "small")
+    identity = ("collect", descriptor, 2)
+    controller.target_failures[identity] = TARGET_RESELECTION_FAILURES
+    controller.target_failure_positions[identity] = target.point
+    controller.visible = [("collect", descriptor, [target], .8)]
+
+    assert not controller.targets()
+    moved = replace(target, point=(130, 120))
+    controller.visible = [("collect", descriptor, [moved], .8)]
+
+    assert controller.targets()[0][2] is moved
+    assert identity not in controller.target_failures
+
+
+def test_confirmed_spatial_stage_progress_allows_another_movement_attempt():
+    from agents._gcav4.behaviour import BehaviourController
+
+    controller = BehaviourController()
+    strategy = _strategy()
+    stage = {"id": "reach-pickup", "class_id": "pickup", "behaviour": "approach",
+        "target": {"colour": "orange", "shape": "round", "size": "small"},
+        "start_conditions": [], "success_conditions": [], "interrupt_conditions": [],
+        "max_attempts": 1}
+    strategy["behaviour_sequence"] = [stage]
+    controller.install(strategy)
+    state = controller.behaviour_sequence_state[0]
+    state.update(state="awaiting_verification", attempts=1, last_action_id="move",
+        verification_deadline_s=30)
+    controller.action_outcomes["move"] = "input_execution_confirmed"
+    controller.action_target_outcomes["move"] = {("approach", "pickup", 3): "distance_improved"}
+
+    assert controller._active_behaviour_stage()["id"] == stage["id"]
+    assert state["state"] == "pending" and state["attempts"] == 0
+
+    state.update(state="awaiting_verification", attempts=1, last_action_id="next-move",
+        verification_deadline_s=30)
+    controller.action_outcomes["next-move"] = "input_execution_confirmed"
+    controller.action_target_outcomes["next-move"] = {("approach", "pickup", 3): "reached"}
+    assert controller._active_behaviour_stage() is None
+    assert state["state"] == "succeeded"

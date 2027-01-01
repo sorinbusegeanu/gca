@@ -91,7 +91,8 @@ def test_ambiguous_score_stays_at_policy_level_until_verified():
     cpu._credit_strategic_measurements(result, [{"action_id": "second",
         "achievement_confirmed": True, "attributed_indicator_changes": {"score": 20.}}])
     cpu.explorer.finalize_execution_rewards(now_s=20.)
-    assert cpu.explorer.stats == {action["learning_identity"]: [.1, 1.]}
+    assert cpu.explorer.stats == {level: [.1, 1.]
+        for level in cpu.explorer._learning_levels(action["learning_identity"])}
 
 
 def test_selector_deduplicates_final_actions_and_excludes_infeasible():
@@ -224,3 +225,36 @@ def test_corrected_score_for_same_source_replaces_original_part():
     cpu.explorer.finalize_execution_rewards(now_s=20.)
     assert correction["score_delta"] == 15.
     assert cpu.explorer.stats[action["learning_identity"]] == [.075, 1.]
+
+
+def test_target_reselection_retains_valid_target_and_excludes_failed_targets():
+    from agents._gcav4.behaviour import BehaviourController, TARGET_RESELECTION_FAILURES
+
+    controller = BehaviourController()
+    descriptor = ("orange", None, "small")
+    first = Object(1, (20, 20), 8, .95, None, component_id=1)
+    second = Object(2, (30, 20), 8, .95, None, component_id=2)
+    controller.player = Object(3, (10, 20), 8, .95, None)
+    controller.visible = [("collect", descriptor, [first, second], .5)]
+    controller.selected_target = ("collect", descriptor, 1)
+    assert controller.targets()[0][2] == first
+    controller.target_failures[("collect", descriptor, 1)] = TARGET_RESELECTION_FAILURES
+    assert controller.targets()[0][2] == second
+    controller.target_failures[("collect", descriptor, 2)] = TARGET_RESELECTION_FAILURES
+    assert controller.targets() == ()
+
+
+def test_learning_levels_transfer_general_and_behaviour_evidence():
+    from agents._gcav4.cpu import V4UCBExplorer
+
+    explorer = V4UCBExplorer()
+    signature = ("press_keys", ("d",), (), None, 0, 200)
+    first = signature, ("gather", (("collect", "ore"),))
+    second = signature, ("gather", (("collect", "fuel"),))
+    unrelated = signature, ("evade", (("avoid", "enemy"),))
+    general, behaviour, _ = explorer._learning_levels(first)
+    assert explorer._learning_levels(second)[:2] == (general, behaviour)
+    assert explorer._learning_levels(unrelated)[0] == general
+    explorer.stats[general] = [.4, 2.]
+    explorer.stats[behaviour] = [1.4, 2.]
+    assert explorer._ucb_value(second, 2) > explorer._ucb_value(unrelated, 2)

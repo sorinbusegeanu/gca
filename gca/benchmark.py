@@ -537,6 +537,12 @@ def parser() -> argparse.ArgumentParser:
                         help="V4 maximum screenshots per strategic request (default: 4)")
     result.add_argument("--wait-llm-call", type=float, default=10.0,
                         help="seconds to wait after confirmed gameplay handoff before the first V4 strategic request (default: 10)")
+    result.add_argument("--v4-architecture-variant", choices=("E01", "E02", "E03"),
+        help="Compare V4 Full (E01), Lightweight (E02) and Reactive (E03).")
+    result.add_argument("--v4-ablation", choices=[f"E{index:02d}" for index in range(1, 10)],
+                        help="select the V4 learning mechanism experiment")
+    result.add_argument("--v4-memory-snapshot", type=Path,
+                        help="frozen persistent memory input for E08 or E09")
     result.add_argument("--html", action="store_true",
                         help="retain diagnostic HTML timelines for the benchmark")
     result.add_argument("--hybrid-guidance-max-age-s", type=float, default=30.0,

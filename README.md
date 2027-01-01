@@ -38,6 +38,18 @@ The DS-01 pilot has ten validated games and a completed realtime GPT-6-Luna/medi
 baseline (47.128/100 mean task progress, 3/10 completed); see
 [`docs/datasets/DS-01.md`](docs/datasets/DS-01.md) for per-game scores and latency.
 
+For V4 learning experiments, pass `--v4-ablation E01` through `--v4-ablation E09`
+to `gca.benchmark`. E01–E03 vary action selection, E04–E06 vary strategic updates
+and episode memory, and E07–E09 vary persistent memory. E08 and E09 require
+`--v4-memory-snapshot PATH` for the frozen input. The official GCA V4 runner
+supports the practice games. Experiments on held-out games need a compatible
+runtime and scoring protocol.
+
+Use `--v4-architecture-variant E01`, `E02` or `E03` for a matched comparison
+of Full, Lightweight and Reactive GCA V4. Each variant keeps strategic policy,
+selective perception and episode memory. Lightweight omits advanced prediction
+and graph recovery. Reactive also omits action learning and UCB selection.
+
 ## Windows setup
 
 Prerequisites: Python 3.15, Node.js, an authenticated Codex CLI, and FFmpeg (`ffmpeg`

@@ -37,6 +37,9 @@ class Strategy:
             raise ValueError(f"unsupported V4 strategic prompt: {prompt_variant}")
         self.initial_wait_started_at = None
         self._completed_obsolete = deque()
+        self._schedule_handle = None
+        self._publication = None
+        self._last_scheduled_observation_id = None
 
     @property
     def prompt_module(self):
@@ -658,15 +661,16 @@ class Strategy:
         feedback_started_at = time.perf_counter()
         frozen_behavior = SimpleNamespace(
             strategy=copy.deepcopy(getattr(behavior, "strategy", None)),
-            visible=copy.deepcopy(getattr(behavior, "visible", ())),
-            player=copy.deepcopy(getattr(behavior, "player", None)),
+            visible=tuple((kind, descriptor, tuple(objects), priority)
+                for kind, descriptor, objects, priority in getattr(behavior, "visible", ())),
+            player=getattr(behavior, "player", None),
             viewport=tuple(getattr(behavior, "viewport", (0, 0))),
             localization_source=getattr(behavior, "localization_source", None),
             perception_counts=copy.deepcopy(getattr(behavior, "perception_counts", {})),
             selected_target=copy.deepcopy(getattr(behavior, "selected_target", None)),
             navigation_plan=copy.deepcopy(getattr(behavior, "navigation_plan", {})),
             target_failures=copy.deepcopy(getattr(behavior, "target_failures", {})),
-            evidence=copy.deepcopy(list(getattr(behavior, "evidence", ()))),
+            evidence=tuple(getattr(behavior, "evidence", ())),
             blocked_transition_history=copy.deepcopy(getattr(
                 behavior, "blocked_transition_history", ())),
             behaviour_sequence_state=copy.deepcopy(getattr(behavior, "behaviour_sequence_state", ())),
@@ -694,8 +698,14 @@ class Strategy:
             _gameplay_plan=str(getattr(policy, "_gameplay_plan", "") or ""),
             _objective_indicators=copy.deepcopy(getattr(policy, "_objective_indicators", [])),
             _persistent_memory=copy.deepcopy(getattr(policy, "_persistent_memory", "")),
-            _episode_memory=copy.deepcopy(getattr(policy, "_episode_memory", [])),
+            _episode_memory=([] if getattr(policy, "_learning_ablation", None) in {"E04", "E05"}
+                else copy.deepcopy(getattr(policy, "_episode_memory", []))),
             _v9_objects=copy.deepcopy(getattr(policy, "_v9_objects", {})),
+            _game_info={key: getattr(policy, "_game_info", {}).get(key)
+                for key in ("controls", "description")},
+            _initial_discrete_movement=getattr(policy, "_initial_discrete_movement", False),
+            explorer=SimpleNamespace(_input_semantics=dict(
+                getattr(getattr(policy, "explorer", None), "_input_semantics", {}) or {})),
             _strategic_max_words=int(getattr(policy, "_strategic_max_words", 300)),
             client=SimpleNamespace(model=getattr(getattr(policy, "client", None), "model", "gca-v8")),
             strategy_controls=lambda: (set(keys), set(buttons)))
@@ -733,6 +743,10 @@ class Strategy:
                 guidance.get("player"), snapshot.get("v9_objects", {}))
             current_strategy.update({key: guidance[key] for key in
                 ("controls", "gameplay_policy", "behaviour_sequence") if guidance.get(key)})
+            if snapshot.get("objective_indicators"):
+                current_strategy["objective_indicators"] = [
+                    {"name": row["name"], **row.get("reward_semantics", {})}
+                    for row in snapshot["objective_indicators"] if isinstance(row, dict)]
             measurements = prompt_v9.serialize_measurements(
                 snapshot.get("measurements"), snapshot.get("objective_indicators", ()))
             gameplay_feedback = prompt_v9.serialize_execution_feedback(snapshot.get("feedback"))
@@ -777,6 +791,7 @@ class Strategy:
         for field in ("attack", "interact", "shoot"):
             named.setdefault(field, controls[field])
         valid_sequence = []
+        rejections = list(response.get("_object_rejections", ()))
         for stage in sequence:
             action_name = stage.get("action_name")
             if action_name is None and stage.get("target") is None and not stage.get("class_id"):
@@ -788,11 +803,9 @@ class Strategy:
                     (not binding.get("mouse_button") or stage.get("target") is not None or
                         stage.get("class_id")))
                 if not valid:
-                    if "behaviour_sequence" in response:
-                        raise ValueError(f"unavailable stage action {action_name}")
-                    # A replaced binding invalidates the remaining sequence.
-                    valid_sequence = []
-                    break
+                    rejections.append({"field": "behaviour_sequence", "stage_id": stage["id"],
+                        "reason": f"unavailable stage action {action_name}"})
+                    continue
             valid_sequence.append(stage)
         player = copy.deepcopy(current.get("player") or
             {"mode": "unknown", "identity": None, "anchor": None})
@@ -803,7 +816,6 @@ class Strategy:
                 player = {"mode": "visual", "identity": identity, "anchor": None}
         objects = copy.deepcopy(getattr(policy, "_v9_objects", {}))
         aliases = {}
-        rejections = list(response.get("_object_rejections", ()))
 
         response_objects = tuple(response.get("objects", ()))
         # Apply removals first so replacing a class at capacity is independent
@@ -885,14 +897,15 @@ class Strategy:
                     continue
                 definition = objects.get(class_id)
                 if definition is None or not definition.get("colour"):
-                    if "behaviour_sequence" in response:
-                        raise ValueError(f"unknown stage class {class_id}")
+                    rejections.append({"field": "behaviour_sequence", "stage_id": stage["id"],
+                        "reason": f"unknown stage class {class_id}"})
                     valid_sequence.remove(stage)
                     break
                 reference["target"] = {field: definition.get(field)
                     for field in ("colour", "shape", "size")}
         guidance = []
         outcome_associations = []
+        resource_associations = []
         measurements = response.get("measurements", {})
         for row in objects.values():
             if row.get("behaviour") in {"approach", "collect", "avoid", "attack", "interact"}:
@@ -900,6 +913,12 @@ class Strategy:
                 if target["colour"] is not None:
                     guidance.append({"behaviour": row["behaviour"], "target": target, "class_id": row["id"],
                         "priority": row.get("priority", .5)})
+                    if row.get("action_name"):
+                        guidance[-1]["action_name"] = row["action_name"]
+                    if row.get("resource_indicator"):
+                        resource_associations.append({"target": target, "class_id": row["id"],
+                            "resource_indicator": row["resource_indicator"],
+                            "critical_threshold": row.get("critical_threshold")})
                     effects = row.get("effect", {})
                     for indicator, expected_change in effects.items():
                         outcome_associations.append({"behaviour": row["behaviour"],
@@ -920,12 +939,12 @@ class Strategy:
                     "category": "MECHANICS", "content": note})
                 known.add(note)
         return {"player": player, "controls": controls, "guidance": guidance,
-            "resource_associations": current.get("resource_associations", []),
+            "resource_associations": resource_associations,
             "shoot": bool(current.get("shoot", False)),
             "gameplay_policy": response.get("gameplay_policy", current.get("gameplay_policy", "")),
             "gameplay_plan": str(getattr(policy, "_gameplay_plan", "") or ""),
             "strategic_findings": "", "score": score,
-            "objective_indicators": copy.deepcopy(getattr(policy, "_objective_indicators", [])),
+            "objective_indicators": copy.deepcopy(response.get("objective_indicators", [])),
             "indicator_values": indicator_values, "gameplay_failures": [
                 row["description"] for row in response.get("gameplay_failures", ())
                 if row.get("observed") is True],
@@ -1035,7 +1054,7 @@ class Strategy:
             "snapshot_worker_ms": round((time.perf_counter() -
                 snapshot_started_at) * 1000.0, 3),
             **{key: round(float(value), 3) for key, value in snapshot_timings.items()}})
-        return await self._prepare_and_request(client, snapshot, entries,
+        prepared = await self._prepare_and_request(client, snapshot, entries,
             max_images=max_images, request_id=request_id, elapsed_s=elapsed_s,
             source_observation_id=source_observation_id, request_metadata=source,
             on_prepared=lambda metadata: policy._emit_debug_event("model.request.created", {
@@ -1044,6 +1063,53 @@ class Strategy:
                 "gcav4.strategic_preparation_timing", {
                     **payload, "request_id": request_id,
                     "source_observation_id": source_observation_id}))
+
+        (reply, latency), *metadata = prepared
+        if isinstance(reply, Mapping) and "parsed" in reply:
+            try:
+                def prepare_update():
+                    validated = self._validate_response(frozen_policy, reply["parsed"])
+                    if self.prompt_variant == "v9":
+                        return {"_normalized_update": self._normalize_v9_response(
+                            frozen_policy, validated)}
+                    return {"_validated_update": validated}
+
+                reply = {**reply, **await asyncio.to_thread(prepare_update)}
+            except (ValueError, TypeError, KeyError) as error:
+                reply = {**reply, "_validation_error": str(error)}
+        return ((reply, latency), *metadata)
+
+    def _validate_response(self, policy, parsed, *, stale=False):
+        options = {"max_words": policy._strategic_max_words}
+        if self.prompt_variant == "v9":
+            options.update(previous_player=None if stale else
+                (policy.behaviour.strategy or {}).get("player"),
+                existing_objects={} if stale else getattr(policy, "_v9_objects", {}),
+                objective_indicators=() if stale else getattr(policy, "_objective_indicators", ()))
+        controls = policy.strategy_controls()
+        try:
+            return self.prompt_module.validate(parsed, *controls, **options)
+        except ValueError:
+            if self.prompt_variant != "v9" or not isinstance(parsed, dict):
+                raise
+            optional_policy = ("controls", "behaviour_sequence", "gameplay_policy")
+            if not any(field in parsed for field in optional_policy):
+                raise
+        retained = {key: value for key, value in parsed.items() if key not in optional_policy}
+        validated = self.prompt_module.validate(retained, *controls, **options)
+        rejections = []
+        for field in optional_policy:
+            if field not in parsed:
+                continue
+            candidate = {**retained, field: parsed[field]}
+            try:
+                validated = self.prompt_module.validate(candidate, *controls, **options)
+            except ValueError as error:
+                rejections.append({"field": field, "reason": str(error)})
+            else:
+                retained = candidate
+        validated.setdefault("_object_rejections", []).extend(rejections)
+        return validated
 
     @staticmethod
     def _input_token_counter(model="gca-v8", tokenizer=None):
@@ -1241,7 +1307,7 @@ class Strategy:
                     bytes(frame)).decode("ascii")}} for frame in frames]}
         return paths, prompt_record
 
-    def submit(self, policy, observation, *, active):
+    def _capture_observation(self, policy, observation, *, active):
         generation = policy._score_context_generation
         if self.context_generation is not None and self.context_generation != generation:
             self.invalidate_context(generation)
@@ -1264,11 +1330,68 @@ class Strategy:
         observation_id = str(observation.observation_id or
             f"observation:{now:.9f}")
         sampled_now = now - self.last_frame_at >= policy._strategic_screenshot_frequency_s
-        if self.initial_wait_started_at is None:
+        if active and self.initial_wait_started_at is None:
             self.initial_wait_started_at = now
         if sampled_now:
             self.frames.append((now, observation_id, frame, generation))
             self.last_frame_at = now
+        return now, generation
+
+    def publish(self, policy, observation, *, active):
+        """Publish source-bound state and schedule a separate strategic callback."""
+        captured = self._capture_observation(policy, observation, active=active)
+        if not captured or not active or policy.client is None:
+            self._publication = None
+            self._cancel_schedule()
+            return
+        now, generation = captured
+        if (getattr(policy, "_learning_ablation", None) == "E04" and
+                self.last_applied_request_id is not None):
+            self._publication = None
+            self._cancel_schedule()
+            return
+        if not self.frames or self.frames[-1][1] == self._last_scheduled_observation_id:
+            return
+        if (self._publication is not None and self._schedule_handle is not None and
+                self._publication[6] == self.frames[-1][1]):
+            return
+        if (self.inflight is not None and self._publication is not None and
+                self._publication[6] == self.frames[-1][1]):
+            return
+        frozen, feedback_ms, other_ms = self._freeze_snapshot_policy(policy)
+        self._publication = (policy, frozen, feedback_ms, other_ms, now, generation, self.frames[-1][1])
+        self._arm_schedule()
+
+    def _cancel_schedule(self):
+        if self._schedule_handle is not None:
+            self._schedule_handle.cancel()
+            self._schedule_handle = None
+
+    def _arm_schedule(self):
+        self._cancel_schedule()
+        if self._publication is None or self.inflight is not None:
+            return
+        policy, _, _, _, now, _, _ = self._publication
+        due = max(self.next_at, self.initial_wait_started_at + policy._strategic_initial_wait_s)
+        self._schedule_handle = asyncio.get_running_loop().call_later(
+            max(0., due - now), self._run_scheduled_request, max(now, due))
+
+    def _run_scheduled_request(self, now):
+        self._schedule_handle = None
+        if self._publication is None:
+            return
+        policy, frozen, feedback_ms, other_ms, _, generation, _ = self._publication
+        if generation == self.context_generation:
+            self._schedule_request(policy, now, generation, active=True,
+                publication=(frozen, feedback_ms, other_ms))
+
+    def submit(self, policy, observation, *, active):
+        """Direct scheduling compatibility for isolated harness callers."""
+        captured = self._capture_observation(policy, observation, active=active)
+        if captured:
+            self._schedule_request(policy, *captured, active=active)
+
+    def _schedule_request(self, policy, now, generation, *, active, publication=None):
         if not active or policy.client is None:
             return
         scheduling_eligible = (now >= self.initial_wait_started_at + max(
@@ -1285,15 +1408,23 @@ class Strategy:
                 entries_by_id[row[1]] = (*row[:3], context_id,
                     self._prepared_frame_cache.get(str(row[1])))
         entries = list(entries_by_id.values())
+        if not entries and publication is not None and self.frames:
+            row = self.frames[-1]
+            if row[3] == generation:
+                entries = [(*row, self._prepared_frame_cache.get(str(row[1])))]
         if not entries:
             return
         entries.sort(key=lambda row: float(row[0]))
         source_timestamp_s, source_observation_id, source_frame, source_generation = \
             entries[-1][:4]
+        if publication is not None and source_observation_id == self._last_scheduled_observation_id:
+            return
+        if publication is not None:
+            self._last_scheduled_observation_id = source_observation_id
         request_id = uuid4().hex
         snapshot_capture_started_at = time.perf_counter()
         frozen_policy, feedback_copy_ms, other_snapshot_capture_ms = \
-            self._freeze_snapshot_policy(policy)
+            (publication or self._freeze_snapshot_policy(policy))
         snapshot_capture_ms = (time.perf_counter() - snapshot_capture_started_at) * 1000.0
         policy._emit_debug_event("gcav4.strategic_preparation_timing", {
             "stage": "synchronous_snapshot_capture", "request_id": request_id,
@@ -1320,7 +1451,7 @@ class Strategy:
         self.source_frame = source_frame
         measurement_started = getattr(policy.behaviour,
             "strategic_measurement_started", None)
-        if callable(measurement_started):
+        if publication is None and callable(measurement_started):
             measurement_started(source["request_id"], source_timestamp_s,
                 policy._strategic_inference_timeout_s)
         if interval > 0:
@@ -1362,6 +1493,9 @@ class Strategy:
 
     def invalidate_context(self, generation):
         """Invalidate frame history while allowing the single in-flight request to finish."""
+        self._publication = None
+        self._last_scheduled_observation_id = None
+        self._cancel_schedule()
         if isinstance(self.source, dict):
             self.source["obsolete"] = True
         self.context_generation = generation
@@ -1401,25 +1535,27 @@ class Strategy:
                 for identifier in image_ids]
             result.update(model_response_received=True, latency_s=latency,
                 usage=reply.get("usage"), prompt_text_tokens=input_tokens)
+            if "screenshot_observation_ids" in source and (
+                    tuple(source["screenshot_observation_ids"]) != tuple(image_ids) or
+                    source["source_observation_id"] not in image_ids or
+                    any(context_by_observation.get(identifier) != source["score_generation"]
+                        for identifier in image_ids)):
+                raise ValueError("strategic response source screenshots do not match request context")
             if source["request_id"] == self.last_applied_request_id:
                 raise ValueError("duplicate V9 measurement response")
             stale_context = (source.get("obsolete") is True or
                 source["score_generation"] != policy._score_context_generation)
-            current_strategy = copy.deepcopy(policy.behaviour.strategy or {})
-            old_player = current_strategy.get("player")
+            current_strategy = policy.behaviour.strategy or {}
             next_v9_objects = None
             next_v9_aliases = None
             next_v9_rejections = None
+            if reply.get("_validation_error"):
+                raise ValueError(reply["_validation_error"])
+            accepted = (reply.get("_validated_update") if not stale_context else None)
+            normalized = None if stale_context else reply.get("_normalized_update")
+            if accepted is None and normalized is None:
+                accepted = self._validate_response(policy, reply["parsed"], stale=stale_context)
             if self.prompt_variant == "v9":
-                accepted = self.prompt_module.validate(reply["parsed"],
-                    *policy.strategy_controls(), max_words=policy._strategic_max_words,
-                    previous_player=None if stale_context else old_player,
-                    existing_objects=({} if stale_context else
-                        getattr(policy, "_v9_objects", {})),
-                    existing_aliases=({} if stale_context else
-                        getattr(policy, "_v9_object_aliases", {})),
-                    objective_indicators=(() if stale_context else
-                        getattr(policy, "_objective_indicators", ())))
                 if stale_context:
                     # Normalize reusable guidance in isolation. The result may
                     # inform gameplay, but cannot rewrite current object classes.
@@ -1436,16 +1572,14 @@ class Strategy:
                     diagnostic_v9_aliases = accepted.pop("_v9_object_aliases", {})
                     diagnostic_v9_rejections = accepted.pop("_object_rejections", [])
                 else:
-                    accepted = self._normalize_v9_response(policy, accepted)
+                    accepted = (normalized if normalized is not None else
+                        self._normalize_v9_response(policy, accepted))
                     next_v9_objects = accepted.pop("_v9_objects")
                     next_v9_aliases = accepted.pop("_v9_object_aliases")
                     next_v9_rejections = accepted.pop("_object_rejections", [])
                     diagnostic_v9_objects = copy.deepcopy(next_v9_objects)
                     diagnostic_v9_aliases = copy.deepcopy(next_v9_aliases)
                     diagnostic_v9_rejections = copy.deepcopy(next_v9_rejections)
-            else:
-                accepted = self.prompt_module.validate(reply["parsed"],
-                    *policy.strategy_controls(), max_words=policy._strategic_max_words)
             if stale_context:
                 # Retain reusable strategic guidance from a response that crossed
                 # a confirmed restart, while dropping its frame-bound evidence.
@@ -1490,26 +1624,10 @@ class Strategy:
             next_indicators = (copy.deepcopy(policy._objective_indicators)
                 if stale_context else merge_objective_indicators(
                     policy._objective_indicators, accepted["objective_indicators"]))
-            # Prepare the entire accepted response against isolated state. Measurement
-            # processing can credit UCB arms and update baselines, so it must finish
-            # before any live strategy component is replaced.
+            # The response is validated before applying it at this observation boundary.
+            # Keep the authoritative detector, explorer and execution records in place.
+            float(source["source_timestamp_s"])
             staged = copy.copy(policy)
-            staged.explorer = copy.deepcopy(policy.explorer)
-            staged.behaviour = copy.copy(policy.behaviour)
-            for name, value in vars(policy.behaviour).items():
-                if name in {"motion_detector", "candidate_frame", "_current_perception_context"}:
-                    setattr(staged.behaviour, name, value)
-                else:
-                    setattr(staged.behaviour, name, copy.deepcopy(value))
-            staged._action_records = {key: dict(record) for key, record in
-                getattr(policy, "_action_records", {}).items()}
-            staged._action_history = deque(staged._action_records.get(row.get("action_id"), dict(row))
-                for row in getattr(policy, "_action_history", ()))
-            staged._processed_measurement_ids = deque(
-                policy._processed_measurement_ids,
-                maxlen=policy._processed_measurement_ids.maxlen)
-            staged._processed_measurement_id_set = set(
-                policy._processed_measurement_id_set)
             staged._objective_indicators = next_indicators
             staged._gameplay_plan = next_plan
             staged._episode_memory = copy.deepcopy(getattr(policy, "_episode_memory", []))
@@ -1660,9 +1778,7 @@ class Strategy:
             staged._last_measurement_source_timestamp_s = measurements.get(
                 "score_observed_at_s", policy._last_measurement_source_timestamp_s)
 
-            # Commit is intentionally a short set of non-failing attribute swaps.
-            policy.explorer = staged.explorer
-            policy.behaviour = staged.behaviour
+            # Publish the updated strategic fields after applying native effects.
             policy._gameplay_plan = staged._gameplay_plan
             policy._objective_indicators = next_indicators
             policy._episode_memory = staged._episode_memory
@@ -1784,6 +1900,8 @@ class Strategy:
         return merged
 
     async def close(self, policy):
+        self._publication = None
+        self._cancel_schedule()
         task, source = self.inflight, self.source
         if task is not None and task.done():
             from types import SimpleNamespace
@@ -1823,24 +1941,28 @@ def retain_gameplay_plan(current: str, proposed: str) -> str:
     return proposed.strip()
 
 
-def validate_objective_indicators(value: Any) -> list[dict[str, Any]]:
+def validate_objective_indicators(value: Any, *, allow_unlocated=False) -> list[dict[str, Any]]:
     if not isinstance(value, list) or len(value) > 24:
         raise ValueError("objective indicators must be an array of at most 24 regions")
     normalized = {}
     for index, region in enumerate(value):
         if (not isinstance(region, Mapping) or
-                not {"name", "kind", "bbox_normalized"}.issubset(region) or
+                not {"name", "kind"}.issubset(region) or
                 set(region) - {"name", "kind", "bbox_normalized", "reward_semantics"}):
             raise ValueError(f"objective indicator {index} has an invalid shape")
         name = region["name"].strip() if isinstance(region["name"], str) else ""
-        kind, box = region["kind"], region["bbox_normalized"]
-        if (not name or len(name) > 80 or kind not in {"score", "resource"} or
-                not isinstance(box, (list, tuple)) or len(box) != 4 or
-                any(not _is_number(item) or not 0 <= float(item) <= 1 for item in box)):
-            raise ValueError(f"objective indicator {index} has an invalid name, kind, or bbox")
-        x0, y0, x1, y1 = map(float, box)
-        if x1 <= x0 or y1 <= y0:
-            raise ValueError(f"objective indicator {index} has a zero-area bbox")
+        kind, box = region["kind"], region.get("bbox_normalized")
+        if not name or len(name) > 80 or kind not in {"score", "resource"}:
+            raise ValueError(f"objective indicator {index} has an invalid name or kind")
+        location = {}
+        if box is not None or not allow_unlocated:
+            if (not isinstance(box, (list, tuple)) or len(box) != 4 or
+                    any(not _is_number(item) or not 0 <= float(item) <= 1 for item in box)):
+                raise ValueError(f"objective indicator {index} has an invalid bbox")
+            x0, y0, x1, y1 = map(float, box)
+            if x1 <= x0 or y1 <= y0:
+                raise ValueError(f"objective indicator {index} has a zero-area bbox")
+            location["bbox_normalized"] = [x0, y0, x1, y1]
         if kind == "score" and _NON_SCORE_INDICATOR_NAME.search(name):
             kind = "resource"
         semantics = region.get("reward_semantics") or {"direction": "increase"}
@@ -1862,13 +1984,17 @@ def validate_objective_indicators(value: Any) -> list[dict[str, Any]]:
         if group is not None:
             normalized_semantics["group"] = group.strip()
         normalized[name.casefold()] = {"name": name, "kind": kind,
-            "bbox_normalized": [x0, y0, x1, y1], "reward_semantics": normalized_semantics}
+            **location, "reward_semantics": normalized_semantics}
     return list(normalized.values())
 
 
 def merge_objective_indicators(existing: Any, discovered: Any) -> list[dict[str, Any]]:
-    prior, fresh = validate_objective_indicators(existing), validate_objective_indicators(discovered)
-    merged = {row["name"].casefold(): row for row in (*prior, *fresh)}
+    prior = validate_objective_indicators(existing, allow_unlocated=True)
+    fresh = validate_objective_indicators(discovered, allow_unlocated=True)
+    merged = {}
+    for row in (*prior, *fresh):
+        key = row["name"].casefold()
+        merged[key] = {**merged.get(key, {}), **row}
     fresh_names = {row["name"].casefold() for row in fresh}
     rows = sorted(merged.values(), key=lambda row: (
         {"score": 0, "resource": 1}.get(row["kind"], 2),

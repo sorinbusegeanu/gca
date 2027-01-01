@@ -23,7 +23,9 @@ class GcaV4Policy(GcaV4GameplayMixin):
         self._config = dict(config or {})
         config = self._config
         from .strategic_memory import DEFAULT_MEMORY_PATH
-        self._memory_path = Path(config.get("gcav4_memory_path", DEFAULT_MEMORY_PATH))
+        self._architecture_variant = config.get("gcav4_architecture_variant")
+        self._learning_ablation = config.get("gcav4_learning_ablation")
+        self._memory_path = Path(config.get("gcav4_memory_path") or DEFAULT_MEMORY_PATH)
         self._persistent_memory = ""
         self._episode_memory = []
         self._confirmed_lesson_provenance = []
@@ -78,8 +80,11 @@ class GcaV4Policy(GcaV4GameplayMixin):
             raise ValueError(f"unsupported V4 strategic prompt: {self.strategic_prompt_variant}")
         self.strategy = Strategy(max_images=int(config.get("gcav4_max_images", 4)),
             prompt_variant=self.strategic_prompt_variant)
-        self.explorer = V4UCBExplorer(seed=self._explorer_seed)
-        self.behaviour = BehaviourController()
+        self.explorer = V4UCBExplorer(seed=self._explorer_seed,
+            learn_actions=self._architecture_variant != "E03")
+        self.behaviour = BehaviourController(
+            advanced_prediction=self._architecture_variant not in {"E02", "E03"},
+            graph_recovery_enabled=self._architecture_variant not in {"E02", "E03"})
         self.behaviour.bootstrap_movement_bindings = {
             row["key"]: row["direction"] for row in self.explorer.brief["movement_bindings"]}
         self._v9_objects = {}
@@ -124,7 +129,8 @@ class GcaV4Policy(GcaV4GameplayMixin):
         self._reset_episode_state()
         self._context = context
         from .strategic_memory import load_memory
-        self._persistent_memory = await asyncio.to_thread(load_memory, self._memory_path)
+        self._persistent_memory = ("" if self._learning_ablation == "E07" else
+            await asyncio.to_thread(load_memory, self._memory_path))
         self._episode_memory = []
         self._confirmed_lesson_provenance = []
         self._memory_consolidated = False
@@ -165,7 +171,9 @@ class GcaV4Policy(GcaV4GameplayMixin):
             mouse_buttons=self._gameplay_mouse_buttons, input_semantics=semantics,
             episode_id=getattr(context, "episode_id", None))
         self._initial_discrete_movement = self.explorer._discrete_movement
-        self.behaviour = BehaviourController()
+        self.behaviour = BehaviourController(
+            advanced_prediction=self._architecture_variant not in {"E02", "E03"},
+            graph_recovery_enabled=self._architecture_variant not in {"E02", "E03"})
         self._v9_objects = {}
         self._v9_object_aliases = {}
         self._v9_rejections = []
@@ -254,7 +262,7 @@ class GcaV4Policy(GcaV4GameplayMixin):
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _consolidate_episode_memory(self) -> None:
-        if (self._config.get("gcastarter_training_memory") is not True or
+        if (self._learning_ablation or self._config.get("gcastarter_training_memory") is not True or
                 self._memory_consolidated):
             return
         # Persist only mechanics/tactics backed by a confirmed in-episode outcome.
@@ -325,4 +333,4 @@ class GcaV4Policy(GcaV4GameplayMixin):
         self.strategy.harvest(self, observation)
 
     def _publish_strategic_scheduler_snapshot(self, observation, *, active_gameplay):
-        self.strategy.submit(self, observation, active=active_gameplay)
+        self.strategy.publish(self, observation, active=active_gameplay)

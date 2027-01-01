@@ -555,6 +555,8 @@ class GcaV4GameplayMixin:
                 self._last_native_action = None
             return self._decision(None, "lifecycle_wait")
 
+        if active and self.client is not None:
+            await asyncio.sleep(0)
         cpu_observation = type("CpuObservation", (), {"image": image, "decoded_frame": frame,
             "elapsed_s": float(observation.t), "info": {**self._game_info,
                 **(observation.public_info or {})},
@@ -618,11 +620,9 @@ class GcaV4GameplayMixin:
                     if isinstance(previous, Mapping) else None))
             self._emit_cpu_reward_debug_events()
             self._emit_decision_stage_timing("cpu_reward_observation", stage_started_at, source_id)
-        prior_strategy = self.behaviour.strategy or {}
+        prior_requirements = self.behaviour.perception_requirements_key()
         self._harvest_strategic_response(observation)
-        next_strategy = self.behaviour.strategy or {}
-        perception_changed = any(prior_strategy.get(key) != next_strategy.get(key)
-            for key in ("player", "guidance", "controls", "behaviour_sequence"))
+        perception_changed = prior_requirements != self.behaviour.perception_requirements_key()
         if active and perception_changed:
             stage_started_at = time.perf_counter()
             self.behaviour.observe(image, float(observation.t), decoded_frame=frame,
@@ -700,7 +700,11 @@ class GcaV4GameplayMixin:
         else:
             self._last_native_action = None
         self._emit_debug_event("gcav4.action_selection", {
-            "mechanism": "ucb_plus_behaviour" if self.behaviour.strategy else "ucb",
+            "mechanism": ("reactive" if getattr(self, "_architecture_variant", None) == "E03"
+                else "ucb_plus_behaviour" if self.behaviour.strategy else "ucb"),
+            "stage_id": (selection["learning_identity"][1][0]
+                if selection.get("learning_identity") else None),
+            "stage_state": self.behaviour._advance_behaviour_sequence(),
             "arm": self._arm_record(chosen_arm),
             "player_located": self.behaviour.player is not None,
             "navigation": {key: value for key, value in
@@ -1207,7 +1211,8 @@ class GcaV4GameplayMixin:
             signature = _action_signature(_canonical_actions(native))
             if signature is None:
                 return None
-            identity = _learning_identity(signature, stage_id, associated, targets or associated)
+            identity = _learning_identity(signature, stage_id if proposal_kinds else None,
+                associated, behaviours=proposal_kinds)
             movement = controller.movement_keys(step)
             blocked = bool(movement and controller.player is not None and
                 controller._edge_blocked(controller.player.point, movement))
@@ -1234,6 +1239,14 @@ class GcaV4GameplayMixin:
         arms = list(scores if scores is not None else explorer.arms)
         for arm in (() if mandatory_direct else [key for key in arms if key != ("idle",)]):
             step = _arm_step(arm, explorer, self._game_info, viewport)
+            if (not set(step.get("keys", ())) <= keys or
+                    not set(step.get("mouse_buttons", ())) <= buttons or
+                    not buttons and (step.get("mouse_position") is not None or step.get("wheel"))):
+                continue
+            movement = controller.movement_keys(step)
+            if (movement and controller.player is not None and
+                    controller._edge_blocked(controller.player.point, movement)):
+                continue
             nav = reactive
             behaviour, quality, associated, proposed_kinds = 0., 0., (), ()
             if movement_required:
@@ -1271,7 +1284,9 @@ class GcaV4GameplayMixin:
         reliability = sum(reliabilities) / len(reliabilities) if reliabilities else .7
         chosen, pool, raw, behaviours, weight = explorer.select_gameplay_candidate(
             candidates, getattr(self, "_guidance_weight", 2.4), reliability,
-            fallback=fallback, score_override=scores)
+            fallback=fallback, score_override=scores,
+            ablation=getattr(self, "_learning_ablation", None),
+            use_ucb=getattr(self, "_architecture_variant", None) != "E03")
         self._last_guidance_weight = weight
         controller.navigation_plan = chosen.navigation_context
         preferred = pool[max(raw, key=raw.get)].proposed_arm
@@ -1402,7 +1417,7 @@ class GcaV4GameplayMixin:
             declared_interval = next((value for key, value in declared_intervals.items()
                 if str(key).casefold() == name), None)
             if (isinstance(row.get("value"), (int, float)) and
-                    not isinstance(row.get("value"), bool) and
+                    not isinstance(row.get("value"), bool) and math.isfinite(float(row["value"])) and
                     isinstance(source_time, (int, float)) and
                     math.isfinite(float(source_time))):
                 if (isinstance(declared_interval, (list, tuple)) and len(declared_interval) == 2
@@ -1422,7 +1437,8 @@ class GcaV4GameplayMixin:
                 indicator_values[name]["observed_at_s"] = float(source_time)
             if not isinstance(prior, (int, float)):
                 continue
-            if not isinstance(row.get("value"), (int, float)) or isinstance(row.get("value"), bool):
+            if (not isinstance(row.get("value"), (int, float)) or isinstance(row.get("value"), bool)
+                    or not math.isfinite(float(row["value"]))):
                 continue
             reward_semantics = semantics.get(name) or {"direction": "increase"}
             progress = self.explorer._objective_progress(prior, value, reward_semantics)
@@ -1780,12 +1796,14 @@ def _action_signature(actions):
     return kind, tuple(sorted(set(keys))), buttons, position, wheel, duration
 
 
-def _learning_identity(signature, stage_id, targets, applicable_targets=None):
+def _learning_identity(signature, stage_id, targets, applicable_targets=None, *, behaviours=()):
     if signature is None:
         return None
     context_rows = targets if applicable_targets is None else applicable_targets
-    context = (stage_id, tuple(sorted({(kind, obj.semantic_class_id)
-        for kind, _, obj, *_ in context_rows if obj.semantic_class_id})))
+    associations = {(kind, obj.semantic_class_id or "") for kind, _, obj, *_ in context_rows}
+    associations.update((kind, "") for kind in behaviours
+        if all(existing != kind for existing, _ in associations))
+    context = (stage_id, tuple(sorted(associations)))
     point = signature[3]
     if point is not None:
         matches = {obj.semantic_class_id for _, _, obj, *_ in targets

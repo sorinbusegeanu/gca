@@ -28,6 +28,9 @@ OBJECT = _object({"id": _text(80), **TARGET_PROPERTIES,
     "priority": {"type": "number", "minimum": 0, "maximum": 1},
     "effect": {"type": "object", "propertyNames": _text(80),
         "additionalProperties": {"enum": ["increase", "decrease", "maintain"]}},
+    "action_name": _text(48),
+    "resource_indicator": _text(80),
+    "critical_threshold": {"type": "number"},
     "remove": {"type": "boolean"}}, required=("id",))
 FAILURE = _object({"description": _text(180), "observed": {"type": "boolean"}},
     required=("description", "observed"))
@@ -53,7 +56,12 @@ STAGE = _object({
     required=("id", "behaviour"))
 POLICY_FIELDS = {"controls": CONTROLS, "gameplay_policy": _text(400),
     "behaviour_sequence": {"type": "array", "items": STAGE, "maxItems": 12}}
+INDICATOR = _object({"name": _text(80),
+    "direction": {"enum": ["increase", "decrease", "maintain", "target_range"]},
+    "target_range": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+    "group": _text(40)}, required=("name", "direction"))
 SCHEMA = _object({**POLICY_FIELDS, "player": PLAYER,
+    "objective_indicators": {"type": "array", "items": INDICATOR, "maxItems": 24},
     "objects": {"type": "array", "items": OBJECT, "maxItems": 48},
     "measurements": {"type": "object", "additionalProperties": _value_schema()},
     "memory": {"type": "array", "items": _text(1200), "maxItems": 32},
@@ -73,12 +81,15 @@ Use public rules, screenshots and execution outcomes to formulate tactics.
 Set gameplay_policy to the current tactical objective. Use controls to describe
 movement directions, motion (discrete or continuous), aim, attack, interact,
 shoot and named actions. Bind only available keys and mouse buttons.
-Use behaviour_sequence for ordered native stages. Each stage has an id and a
-behaviour, with optional target descriptor, action_name, priority, duration_ms,
+Express the executable tactic as an ordered behaviour_sequence. Each stage has
+an id and a behaviour, with optional target class_id, action_name, priority, duration_ms,
 start_conditions, success_conditions, interrupt_conditions and max_attempts.
 Use action for a named input (a mouse action needs a target), and wait for a
 deliberate delay. Omitted policy fields preserve the current policy. An empty
 behaviour_sequence clears it. Use short, observable conditions.
+Use approach, collect or avoid for player-relative movement. Add action_name
+when reaching the target should trigger a named input. Use attack, shoot or
+interact with class_id when the input should aim at a visible target.
 
 Identify the controlled player using visual appearance and
 movement across screenshots. Keep player descriptors consistent
@@ -89,6 +100,8 @@ Define each new gameplay object class with a unique ID. Different gameplay
 roles may share a visual descriptor. For each new class provide
 colour, shape, size, behaviour and priority. Use supported
 visual descriptor values. Existing classes may be updated by ID.
+An object may specify an action_name, or a resource_indicator and critical_threshold
+when collecting that class replenishes a measurable resource.
 
 Associate expected effects with measurable indicators,
 for example: "effect": {{"score": "increase"}}.
@@ -97,8 +110,13 @@ Evaluate CPU detection results, execution feedback and
 objective changes. Correct unsuccessful descriptors and
 behaviours.
 
-Report current values for all requested objective indicators
-from the newest screenshot. Use null for unreadable values.
+Discover measurable objectives from public rules and screenshots. Add relevant
+numeric indicators with objective_indicators, supplying a name and desired
+direction. Preserve health, manage ammunition and resources, and interpret
+time or progress according to the actual game rules. Supply target_range only
+for direction "target_range", where it must contain two ordered values.
+Report values for registered and newly declared indicators from the newest
+screenshot. Use null when a value is unreadable.
 Report visible gameplay failures as structured observations.
 
 Return complete definitions for new classes and changed
@@ -366,7 +384,7 @@ def _permitted_measurement_names(objective_indicators=()):
 
 
 def response_schema(max_words=300, objective_indicators=()):
-    """Return the V9 schema constrained to configured measurement names."""
+    """Allow numerical readings for indicators defined by the same response."""
     schema = deepcopy(SCHEMA)
     schema["properties"]["objects"]["maxItems"] = OBJECT_CLASS_LIMIT
     schema["properties"]["memory"]["items"]["maxLength"] = max(0, int(max_words)) * 16
@@ -374,7 +392,8 @@ def response_schema(max_words=300, objective_indicators=()):
         "type": "object",
         "properties": {name: _value_schema() for name in
             sorted(_permitted_measurement_names(objective_indicators))},
-        "additionalProperties": False}
+        "propertyNames": _text(80),
+        "maxProperties": 25, "additionalProperties": _value_schema()}
     return schema
 
 
@@ -496,9 +515,7 @@ def validate(answer, keys=(), mouse_buttons=(), *, max_words=300, previous_playe
             continue
         identifier = requested_id
         invalid = []
-        allowed = {"id", "colour", "shape", "size", "behaviour", "priority",
-            "effect", "remove"}
-        invalid.extend(key for key in raw if key not in allowed)
+        invalid.extend(key for key in raw if key not in OBJECT["properties"])
         row = {"id": identifier}
         for key in ("colour", "shape", "size"):
             if key in raw:
@@ -516,6 +533,12 @@ def validate(answer, keys=(), mouse_buttons=(), *, max_words=300, previous_playe
                 row["priority"] = float(raw["priority"])
             else:
                 invalid.append("priority")
+        for field in ("action_name", "resource_indicator", "critical_threshold"):
+            if field in raw:
+                if _matches(raw[field], OBJECT["properties"][field]):
+                    row[field] = raw[field]
+                else:
+                    invalid.append(field)
         if "effect" in raw:
             effect = raw["effect"]
             if isinstance(effect, dict):
@@ -549,18 +572,50 @@ def validate(answer, keys=(), mouse_buttons=(), *, max_words=300, previous_playe
                 continue
         objects.append(row)
 
+    from .strategy import merge_objective_indicators, validate_objective_indicators
+
+    discovered = []
+    indicator_rows = answer.get("objective_indicators", [])
+    if not isinstance(indicator_rows, list) or len(indicator_rows) > 24:
+        reject("objective_indicators", "expected at most 24 indicator definitions")
+        indicator_rows = []
+    for index, row in enumerate(indicator_rows):
+        if not _matches(row, INDICATOR):
+            reject("objective_indicators", "invalid indicator definition", index=index)
+            continue
+        name = row["name"].strip().casefold()
+        try:
+            discovered.extend(validate_objective_indicators([{"name": name,
+                "kind": "score" if name == "score" else "resource",
+                "reward_semantics": {key: value for key, value in row.items()
+                    if key != "name"}}], allow_unlocated=True))
+        except ValueError:
+            reject("objective_indicators", "invalid indicator semantics", index=index,
+                class_id=name)
+    prior = [row for row in objective_indicators if isinstance(row, dict)
+        and isinstance(row.get("name"), str) and "kind" in row]
+    merged = merge_objective_indicators(prior, discovered)
+    retained = {row["name"].casefold() for row in merged}
+    discovered = list({row["name"]: row for row in discovered
+        if row["name"] in retained}.values())
+    previously_named = [row for row in objective_indicators if row not in prior]
+    objective_indicators = [*previously_named, *merged]
     measurements_raw = answer["measurements"]
     if not isinstance(measurements_raw, dict):
         reject("measurements", "field container does not match the V9 schema")
         measurements_raw = {}
-    permitted_names = _permitted_measurement_names(objective_indicators)
+    permitted_names = {name.casefold(): name for name in
+        _permitted_measurement_names(objective_indicators)}
+    permitted_names["score"] = "score"
     measurements = {}
     invalid_measurement_names = set()
     for name, value in measurements_raw.items():
-        if not isinstance(name, str) or name not in permitted_names:
+        canonical_name = permitted_names.get(name.strip().casefold()) if isinstance(name, str) else None
+        if canonical_name is None:
             reject("measurements", "measurement name is not permitted",
                 attributes=(name,) if isinstance(name, str) else ("name",))
             continue
+        name = canonical_name
         if not _matches(value, _value_schema()):
             invalid_measurement_names.add(name)
             reject("measurements", "measurement value does not match the V9 schema",
@@ -614,6 +669,8 @@ def validate(answer, keys=(), mouse_buttons=(), *, max_words=300, previous_playe
         failures.append(dict(row))
 
     result = {"measurements": measurements, **policy}
+    if discovered:
+        result["objective_indicators"] = discovered
     if player is not None:
         result["player"] = player
     if objects:

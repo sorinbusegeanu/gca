@@ -6913,6 +6913,21 @@ async def run_gga_benchmark(args) -> int:
     execution_profile = _version_execution_profile(benchmark_version)
     target_v4 = agent_kind == "gcastarter" and execution_profile.get(
         "starter_architecture") == "target_v4"
+    v4_ablation = getattr(args, "v4_ablation", None)
+    v4_architecture_variant = getattr(args, "v4_architecture_variant", None)
+    if v4_architecture_variant and (not target_v4 or v4_ablation):
+        raise ValueError("--v4-architecture-variant requires V4 and cannot be combined with --v4-ablation")
+    v4_memory_snapshot = getattr(args, "v4_memory_snapshot", None)
+    if (v4_ablation or v4_memory_snapshot) and not target_v4:
+        raise ValueError("V4 learning experiments require GCA V4")
+    if v4_ablation in {"E08", "E09"} and (v4_memory_snapshot is None or
+            not v4_memory_snapshot.is_file()):
+        raise ValueError(f"{v4_ablation} requires an existing --v4-memory-snapshot file")
+    if v4_memory_snapshot is not None and v4_ablation not in {"E08", "E09"}:
+        raise ValueError("a frozen memory snapshot is only used by E08 and E09")
+    frozen_v4_memory = v4_memory_snapshot.read_bytes() if v4_memory_snapshot else None
+    v4_memory_id = (hashlib.sha256(frozen_v4_memory).hexdigest()
+        if frozen_v4_memory is not None else None)
     if target_v4:
         # V4 has its own options and deliberately does not inherit V3 script limits.
         args.gcastarter_strategic_prompt_variant = getattr(args, "strategic_prompt", "v9")
@@ -7071,6 +7086,9 @@ async def run_gga_benchmark(args) -> int:
             "gcav4_screenshot_frequency_s": getattr(args, "sample_freq", 0.6) if target_v4 else None,
             "gcav4_max_words": getattr(args, "max_words", 300) if target_v4 else None,
             "gcav4_max_images": getattr(args, "llm_img", 4) if target_v4 else None,
+            "gcav4_learning_ablation": v4_ablation,
+            "gcav4_architecture_variant": v4_architecture_variant,
+            "gcav4_memory_snapshot_id": v4_memory_id,
             "gcav4_lifecycle_ocr": "tesseract" if target_v4 else None,
             "artifact_profile": artifact_profile,
             "abti_debug": abti_debug,
@@ -7158,6 +7176,9 @@ async def run_gga_benchmark(args) -> int:
     if output.exists() and any(output.iterdir()):
         raise SystemExit(f"Output directory already contains a run: {output}")
     output.mkdir(parents=True, exist_ok=True)
+    if frozen_v4_memory is not None:
+        v4_memory_snapshot = output / "v4-memory-snapshot.md"
+        v4_memory_snapshot.write_bytes(frozen_v4_memory)
     model_profile_path = (_hybrid_profile(args.model, args.reasoning_effort,
                                getattr(args, "model_endpoint", None),
                                getattr(args, "model_max_tokens", None))
@@ -7262,6 +7283,9 @@ async def run_gga_benchmark(args) -> int:
             if target_v4 else None,
         "gcav4_max_words": getattr(args, "max_words", 300) if target_v4 else None,
         "gcav4_max_images": getattr(args, "llm_img", 4) if target_v4 else None,
+        "gcav4_learning_ablation": v4_ablation,
+        "gcav4_architecture_variant": v4_architecture_variant,
+        "gcav4_memory_snapshot_id": v4_memory_id,
         "gcav4_lifecycle_ocr": "tesseract" if target_v4 else None,
         "use_agent57": bool(getattr(args, "use_agent57", False)) if agent_kind == "gcastarter" else False,
         "gcastarter_json_action_prompt_variant": getattr(
@@ -7551,6 +7575,9 @@ async def run_gga_benchmark(args) -> int:
                 execution_profile.get("starter_gamescaling_max_tokens", 4096),
             "gcav4_timeout_s": getattr(args, "gamescaling_timeout_s", 120.0),
             "gcav4_history_len": getattr(args, "gamescaling_history_len", 5),
+            "gcav4_learning_ablation": v4_ablation,
+            "gcav4_architecture_variant": v4_architecture_variant,
+            "gcav4_memory_path": str(v4_memory_snapshot.resolve()) if v4_memory_snapshot else None,
             "gcav4_debug": bool(getattr(args, "gcastarter_debug", False) or abti_debug),
             "gcav4_strategic_prompt": getattr(args, "strategic_prompt", "v9"),
             "gcav4_reasoning": bool(getattr(args, "reasoning", "off") != "off"),
@@ -8223,8 +8250,8 @@ async def run_gga_benchmark(args) -> int:
                 "or native model inference recorded errors.",
                 file=sys.stderr,
             )
-        elif selected_ids != OFFICIAL_GAME_ORDER:
-            print("Skipping cumulative benchmark-table update for a custom game subset.",
+        elif v4_ablation or v4_architecture_variant or selected_ids != OFFICIAL_GAME_ORDER:
+            print("Skipping cumulative benchmark-table update for an experimental protocol.",
                   file=sys.stderr)
         elif protocol is not None:
             row_label = append_gga_run_result_row(
@@ -10515,4 +10542,24 @@ _VERSION_EXECUTION_PROFILES["V4.5.137-GCA-Starter"] = {
         + "; execution-bound reward and selection, independent class identities, conditional navigation"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.137"}
+_VERSION_EXECUTION_PROFILES["V4.5.138-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.137-GCA-Starter"],
+    "starter_version": "V4.5.138",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.137-GCA-Starter"]["profile_description"]
+        + "; strategic indicator discovery, independent scheduling and learning experiments"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V4.5.139-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.138-GCA-Starter"],
+    "starter_version": "V4.5.139",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.138-GCA-Starter"]["profile_description"]
+        + "; retain applicable targets and exclude exhausted targets",
+}
+_VERSION_EXECUTION_PROFILES["V4.5.140-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.139-GCA-Starter"],
+    "starter_version": "V4.5.140",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.139-GCA-Starter"]["profile_description"]
+        + "; executable stages, selective perception and hierarchical action learning",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.140"}

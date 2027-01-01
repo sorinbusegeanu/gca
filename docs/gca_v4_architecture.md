@@ -59,7 +59,7 @@ Lifecycle recognition determines whether gameplay or recovery owns the controls.
 
 During gameplay, spatial and non-spatial capabilities propose or evaluate applicable native actions. One CPU action selection mechanism arbitrates among strategic intent, action feasibility, learned effectiveness and UCB exploration. The final action is dispatched through GGA and associated with its originating observation and execution feedback.
 
-Strategic inference uses configurable scheduling, an initial wait and a single in-flight request. Preparation and inference run asynchronously; compact validated policy updates are applied at observation boundaries. CPU action selection continues during inference. Confirmed lifecycle transitions establish context boundaries for observations, measurements, policy applicability and action feedback.
+The strategic scheduler consumes published observation snapshots on its own cadence, with a configurable initial wait and one in-flight request. The strategic path prepares requests and validates responses. The CPU applies validated updates at observation boundaries while retaining tracking and learning state. CPU action selection continues during inference. Confirmed lifecycle transitions establish context boundaries for observations, measurements, policy applicability and action feedback.
 
 ## 4. Strategic LLM and memory
 
@@ -67,7 +67,7 @@ The strategic LLM establishes how to play the game from public rules, available 
 
 | Strategic responsibility | Information supplied to the CPU |
 |---|---|
-| Objectives | Scoring mechanics and relevant measurable indicators, including their desired direction of change |
+| Objectives | Scoring mechanics and discovered measurable indicators, including their desired direction of change |
 | Gameplay policy | Current tactical intent, priorities, applicable conditions, action semantics, sequences and timing when relevant |
 | Player identity | Visual descriptor when a behaviour requires player localization |
 | Object classes | Semantic class ID, colour, shape, size, behaviour, priority and expected indicator effects |
@@ -75,7 +75,7 @@ The strategic LLM establishes how to play the game from public rules, available 
 | Gameplay failures | Structured observations of visible failures |
 | Memory | New reusable mechanics and strategic findings |
 
-V9 supplies player and object descriptors, measurements, memory, gameplay failures, control bindings, a tactical objective and an ordered behaviour sequence. Sequence stages use native actions and conditions with optional visual targets. The CPU validates each binding against runtime controls and reports stage outcomes in subsequent strategic requests. The exact response schema is defined by the implementation.
+V9 expresses executable tactics as ordered behaviour stages. Each stage uses native actions, conditions and timing with optional semantic targets. V9 also supplies player and object descriptors, control bindings, objective indicators, measurements, gameplay failures and memory. The CPU validates each binding against runtime controls and reports stage outcomes in subsequent strategic requests. The exact response schema is defined by the implementation.
 
 Object classes retain their semantic identities independently of visual descriptors. The CPU independently detects, localizes and tracks individual instances when needed. Multiple semantic classes can share appearance characteristics. Applicable behaviours include approach, collect, avoid, attack and interact, together with policies that use timing, direct controls or other non-spatial gameplay capabilities.
 
@@ -115,7 +115,7 @@ Camera-motion estimation, broad component discovery and more extensive tracking 
 
 ### Gameplay capabilities
 
-Spatial capabilities evaluate relevant relationships such as distance, overlap, direction, range and observed movement. Lightweight reactive control handles ordinary spatial movement. Advanced movement prediction, navigation graphs, A* recovery and frontier exploration are conditional capabilities applied when supported by observed game mechanics and reliable spatial evidence.
+Spatial capabilities evaluate relevant relationships such as distance, overlap, direction, range and observed movement. Lightweight reactive control handles ordinary spatial movement. Advanced prediction depends on confirmed action-conditioned movement. The CPU builds a scene-local navigation graph from verified transitions when a blocked route requires A* or frontier recovery.
 
 Non-spatial capabilities execute applicable policies such as timing, deliberate waiting, direct target interaction, action sequences, firing and resource-related actions. They use their own required evidence and supported native controls.
 
@@ -123,7 +123,7 @@ Non-spatial capabilities execute applicable policies such as timing, deliberate 
 
 The CPU owns the final native action. A unified selection mechanism evaluates feasible actions from the authoritative control pool using strategic priorities, applicable behaviour evaluation, learned effectiveness and UCB exploration.
 
-The action identity used for execution and learning represents the final native action, including any behaviour-selected keys, buttons, position and timing. Learning associates the verified native action with the applicable stage and semantic targets. Physical target coordinates remain in the execution record. Target-directed learning can transfer across instances of the same semantic class. Exploration evaluates available alternatives when guidance is unavailable or ineffective.
+The action identity used for execution and learning represents the final native action, including any behaviour-selected keys, buttons, position and timing. The CPU credits verified execution rewards to native-action, behaviour and semantic-context statistics. Action selection reuses broader statistics when evidence in the current context is sparse. Physical target coordinates remain in the execution record. Target-directed learning can transfer across instances of the same semantic class. Exploration evaluates available alternatives when guidance is unavailable or ineffective.
 
 ### Execution feedback and reward
 

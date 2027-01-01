@@ -807,8 +807,9 @@ def _run_postmortem_if_enabled(output: Path, skip: bool) -> dict[str, Any]:
 def _should_publish_standard_result(config: Mapping[str, Any], results: Mapping[str, Any],
                                     selected_ids: tuple[str, ...], duration_s: float) -> bool:
     """Only standard-duration, full-suite completed runs update cumulative results."""
-    return bool(config.get("benchmark_version") and results.get("status") == "complete" and
-        selected_ids == OFFICIAL_GAME_ORDER and duration_s in {300, 600})
+    return bool(config.get("benchmark_version") and not config.get("gcav4_learning_ablation")
+                and not config.get("gcav4_architecture_variant")
+        and results.get("status") == "complete" and selected_ids == OFFICIAL_GAME_ORDER and duration_s in {300, 600})
 
 
 def _execution_status(all_runs: list[dict[str, Any]], run_count: int,

@@ -184,8 +184,9 @@ class V4UCBExplorer:
     """Learn native action rewards while exploring novel visual states."""
 
     def __init__(self, seed: int = 7, *, score_reward_scale: float = 100.0,
-                 reward_settle_s: float = 2.0):
+                 reward_settle_s: float = 2.0, learn_actions: bool = True):
         self.seed = seed
+        self.learn_actions = learn_actions
         self.score_reward_scale = max(1.0, float(score_reward_scale))
         self.reward_settle_s = max(0.0, float(reward_settle_s))
         self.reset_game(None)
@@ -1042,20 +1043,46 @@ class V4UCBExplorer:
         return (min(width - 1, max(0, int(fx * width))),
                 min(height - 1, max(0, int(fy * height))))
 
-    def _ucb_value(self, identity, total):
-        reward, updates = self.stats.get(identity, (0.0, 0.0))
+    @staticmethod
+    def _learning_levels(identity):
+        if (not isinstance(identity, tuple) or len(identity) != 2 or
+                not isinstance(identity[0], tuple) or len(identity[0]) != 6 or
+                not isinstance(identity[1], tuple) or len(identity[1]) != 2):
+            return (identity,)
+        signature, context = identity
+        associations = context[1]
+        native = ((*signature[:3], ("semantic_target",), *signature[4:])
+            if isinstance(signature[3], str) else signature)
+        levels = [("general", native)]
+        behaviours = tuple(sorted({kind for kind, _ in associations}))
+        if behaviours:
+            levels.append(("behaviour", native, behaviours))
+        levels.append(identity)
+        return tuple(levels)
+
+    def _ucb_value(self, identity, total, *, learned_rewards=True):
         count = self.execution_counts.get(identity, 0.0)
-        mean = reward / updates if updates else 1.0
+        mean = None
+        for level in self._learning_levels(identity):
+            reward, updates = self.stats.get(level, (0.0, 0.0))
+            if updates:
+                mean = reward / updates if mean is None else (reward + 2.0 * mean) / (updates + 2.0)
+        if mean is None:
+            mean = 1.0
         visual, visual_updates = self.visual_stats.get(identity, (0.0, 0.0))
         visual_mean = visual / visual_updates if visual_updates else 0.0
-        return (mean + .9 * math.sqrt(math.log(total + 2) / (count + .5)) +
-            .15 * visual_mean / (self.visual_update_counts.get(identity, 0) + 1))
+        exploration = .9 * math.sqrt(math.log(total + 2) / (count + .5))
+        if not learned_rewards:
+            return exploration
+        return mean + exploration + .15 * visual_mean / (
+            self.visual_update_counts.get(identity, 0) + 1)
 
     def select_gameplay_candidate(self, candidates, guidance_weight, reliability, *,
-                                  fallback, score_override=None):
+                                  fallback, score_override=None, ablation=None, use_ucb=True):
         unique = {}
         for order, candidate in enumerate(candidates):
-            if not candidate.feasible or candidate.learning_identity in self._failure_excluded_arms:
+            if (not candidate.feasible or use_ucb and ablation not in {"E01", "E02"} and
+                    candidate.learning_identity in self._failure_excluded_arms):
                 continue
             previous = unique.get(candidate.action_signature)
             if previous is None or (candidate.behaviour_score, candidate.behaviour_confidence) > (
@@ -1066,12 +1093,18 @@ class V4UCBExplorer:
         total = max(len(self._execution_attempt_ids), sum(self.execution_counts.values()))
         scores = {index: (score_override[candidate.proposed_arm] if score_override and
             candidate.proposed_arm in score_override else
-            self._ucb_value(candidate.learning_identity, total))
+            0.0 if not use_ucb or ablation == "E01" else
+            self._ucb_value(candidate.learning_identity, total, learned_rewards=ablation != "E02"))
             for index, candidate in enumerate(pool)}
         behaviour = {index: candidate.behaviour_score for index, candidate in enumerate(pool)}
         weight = (guidance_weight * max(candidate.behaviour_confidence for candidate in pool) *
             max(.2, min(1.0, reliability)) if any(candidate.kinds for candidate in pool) else 0.0)
-        selected = select_scored_action(scores, behaviour, weight)
+        if not use_ucb and (weight == 0 or len(set(behaviour.values())) == 1):
+            exploration = [index for index, candidate in enumerate(pool)
+                if candidate.proposed_arm != ("idle",)]
+            selected = exploration[int(total) % len(exploration)] if exploration else 0
+        else:
+            selected = select_scored_action(scores, behaviour, weight)
         return pool[selected], pool, scores, behaviour, weight
 
     def _choose(self, *, candidates=None) -> tuple[Any, ...]:
@@ -1347,6 +1380,8 @@ class V4UCBExplorer:
 
     def _credit_arm(self, arm: tuple[Any, ...], reward: float, *,
                     resolves_failure: bool = True) -> None:
+        if not self.learn_actions:
+            return
         if getattr(self, "_reward_batch", None) is not None:
             previous_reward, previous_resolution = self._reward_batch.get(arm, (0.0, False))
             self._reward_batch[arm] = (previous_reward + float(reward),
@@ -1556,6 +1591,14 @@ class V4UCBExplorer:
         combined_reward = max(-1.0, min(1.0, learned_reward + 0.15 * visual))
         record.update({"learned_reward": learned_reward,
             "combined_reward": combined_reward, "learned_available": learned_available})
+        if not self.learn_actions:
+            return
+        for level in self._learning_levels(arm):
+            self._reconcile_learning_level(execution_id, record, level, available,
+                learned_available, learned_reward, effective_objective, visual)
+
+    def _reconcile_learning_level(self, execution_id, record, arm, available,
+                                  learned_available, learned_reward, effective_objective, visual):
         contributions = self._reward_contributions.setdefault(arm, {})
         completed_at = float(record.get("completed_at_s", 0.0))
         rebuild = False
@@ -1609,7 +1652,7 @@ class V4UCBExplorer:
             rebuild = visuals.pop(execution_id, None) is not None or rebuild
         if rebuild:
             self._rebuild_arm_stats(arm)
-        if record.get("resolves_failure") and effective_objective > 0:
+        if arm == record["arm"] and record.get("resolves_failure") and effective_objective > 0:
             self._resolve_failure_exclusion(arm, successful_at_s=completed_at,
                 context_id=record.get("context_id"))
 
@@ -1659,8 +1702,9 @@ class V4UCBExplorer:
             "attribution_rejection_reasons": list(record.get(
                 "attribution_rejection_reasons", ())),
             "update_reason": update_reason,
-            "learning_updated": bool(record.get("learned_available")),
-            "visual_learning_updated": "visual" in record.get(
+            "learning_updated": self.learn_actions and bool(record.get("learned_available")),
+            "learning_levels": self._learning_levels(arm) if self.learn_actions else (),
+            "visual_learning_updated": self.learn_actions and "visual" in record.get(
                 "available_components", ())}
         self._score_debug_events.append(event)
         return event
