@@ -398,7 +398,7 @@ def test_benchmark_defaults_to_gga_starter_and_exposes_other_suites() -> None:
     assert defaults.llm_img == 4
     from gca.gga_benchmark import resolve_registered_version
     assert resolve_registered_version(defaults.agent, defaults.benchmark_version) == \
-        "V4.5.140-GCA-Starter"
+        "V4.5.142-GCA-Starter"
     args = parser().parse_args(["--suite", "gga-practice", "--duration-s", "5", "--runs", "2"])
     assert args.duration_s == 5
     assert args.runs == 2
@@ -679,6 +679,31 @@ def test_v4_localization_metric_is_na_without_eligible_observations(tmp_path):
 
     assert metrics is not None
     assert metrics["player_localization_rate"] is None
+
+
+def test_v4_trace_metrics_counts_unique_achievements_across_channels(tmp_path):
+    import json
+
+    from gca.benchmark_console import v4_trace_metrics
+
+    confirmed = {"achievement_confirmed": True, "behaviour": "collect"}
+    duplicate = {**confirmed, "action_id": "a", "target_id": 1}
+    events = [
+        {"event_type": "gca_v4.measurement", "payload": {"target_feedback": [
+            duplicate,
+            {**duplicate, "target_id": 2},
+            {**duplicate, "action_id": "b"},
+            {**duplicate, "target_id": 3, "achievement_confirmed": 1},
+        ]}},
+        {"event_type": "gca_v4.behaviour", "payload": {"action_id": "a",
+            "outcomes": [{**confirmed, "target_id": 1},
+                {**confirmed, "target_id": 4}]}},
+        {"event_type": "gca_v4.behaviour", "payload": confirmed},
+    ]
+    trace = tmp_path / "achievements.jsonl"
+    trace.write_text("\n".join(json.dumps(event) for event in events), encoding="utf-8")
+
+    assert v4_trace_metrics(trace)["confirmed_objective_achievements"] == 5
 
 
 def test_v4_console_table_includes_p00_and_aggregates_available_game_means():

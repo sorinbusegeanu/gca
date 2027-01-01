@@ -9792,11 +9792,13 @@ def test_v4_strategy_budget_keeps_core_v9_sections_and_counts_text_only():
 
 
 def test_v4_text_budget_counts_stable_bootstrap_with_system_and_dynamic_text():
+    from agents._gcav4 import prompt_v9
     from agents._gcav4.strategy import Strategy, TEXT_INPUT_TOKEN_BUDGET
 
     system = "S" * 700
     bootstrap = "B" * 1400
-    dynamic = "D" * 1800
+    dynamic = prompt_v9.USER.format(current_strategy='{"objects":[]}',
+        measurements='{"score":2}', gameplay_feedback='{}', memory='["' + "D" * 1800 + '"]')
     fitted, counted = Strategy._fit_text_budget(system, dynamic,
         tokenizer=lambda _model, value: len(value), model="test",
         context_messages=({"role": "user", "content": bootstrap},))
@@ -9805,6 +9807,83 @@ def test_v4_text_budget_counts_stable_bootstrap_with_system_and_dynamic_text():
         system, fitted, ({"role": "user", "content": bootstrap},))
     assert counted == actual
     assert counted <= TEXT_INPUT_TOKEN_BUDGET
+
+
+def test_v9_text_budget_preserves_policy_and_compacts_serialized_history():
+    import json
+
+    from agents._gcav4.strategy import Strategy, TEXT_INPUT_TOKEN_BUDGET
+
+    objects = {f"old-{i}": {"id": f"old-{i}", "colour": "blue", "shape": "round",
+        "size": "small", "behaviour": "approach", "priority": .2} for i in range(46)}
+    objects["selected"] = {"id": "selected", "colour": "red", "shape": "round",
+        "size": "small", "behaviour": "attack", "priority": .9}
+    objects["stage-target"] = {**objects["selected"], "id": "stage-target",
+        "colour": "yellow", "effect": {"score": "increase"}}
+    objects["stage-threat"] = {**objects["selected"], "id": "stage-threat"}
+    strategy = {"controls": {"attack": {"key": "Space"}},
+        "gameplay_policy": "Attack the yellow target.",
+        "behaviour_sequence": [{"id": "attack", "behaviour": "attack",
+            "class_id": "stage-target", "interrupt_conditions": [{"kind": "threat",
+                "class_id": "stage-threat", "operator": "gt", "value": 0}]}]}
+    feedback = {"player_position_normalized": [.4, .6],
+        "selected_target": {"class_id": "selected", "position_normalized": [.1, .2]},
+        "current_matches": [{"class_id": name, "raw_detector_match_count": 10,
+            "target_positions_normalized": [[.1, .2]] * 20} for name in objects],
+        "policy_stages": [{"id": "attack", "state": "running", "attempts": 1}],
+        "policy_feedback": {"execution_ids": [str(i) for i in range(800)],
+            "new_failures": ["blocked"] * 100},
+        "behaviour_outcomes": [{"class_id": "selected", "behaviour": "attack",
+            "outcome": "blocked_movement", "count": 2, "recent": True}] * 60 + [
+            {"class_id": "old-0", "behaviour": "approach", "outcome": f"old-result-{i}"}
+            for i in range(70)]}
+    prompt = Strategy._build_prompt({"game_name": "Test", "game_rules": "Use cover.",
+        "notes": "Space attacks.", "guidance": strategy, "feedback": feedback,
+        "measurements": {"score": 3, "values": {"energy": 9}}, "controls": {},
+        "gameplay_plan": "", "objective_indicators": [{"name": "health"}],
+        "v9_objects": objects,
+        "memory": {"episode": [{"content": f"Old lesson {i} " + "remember " * 100}
+            for i in range(45)]}})
+    bootstrap = ({"role": "user", "content": "Rules:\nUse cover.\n\nControls:\nSpace attacks."},)
+    tokenizer = lambda text: len(text) // 2
+    fitted, tokens = Strategy._fit_text_budget("system", prompt, tokenizer=tokenizer,
+        context_messages=bootstrap)
+    count = Strategy._input_token_counter(tokenizer=tokenizer)
+    assert tokens == count("system", fitted, bootstrap) <= TEXT_INPUT_TOKEN_BUDGET
+    assert count("system", prompt, bootstrap) > TEXT_INPUT_TOKEN_BUDGET
+
+    def sections(value):
+        return [json.loads(section.split("\n", 1)[1])
+            for section in value.split("\n\n")[:4]]
+
+    original, original_measurements, _, original_memory = sections(prompt)
+    compacted, measurements, execution, memory = sections(fitted)
+    assert measurements == original_measurements == {"score": 3, "health": None, "energy": 9}
+    assert {field: compacted[field] for field in strategy} == strategy
+    assert len(compacted["objects"]) < len(original["objects"])
+    full_descriptors = {row["id"]: row for row in original["objects"]}
+    assert {"selected", "stage-target", "stage-threat"} <= {
+        row["id"] for row in compacted["objects"]}
+    assert all(row == full_descriptors[row["id"]] for row in compacted["objects"])
+    assert execution["policy_stages"] == feedback["policy_stages"]
+    assert execution["selected_target"] == feedback["selected_target"]
+    assert [row for row in execution["behaviour_outcomes"] if row.get("recent")] == [{
+        **feedback["behaviour_outcomes"][0], "count": 120}]
+    assert len(memory) < len(original_memory)
+
+
+@pytest.mark.parametrize(("system", "measurements", "cause"), [
+    ("S" * 3100, "{}", "stable"),
+    ("system", '{"indicator_' + "X" * 3100 + '":1}', "dynamic"),
+])
+def test_v9_text_budget_identifies_irreducible_overflow(system, measurements, cause):
+    from agents._gcav4 import prompt_v9
+    from agents._gcav4.strategy import Strategy
+
+    prompt = prompt_v9.USER.format(current_strategy='{"objects":[]}',
+        measurements=measurements, gameplay_feedback='{}', memory='[]')
+    with pytest.raises(ValueError, match=rf"^{cause} .*3000-token budget"):
+        Strategy._fit_text_budget(system, prompt, tokenizer=len)
 
 
 def test_strategy_screenshot_preparation_keeps_current_frame_in_chronological_order():
@@ -12380,7 +12459,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.140-GCA-Starter"
+    assert label == "V4.5.142-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -14034,6 +14113,48 @@ def test_stage_condition_comparison_evaluates_only_requested_operator():
     cpu.resource_measurement_values["energy"] = 1
     assert cpu._condition_met({"kind": "resource", "indicator": "energy",
         "operator": "ne", "value": "1"}) is True
+
+
+@pytest.mark.parametrize(("indicator_changes", "expected_changes"), [
+    ({}, {"score": 5}),
+    ({"SCORE": -1, "energy": 2}, {"score": 5, "energy": 2}),
+])
+def test_score_delta_advances_stage_with_fresh_action_attribution(
+        indicator_changes, expected_changes):
+    from agents._gcav4.behaviour import BehaviourController
+
+    cpu = BehaviourController()
+    condition = {"kind": "objective_progress", "indicator": "Score",
+        "operator": "gt", "value": 0}
+    target = {"colour": "orange", "shape": None, "size": "small"}
+    cpu.strategy = {"behaviour_sequence": [{"id": "score-points", "behaviour": "collect",
+        "target": target, "start_conditions": [], "success_conditions": [condition],
+        "interrupt_conditions": [], "max_attempts": 1}],
+        "outcome_associations": [{"behaviour": "collect", "target": target,
+            "indicators": ["Score"], "expected_change": "increase"}]}
+    state = {"state": "running", "last_action_id": "stage-a",
+        "attempt_started_at_s": 2.0}
+    cpu.behaviour_sequence_state = [state]
+    cpu.now = 10.0
+    cpu.apply_measurement_feedback({"measurement_source_timestamp_s": 1.0,
+        "score_delta": 5, "attributed_action_ids_by_indicator": {"Score": ["stage-a"]}})
+    assert state["state"] == "running"
+
+    cpu.apply_measurement_feedback({"measurement_source_timestamp_s": 3.0,
+        "score_delta": 5, "attributed_action_ids": ["stage-a"],
+        "attributed_action_ids_by_indicator": {"score": ["other-action"]}})
+    assert state["state"] == "running"
+
+    cpu.action_targets["stage-a"] = (("collect", ("orange", None, "small"), 1),)
+    feedback = cpu.apply_measurement_feedback({"measurement_source_timestamp_s": 4.0,
+        "score_delta": 5, "indicator_changes": indicator_changes,
+        "attributed_action_ids_by_indicator": {"Score": ["stage-a"]}})
+    assert feedback[0]["achievement_confirmed"] is True
+    assert feedback[0]["attributed_indicator_changes"] == {"score": 5}
+    assert cpu.latest_indicator_changes == expected_changes
+    assert cpu.latest_indicator_progress_evidence["score"] == {
+        "value": 5, "timestamp_s": 4.0, "action_ids": {"stage-a"}}
+    assert state["state"] == "succeeded"
 
 
 def test_failed_stage_restrictions_survive_advancement_until_context_reset():

@@ -3941,11 +3941,12 @@ class BehaviourController:
             except (OverflowError, TypeError, ValueError):
                 return False
 
-        timestamp = measurements.get("source_timestamp_s")
-        if timestamp is not None and not finite_number(timestamp):
+        timestamp = measurements.get("source_timestamp_s",
+            measurements.get("measurement_source_timestamp_s"))
+        if not finite_number(timestamp, allow_none=True):
             return False
-        reward = measurements.get("reward")
-        if not finite_number(reward, allow_none=True):
+        if any(not finite_number(measurements.get(field), allow_none=True)
+                for field in ("reward", "score_delta")):
             return False
         rows = measurements.get("indicator_values", ())
         if not isinstance(rows, (list, tuple)) or any(
@@ -3993,9 +3994,9 @@ class BehaviourController:
         """Attach validated, execution-attributed objective evidence to targets."""
         if not self._valid_measurement_feedback(measurements):
             return []
-        source_timestamp = measurements.get("source_timestamp_s")
-        expiry_now = (float(source_timestamp) if isinstance(source_timestamp, (int, float))
-            and isfinite(float(source_timestamp)) else self.now)
+        source_timestamp = measurements.get("source_timestamp_s",
+            measurements.get("measurement_source_timestamp_s"))
+        expiry_now = float(source_timestamp) if source_timestamp is not None else self.now
         attributed_action_ids = tuple(dict.fromkeys(str(action_id) for action_id in
             measurements.get("attributed_action_ids", ()) or ()))
         action_ids_by_indicator = measurements.get(
@@ -4018,10 +4019,15 @@ class BehaviourController:
                     not isinstance(row.get("value"), bool) and isfinite(row["value"])):
                 self.resource_measurement_values[_canonical_indicator_identifier(
                     row["name"])] = float(row["value"])
-        raw_changes = measurements.get("indicator_changes") or {}
+        indicator_changes = dict(measurements.get("indicator_changes") or {})
+        score_delta = measurements.get("score_delta")
+        if score_delta is not None:
+            indicator_changes = {name: value for name, value in indicator_changes.items()
+                if _canonical_indicator_identifier(name) != "score"}
+            indicator_changes["score"] = score_delta
         self.latest_indicator_changes = {}
         self.latest_indicator_progress_evidence = {}
-        for indicator, value in raw_changes.items():
+        for indicator, value in indicator_changes.items():
             canonical = _canonical_indicator_identifier(indicator)
             if not canonical:
                 continue
@@ -4034,9 +4040,6 @@ class BehaviourController:
         except (TypeError, ValueError):
             return []
         request_id = str(measurements.get("request_id") or "unknown")
-        indicator_changes = dict(measurements.get("indicator_changes") or {})
-        if isinstance(measurements.get("score_delta"), (int, float)):
-            indicator_changes = {**indicator_changes, "score": measurements["score_delta"]}
         resource_changes = dict(measurements.get("resource_indicator_changes") or {})
         if not isfinite(reward):
             return []

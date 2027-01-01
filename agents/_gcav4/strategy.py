@@ -422,6 +422,15 @@ class Strategy:
         def count(value):
             return count_input(system_prompt, value, context_messages)
 
+        fitted = str(prompt)
+        total = count(fitted)
+        if total <= TEXT_INPUT_TOKEN_BUDGET:
+            return fitted, total
+        if count("") > TEXT_INPUT_TOKEN_BUDGET:
+            raise ValueError("stable system and context text exceed the 3000-token budget")
+        if fitted.startswith(prompt_v9.USER.partition("{current_strategy}")[0]):
+            return Strategy._fit_v9_text_budget(fitted, count)
+
         def section_bounds(value, heading):
             start = value.find(heading)
             if start < 0:
@@ -441,11 +450,6 @@ class Strategy:
                 return value
             start, end = bounds
             return value[:start] + replacement + value[end:]
-
-        fitted = str(prompt)
-        total = count(fitted)
-        if total <= TEXT_INPUT_TOKEN_BUDGET:
-            return fitted, total
 
         def transform_json_section(value, heading, transform):
             bounds = section_bounds(value, heading)
@@ -486,8 +490,7 @@ class Strategy:
         if total <= TEXT_INPUT_TOKEN_BUDGET:
             return fitted, total
 
-        # V8 keeps rules in its user prompt. V9 rules live in a stable bootstrap
-        # whose size is bounded before dynamic request fitting.
+        # Older prompts include rules in the user message.
         bounds = section_bounds(fitted, "Rules:")
         if bounds is not None:
             start, end = bounds
@@ -505,10 +508,6 @@ class Strategy:
             # inference. Keep the current plan and validated controls while
             # trimming historical and optional structured detail.
             def compact_strategy(data):
-                # V9 object classes are the authoritative strategic guidance;
-                # preserve every definition and its complete descriptor.
-                if "objects" in data and "guidance" not in data:
-                    return data
                 return {
                     **{key: data.get(key) for key in ("player", "controls", "gameplay_plan")
                         if key in data},
@@ -531,17 +530,6 @@ class Strategy:
                 "Objective indicators and latest measurements:", lambda data: {
                     key: data.get(key) for key in ("score", "indicators", "values")
                     if key in data})
-            fitted = transform_json_section(fitted, "Recent measurements:", lambda data: (
-                data if "values" not in data else {
-                    key: data.get(key) for key in ("score", "values") if key in data}))
-            fitted = transform_json_section(fitted, "Execution feedback:", lambda data: {
-                **{key: data[key] for key in ("player", "object_classes", "selected_target")
-                    if key in data},
-                **({"behaviour_outcomes": data["behaviour_outcomes"][-4:]}
-                    if data.get("behaviour_outcomes") else {}),
-                **{key: data[key] for key in ("navigation_failures",
-                    "localization_failures", "incomplete_object_definitions",
-                    "object_update_rejections") if data.get(key)}})
             total = count(fitted)
         if total > TEXT_INPUT_TOKEN_BUDGET:
             for heading, replacement in (
@@ -552,7 +540,111 @@ class Strategy:
                 if total <= TEXT_INPUT_TOKEN_BUDGET:
                     break
         if total > TEXT_INPUT_TOKEN_BUDGET:
-            raise ValueError("system and stable V9 request text exceed the 3000-token budget")
+            raise ValueError("dynamic request text exceeds the 3000-token budget after compaction")
+        return fitted, total
+
+    @staticmethod
+    def _fit_v9_text_budget(prompt, count):
+        # The V9 template puts each compact JSON value on its own line.
+        strategy, measurements, feedback, memory = (
+            json.loads(section.split("\n", 1)[1]) for section in prompt.split("\n\n", 4)[:4])
+
+        def render(current_strategy, execution_feedback, retained_memory):
+            return prompt_v9.USER.format(**{
+                key: json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+                for key, value in {"current_strategy": current_strategy,
+                    "measurements": measurements, "gameplay_feedback": execution_feedback,
+                    "memory": retained_memory}.items()})
+
+        references = [reference for stage in strategy.get("behaviour_sequence", ())
+            for reference in (stage, *(condition for field in
+                ("start_conditions", "success_conditions", "interrupt_conditions")
+                for condition in stage.get(field, ())))]
+        stage_classes = {reference["class_id"] for reference in references
+            if reference.get("class_id")}
+        stage_targets = [reference["target"] for reference in references
+            if not reference.get("class_id") and reference.get("target")]
+        selected_class = feedback.get("selected_target", {}).get("class_id")
+        class_feedback = feedback.get("object_classes", [])
+        actionable_classes = {row["class_id"] for row in class_feedback if row["actionable_count"]}
+        recent_classes = {row.get("class_id") for row in feedback.get("behaviour_outcomes", ())
+            if row.get("recent")}
+
+        def class_rank(row):
+            class_id = row["id"]
+            return (class_id in stage_classes, class_id == selected_class,
+                any(all(row.get(field) == value for field, value in target.items())
+                    for target in stage_targets),
+                class_id in recent_classes, class_id in actionable_classes,
+                row.get("priority") or 0)
+
+        objects = strategy["objects"]
+        ranked_objects = sorted(objects, key=class_rank, reverse=True)
+        required_classes = sum(row["id"] in stage_classes for row in objects)
+
+        # The serializer omits instance IDs. Merge identical visible outcome
+        # categories across instances while keeping distinct failure reasons.
+        grouped_outcomes = {}
+        for row in feedback.get("behaviour_outcomes", ()):
+            key = tuple(row.get(field) for field in
+                ("class_id", "behaviour", "outcome", "movement_status"))
+            previous = grouped_outcomes.pop(key, None)
+            if previous is not None:
+                row = {**row, "count": previous.get("count", 1) + row.get("count", 1)}
+                if previous.get("recent"):
+                    row["recent"] = True
+            grouped_outcomes[key] = row
+        outcomes = sorted(reversed(grouped_outcomes.values()), key=lambda row: (
+            bool(row.get("recent")), row.get("class_id") == selected_class and selected_class is not None,
+            row.get("class_id") in stage_classes), reverse=True)
+        consolidated_feedback = dict(feedback)
+        if outcomes:
+            consolidated_feedback["behaviour_outcomes"] = list(grouped_outcomes.values())
+        policy_feedback = dict(feedback.get("policy_feedback", {}))
+        if "new_failures" in policy_feedback:
+            policy_feedback["new_failures"] = list(dict.fromkeys(policy_feedback["new_failures"]))
+            consolidated_feedback["policy_feedback"] = policy_feedback
+        fitted = render(strategy, consolidated_feedback, memory)
+        total = count(fitted)
+        if total <= TEXT_INPUT_TOKEN_BUDGET:
+            return fitted, total
+
+        current_feedback = {key: feedback[key] for key in (
+            "player", "selected_target", "policy_stages", "navigation_failures",
+            "localization_failures") if key in feedback}
+        # Keep the stable messages, measurements, and policy verbatim in
+        # substance while reducing older or lower-priority evidence in passes.
+        for classes, history, notes, positions in (
+                (32, 16, 16, 3), (20, 10, 8, 1), (12, 6, 4, 0),
+                (8, 4, 2, 0), (4, 3, 0, 0), (1, 1, 0, 0), (0, 0, 0, 0)):
+            retained_ids = {row["id"] for row in ranked_objects[:max(classes, required_classes)]}
+            compact_strategy = {**strategy, "objects": [
+                row for row in objects if row["id"] in retained_ids]}
+            compact_feedback = dict(current_feedback)
+            if classes:
+                compact_feedback["object_classes"] = [
+                    {**row, "actionable_positions": row["actionable_positions"][:positions]}
+                    for row in class_feedback if row["class_id"] in retained_ids]
+            if history:
+                compact_feedback["behaviour_outcomes"] = outcomes[:history]
+                for field in ("incomplete_object_definitions", "object_update_rejections"):
+                    if feedback.get(field):
+                        compact_feedback[field] = feedback[field][-history:]
+                policy_summary = {key: policy_feedback[key] for key in
+                    ("score_change", "indicator_changes") if key in policy_feedback}
+                if policy_feedback.get("new_failures"):
+                    policy_summary["new_failures"] = policy_feedback["new_failures"][-history:]
+                if policy_summary:
+                    compact_feedback["policy_feedback"] = policy_summary
+            fitted = render(compact_strategy, compact_feedback, memory[-notes:] if notes else [])
+            total = count(fitted)
+            if total <= TEXT_INPUT_TOKEN_BUDGET:
+                return fitted, total
+
+        fitted = render(compact_strategy, {}, [])
+        total = count(fitted)
+        if total > TEXT_INPUT_TOKEN_BUDGET:
+            raise ValueError("dynamic V9 request text exceeds the 3000-token budget after compaction")
         return fitted, total
 
     @staticmethod

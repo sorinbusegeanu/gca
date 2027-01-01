@@ -441,6 +441,7 @@ def v4_trace_metrics(trace_path: Path) -> dict[str, float | int | None] | None:
     strategy_events = []
     applied_scores = 0
     achievement_count = 0
+    confirmed_action_targets: set[tuple[str, str]] = set()
     movement_away_count = 0
     p00_latencies_ms: list[float] = []
     try:
@@ -459,26 +460,39 @@ def v4_trace_metrics(trace_path: Path) -> dict[str, float | int | None] | None:
                             not isinstance(elapsed_ms, bool) and
                             math.isfinite(float(elapsed_ms))):
                         p00_latencies_ms.append(float(elapsed_ms))
-                elif event_type == "gca_v4.behaviour":
-                    behaviour_events.append(payload)
-                    outcomes = payload.get("outcomes")
-                    if isinstance(outcomes, list):
-                        achievement_count += sum(
-                            isinstance(row, Mapping) and
-                            row.get("achievement_confirmed") is True for row in outcomes)
-                        movement_away_count += sum(
-                            isinstance(row, Mapping) and
-                            str(row.get("outcome") or "").casefold() == "movement_away"
-                            for row in outcomes)
-                    elif payload.get("achievement_confirmed") is True:
-                        achievement_count += 1
                 elif event_type == "gca_v4.strategy":
                     strategy_events.append(payload)
-                elif (event_type == "gca_v4.measurement" and
-                        isinstance(payload.get("score"), (int, float)) and
-                        not isinstance(payload.get("score"), bool) and
-                        math.isfinite(float(payload["score"]))):
-                    applied_scores += 1
+                elif event_type in {"gca_v4.behaviour", "gca_v4.measurement"}:
+                    if event_type == "gca_v4.behaviour":
+                        behaviour_events.append(payload)
+                        outcomes = payload.get("outcomes")
+                        if isinstance(outcomes, list):
+                            movement_away_count += sum(
+                                isinstance(row, Mapping) and
+                                str(row.get("outcome") or "").casefold() == "movement_away"
+                                for row in outcomes)
+                        else:
+                            outcomes = [payload]
+                    else:
+                        score = payload.get("score")
+                        if (isinstance(score, (int, float)) and not isinstance(score, bool)
+                                and math.isfinite(float(score))):
+                            applied_scores += 1
+                        outcomes = payload.get("target_feedback")
+                    if not isinstance(outcomes, list):
+                        continue
+                    for row in outcomes:
+                        if not isinstance(row, Mapping) or row.get("achievement_confirmed") is not True:
+                            continue
+                        action_id = row.get("action_id", payload.get("action_id"))
+                        target_id = row.get("target_id")
+                        if (type(action_id) in (str, int) and action_id != "" and
+                                type(target_id) in (str, int) and target_id != ""):
+                            identity = (str(action_id), str(target_id))
+                            if identity in confirmed_action_targets:
+                                continue
+                            confirmed_action_targets.add(identity)
+                        achievement_count += 1
     except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError):
         return None
 

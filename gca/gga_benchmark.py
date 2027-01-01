@@ -10562,4 +10562,16 @@ _VERSION_EXECUTION_PROFILES["V4.5.140-GCA-Starter"] = {
     "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.139-GCA-Starter"]["profile_description"]
         + "; executable stages, selective perception and hierarchical action learning",
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.140"}
+_VERSION_EXECUTION_PROFILES["V4.5.141-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.140-GCA-Starter"],
+    "starter_version": "V4.5.141",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.140-GCA-Starter"]["profile_description"]
+        + "; count unique achievements across trace channels and verify stages with score changes",
+}
+_VERSION_EXECUTION_PROFILES["V4.5.142-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.141-GCA-Starter"],
+    "starter_version": "V4.5.142",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.141-GCA-Starter"]["profile_description"]
+        + "; compact V9 strategic requests within the text budget",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.142"}
