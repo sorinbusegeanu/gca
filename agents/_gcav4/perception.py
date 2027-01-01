@@ -54,6 +54,8 @@ class Object:
     semantic_behaviour: str | None = None
     semantic_priority: float | None = None
     semantic_action: str | None = None
+    semantic_class_id: str | None = None
+    semantic_alternatives: tuple[str, ...] = ()
     detector_provenance: tuple | None = None
     appearance_signature: tuple[float, ...] | None = None
     displacement_start_at: float | None = None
@@ -1521,7 +1523,7 @@ class Detector:
             observation_id, appearance_cache, template_mask_cache,
             template_gray_cache, include_appearance_signature,
             pipeline_profile, profile_stage, operation_timings_ms,
-            frame_context_id, coordinate_scale=(1.0, 1.0)):
+            frame_context_id, coordinate_scale=(1.0, 1.0), source_hsv=None):
         """Evaluate a descriptor against registered physical observations."""
         colour, shape, size = descriptor
         scale_x, scale_y = map(float, coordinate_scale)
@@ -1584,7 +1586,8 @@ class Detector:
                 (perf_counter() - merge_started) * 1000.0)
         descriptor_examples = self.appearance_templates.get(descriptor, ())
         if descriptor_examples:
-            source_hsv = cv2.cvtColor(source_bgr, cv2.COLOR_BGR2HSV)
+            if source_hsv is None:
+                source_hsv = cv2.cvtColor(source_bgr, cv2.COLOR_BGR2HSV)
             candidates = self._template_candidates(source_bgr, descriptor, candidates,
                 hsv=source_hsv, colour_mask_cache=template_mask_cache,
                 gray_cache=template_gray_cache)
@@ -1678,7 +1681,8 @@ class Detector:
             signature = physical.appearance_signature
             if track_examples or include_appearance_signature:
                 appearance = self._appearance_data(source_bgr, bbox, appearance_cache,
-                    include_features=bool(track_examples))
+                    include_features=bool(track_examples), hsv=source_hsv,
+                    gray=template_gray_cache.get(id(source_bgr)))
                 signature = appearance[1]
                 if track_examples:
                     similarity = self._appearance_similarity(appearance[0],
@@ -1740,7 +1744,8 @@ class Detector:
 
     def _reuse_registered_tracking(self, bgr, descriptor, candidates, *, now,
             observation_id, appearance_cache, include_appearance_signature,
-            frame_context_id, coordinate_scale=(1.0, 1.0), source_bgr=None):
+            frame_context_id, coordinate_scale=(1.0, 1.0), source_bgr=None,
+            source_hsv=None, source_gray=None):
         """Resolve registered candidates independently through physical IDs."""
         colour, shape, size = descriptor
         current_id = str(observation_id) if observation_id is not None else None
@@ -1835,7 +1840,7 @@ class Detector:
             if track_examples or include_appearance_signature:
                 appearance = self._appearance_data(source_bgr if source_bgr is not None
                     else bgr, bbox, appearance_cache,
-                    include_features=bool(track_examples))
+                    include_features=bool(track_examples), hsv=source_hsv, gray=source_gray)
                 signature = appearance[1]
                 if track_examples:
                     similarity = self._appearance_similarity(appearance[0],
@@ -1894,7 +1899,7 @@ class Detector:
         frame_context = self._prepare_incremental_frame(bgr, now, observation_id)
         source_hsv = frame_context.get("source_hsv")
         if source_hsv is None:
-            source_hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+            source_hsv = hsv if hsv is not None else cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
             frame_context["source_hsv"] = source_hsv
         source_fingerprint = self._source_frame_fingerprint(bgr, frame_context,
             representation="source")
@@ -1915,9 +1920,7 @@ class Detector:
                 self._shared_working_hsv = hsv
                 self._shared_source_frame = bgr.copy()
         else:
-            working = bgr
-            if hsv is None:
-                hsv = cv2.cvtColor(working, cv2.COLOR_BGR2HSV)
+            working, hsv = bgr, source_hsv
         component_cache = {} if component_cache is None else component_cache
         template_mask_cache = ({} if template_mask_cache is None else
             template_mask_cache)
@@ -2312,7 +2315,7 @@ class Detector:
         return context
 
     @staticmethod
-    def _appearance_features(bgr, bbox):
+    def _appearance_features(bgr, bbox, *, hsv=None, gray=None):
         height, width = bgr.shape[:2]
         x, y, box_width, box_height = (int(round(value)) for value in bbox)
         x1, y1 = max(0, x), max(0, y)
@@ -2320,14 +2323,15 @@ class Detector:
         y2 = min(height, max(y1 + 1, y + box_height))
         object_width, object_height = x2 - x1, y2 - y1
         pad_x, pad_y = max(2, round(object_width * .25)), max(2, round(object_height * .25))
-        crop = bgr[max(0, y1 - pad_y):min(height, y2 + pad_y),
-                   max(0, x1 - pad_x):min(width, x2 + pad_x)]
+        region = (slice(max(0, y1 - pad_y), min(height, y2 + pad_y)),
+            slice(max(0, x1 - pad_x), min(width, x2 + pad_x)))
+        crop = bgr[region]
         if crop.size == 0:
             return None
-        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-        histogram = cv2.calcHist([hsv], [0, 1], None, [18, 8], [0, 180, 0, 256])
+        hsv_crop = hsv[region] if hsv is not None else cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        histogram = cv2.calcHist([hsv_crop], [0, 1], None, [18, 8], [0, 180, 0, 256])
         cv2.normalize(histogram, histogram, alpha=1.0, norm_type=cv2.NORM_L1)
-        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        gray = gray[region] if gray is not None else cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         template = cv2.resize(gray, (28, 28), interpolation=cv2.INTER_AREA)
         template_variance = float(np.var(template))
         _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
@@ -2343,7 +2347,7 @@ class Detector:
             "offset": (x1 - max(0, x1 - pad_x), y1 - max(0, y1 - pad_y))}
 
     @staticmethod
-    def _appearance_signature(bgr, bbox):
+    def _appearance_signature(bgr, bbox, *, hsv=None, gray=None):
         """Build a track signature without unused exemplar shape features."""
         height, width = bgr.shape[:2]
         x, y, box_width, box_height = (int(round(value)) for value in bbox)
@@ -2351,14 +2355,15 @@ class Detector:
         x2 = min(width, max(x1 + 1, x + box_width))
         y2 = min(height, max(y1 + 1, y + box_height))
         pad_x, pad_y = max(2, round((x2 - x1) * .25)), max(2, round((y2 - y1) * .25))
-        crop = bgr[max(0, y1 - pad_y):min(height, y2 + pad_y),
-                   max(0, x1 - pad_x):min(width, x2 + pad_x)]
+        region = (slice(max(0, y1 - pad_y), min(height, y2 + pad_y)),
+            slice(max(0, x1 - pad_x), min(width, x2 + pad_x)))
+        crop = bgr[region]
         if crop.size == 0:
             return None
-        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
-        histogram = cv2.calcHist([hsv], [0, 1], None, [18, 8], [0, 180, 0, 256])
+        hsv_crop = hsv[region] if hsv is not None else cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        histogram = cv2.calcHist([hsv_crop], [0, 1], None, [18, 8], [0, 180, 0, 256])
         cv2.normalize(histogram, histogram, alpha=1.0, norm_type=cv2.NORM_L1)
-        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+        gray = gray[region] if gray is not None else cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
         template = cv2.resize(gray, (28, 28), interpolation=cv2.INTER_AREA)
         return tuple(float(value) for value in np.concatenate((histogram.reshape(-1),
             cv2.resize(template, (8, 8)).reshape(-1) / 255.0)))
@@ -2963,7 +2968,7 @@ class Detector:
         return evaluation
 
     def _appearance_data(self, bgr, bbox, cache, *, profile=None,
-                         include_features=True):
+                         include_features=True, hsv=None, gray=None):
         """Reuse appearance features and signature for equal boxes in one frame."""
         if cache is None:
             cache = {}
@@ -2971,8 +2976,15 @@ class Detector:
         result = cache.get(key)
         if result is None or include_features and result[0] is None:
             started_at = perf_counter() if profile is not None else None
-            sample = self._appearance_features(bgr, bbox) if include_features else None
-            signature = (self._appearance_signature(bgr, bbox) if sample is None else
+            representations = {}
+            if hsv is not None and hsv.shape[:2] == bgr.shape[:2]:
+                representations["hsv"] = hsv
+            if gray is not None and gray.shape == bgr.shape[:2]:
+                representations["gray"] = gray
+            sample = (self._appearance_features(bgr, bbox, **representations)
+                if include_features else None)
+            signature = (self._appearance_signature(bgr, bbox, **representations)
+                if sample is None else
                 tuple(float(value) for value in np.concatenate((
                     sample["histogram"].reshape(-1),
                     cv2.resize(sample["template"], (8, 8)).reshape(-1) / 255.0))))
@@ -3423,6 +3435,8 @@ class Detector:
         if not component_cache_was_supplied:
             component_cache = entry_frame_context.setdefault(
                 "component_extraction_cache", {})
+        if coordinate_scale_pair == (1.0, 1.0):
+            entry_frame_context.setdefault("source_hsv", hsv)
         if source_hsv is None and use_source_context:
             source_hsv = entry_frame_context.get("source_hsv")
         frame_fingerprint = self._source_frame_fingerprint(bgr,
@@ -3443,7 +3457,8 @@ class Detector:
                 pipeline_profile=pipeline_profile, profile_stage=profile_stage,
                 operation_timings_ms=operation_timings_ms,
                 frame_context_id=entry_frame_context["frame_context_id"],
-                coordinate_scale=coordinate_scale_pair)
+                coordinate_scale=coordinate_scale_pair,
+                source_hsv=hsv if coordinate_scale_pair == (1.0, 1.0) else source_hsv)
             fragment_grouping_possible = bool(registered_view is not None and
                 shape in SHAPES and size is not None and
                 self._registered_components_may_group(colour, now, observation_id))
@@ -4061,13 +4076,16 @@ class Detector:
                 record.get("physical_observation_timestamp") is not None and
                 float(record["physical_observation_timestamp"]) == float(now))
             for candidate in candidates)
+        source_appearance_hsv = hsv if coordinate_scale_pair == (1.0, 1.0) else source_hsv
+        source_appearance_gray = template_gray_cache.get(id(source_frame))
         if shape is not None or size is not None or has_current_physical_object:
             registered_objects = self._reuse_registered_tracking(bgr, descriptor,
                 candidates, now=now, observation_id=observation_id,
                 appearance_cache=appearance_cache,
                 include_appearance_signature=include_appearance_signature,
                 frame_context_id=entry_frame_context["frame_context_id"],
-                coordinate_scale=coordinate_scale_pair, source_bgr=source_frame)
+                coordinate_scale=coordinate_scale_pair, source_bgr=source_frame,
+                source_hsv=source_appearance_hsv, source_gray=source_appearance_gray)
         if registered_objects:
             for index, item in tuple(registered_objects.items()):
                 origin = candidate_origins_by_index[index]
@@ -4225,22 +4243,12 @@ class Detector:
         def appearance_for(index):
             if not appearance_ready[index]:
                 needs_features = bool(descriptor_examples or has_track_examples)
-                if detector_profile is None:
-                    appearance_data[index] = self._appearance_data(
-                        source_frame, (int(round(working_candidates[index][4][0] *
-                            source_scale_x)), int(round(working_candidates[index][4][1] *
-                            source_scale_y)), max(1, int(round(working_candidates[index][4][2] *
-                            source_scale_x))), max(1, int(round(working_candidates[index][4][3] *
-                            source_scale_y)))), appearance_cache,
-                        include_features=needs_features)
-                else:
-                    appearance_data[index] = self._appearance_data(
-                        source_frame, (int(round(working_candidates[index][4][0] *
-                            source_scale_x)), int(round(working_candidates[index][4][1] *
-                            source_scale_y)), max(1, int(round(working_candidates[index][4][2] *
-                            source_scale_x))), max(1, int(round(working_candidates[index][4][3] *
-                            source_scale_y)))), appearance_cache,
-                        profile=detector_profile, include_features=needs_features)
+                x, y, w, h = working_candidates[index][4]
+                source_bbox = (round(x * source_scale_x), round(y * source_scale_y),
+                    max(1, round(w * source_scale_x)), max(1, round(h * source_scale_y)))
+                appearance_data[index] = self._appearance_data(source_frame, source_bbox,
+                    appearance_cache, profile=detector_profile, include_features=needs_features,
+                    hsv=source_appearance_hsv, gray=source_appearance_gray)
                 appearance_ready[index] = True
             return appearance_data[index]
 

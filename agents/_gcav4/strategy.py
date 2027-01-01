@@ -3,6 +3,7 @@ import asyncio
 import base64
 from collections import deque
 import copy
+from hashlib import blake2b
 import json
 from pathlib import Path
 import re
@@ -11,7 +12,7 @@ import time
 from uuid import uuid4
 
 from . import prompt_v8, prompt_v9
-from .cpu import _non_movement_control_keys
+from .cpu import movement_bindings
 
 
 TEXT_INPUT_TOKEN_BUDGET = 3000
@@ -99,6 +100,8 @@ class Strategy:
                     if compatible_counts:
                         counts = {key: max(row.get(key, 0) for row in compatible_counts)
                             for key in ("raw_detector_match_count", "actionable_instance_count")}
+                if counts.get("classes"):
+                    counts = counts["classes"].get(class_id, {})
                 matches.append({"class_id": class_id,
                     "descriptor": {"colour": descriptor[0], "shape": descriptor[1],
                         "size": descriptor[2]},
@@ -109,23 +112,29 @@ class Strategy:
                         max(1, behaviour.viewport[0]), 3), round(obj.point[1] /
                         max(1, behaviour.viewport[1]), 3)] for group, identity, instances,
                             _priority in behaviour.visible if group == behaviour_name and
-                            identity == descriptor for obj in instances],
+                            identity == descriptor for obj in instances
+                            if obj.semantic_class_id in (None, class_id) and
+                                not obj.semantic_alternatives],
                     "incomplete": bool(missing), "missing_attributes": missing})
         player = policy.behaviour.player
         selected = getattr(policy.behaviour, "selected_target", None)
         selected_target = None
         if selected is not None:
-            kind, descriptor, target_id = selected
+            kind, semantic, target_id = selected
+            class_id = semantic if isinstance(semantic, str) else None
+            descriptor = (tuple(registered_objects.get(class_id, {}).get(field)
+                for field in ("colour", "shape", "size")) if class_id else semantic)
             current = next((obj for group, identity, objects, _priority in
                 policy.behaviour.visible if group == kind and identity == descriptor
-                for obj in objects if (obj.component_id if obj.component_id is not None
+                for obj in objects if (not class_id or obj.semantic_class_id == class_id) and
+                    (obj.component_id if obj.component_id is not None
                     else obj.id) == target_id), None)
             if current is not None:
                 relative = ([round((current.point[0] - player.point[0]) /
                     max(1, policy.behaviour.viewport[0]), 3),
                     round((current.point[1] - player.point[1]) /
                     max(1, policy.behaviour.viewport[1]), 3)] if player else None)
-                selected_target = {"behaviour": kind, "target_id": target_id,
+                selected_target = {"behaviour": kind, "target_id": target_id, "class_id": class_id,
                     "target_descriptor": {"colour": descriptor[0],
                         "shape": descriptor[1], "size": descriptor[2]},
                     "position_normalized": [round(current.point[0] /
@@ -237,7 +246,7 @@ class Strategy:
                 item.get("evidence_sequence") if type(item.get("evidence_sequence")) is int
                 else -1)):
             descriptor = row.get("descriptor")
-            key = (row.get("behaviour"), tuple(descriptor or ()), row.get("outcome"),
+            key = (row.get("behaviour"), row.get("class_id") or tuple(descriptor or ()), row.get("outcome"),
                 row.get("target_id"))
             if key not in grouped:
                 grouped[key] = {**row, "count": 0,
@@ -267,12 +276,12 @@ class Strategy:
         outcomes = (list(grouped.values()) if outcome_cursor is not None else
             list(grouped.values())[-12:])
         significant_keys = list(dict.fromkeys(
-            (row.get("behaviour"), tuple(row.get("descriptor") or ()),
+            (row.get("behaviour"), row.get("class_id") or tuple(row.get("descriptor") or ()),
                 row.get("outcome"), row.get("target_id"))
             for row in significant[-4:]))
         selected_keys = set()
         for row in outcomes:
-            key = (row.get("behaviour"), tuple(row.get("descriptor") or ()),
+            key = (row.get("behaviour"), row.get("class_id") or tuple(row.get("descriptor") or ()),
                 row.get("outcome"), row.get("target_id"))
             selected_keys.add(key)
             if key in significant_keys:
@@ -290,6 +299,11 @@ class Strategy:
                 "repeated_blocked_transitions": repeated_blocked})
         return {
             "behaviour_outcomes": outcomes,
+            "policy_feedback": (policy._last_measurements or {}).get("policy_feedback"),
+            "policy_stages": [{"id": row["id"], "state": row["state"],
+                "attempts": row["attempts"], "outcome": policy.behaviour.action_outcomes.get(
+                    row.get("last_action_id"))}
+                for row in getattr(policy.behaviour, "behaviour_sequence_state", ())],
             "current_matches": matches,
             "player_located": player is not None,
             "player_location_source": policy.behaviour.localization_source,
@@ -655,6 +669,8 @@ class Strategy:
             evidence=copy.deepcopy(list(getattr(behavior, "evidence", ()))),
             blocked_transition_history=copy.deepcopy(getattr(
                 behavior, "blocked_transition_history", ())),
+            behaviour_sequence_state=copy.deepcopy(getattr(behavior, "behaviour_sequence_state", ())),
+            action_outcomes=copy.deepcopy(getattr(behavior, "action_outcomes", {})),
             _effective_priority=lambda _descriptor, priority: priority)
         feedback_copy_ms = (time.perf_counter() - feedback_started_at) * 1000.0
 
@@ -692,7 +708,7 @@ class Strategy:
         controls = snapshot["controls"]
         guidance_rows = {}
         for row in guidance.get("guidance", []):
-            identity = (row.get("behaviour"), compact(row.get("target")))
+            identity = (row.get("class_id"), row.get("behaviour"), compact(row.get("target")))
             current = guidance_rows.get(identity)
             if current is None or row.get("priority", 0) > current.get("priority", 0):
                 guidance_rows[identity] = row
@@ -715,6 +731,8 @@ class Strategy:
             objects = list(snapshot.get("v9_objects", {}).values())
             current_strategy = prompt_v9.serialize_strategy(
                 guidance.get("player"), snapshot.get("v9_objects", {}))
+            current_strategy.update({key: guidance[key] for key in
+                ("controls", "gameplay_policy", "behaviour_sequence") if guidance.get(key)})
             measurements = prompt_v9.serialize_measurements(
                 snapshot.get("measurements"), snapshot.get("objective_indicators", ()))
             gameplay_feedback = prompt_v9.serialize_execution_feedback(snapshot.get("feedback"))
@@ -741,35 +759,41 @@ class Strategy:
             "aim": "none", "attack": {"key": None, "mouse_button": None},
             "interact": {"key": None, "mouse_button": None},
             "shoot": {"key": None, "mouse_button": None}, "actions": []})
-        notes = str(getattr(policy, "_game_info", {}).get("controls", "") or "")
-        excluded_movement_keys = _non_movement_control_keys(notes)
-        controls["movement"] = [row for row in controls.get("movement", ())
-            if row.get("key") not in excluded_movement_keys]
-        if not controls["movement"]:
-            allowed = set(policy.strategy_controls()[0])
-            candidates_by_direction = {"left": ("ArrowLeft", "a", "h"),
-                "right": ("ArrowRight", "d", "l"), "up": ("ArrowUp", "w", "k"),
-                "down": ("ArrowDown", "s", "j")}
-            bindings = {direction: next((key for key in options if key in allowed and
-                key not in excluded_movement_keys), None)
-                for direction, options in candidates_by_direction.items()}
-            for direction in candidates_by_direction:
-                if bindings[direction] is not None:
-                    continue
-                patterns = (rf"\b(?:move|go|steer)\s+{direction}\s+(?:with|using|by)\s+"
-                            rf"['\"]?([a-z0-9]+)",
-                    rf"\b([a-z0-9]+)\s+(?:key\s+)?(?:moves?|goes?)\s+{direction}\b",
-                    rf"\b{direction}\s*[:=]\s*['\"]?([a-z0-9]+)")
-                for pattern in patterns:
-                    match = re.search(pattern, notes, re.I)
-                    if match is not None:
-                        key = match.group(1)
-                        key = key.lower() if key.isalpha() and len(key) == 1 else key
-                        if key in allowed:
-                            bindings[direction] = key
-                            break
-            controls["movement"] = [{"key": key, "direction": direction}
-                for direction, key in bindings.items() if key is not None]
+        controls.update(copy.deepcopy(response.get("controls", {})))
+        keys, buttons = policy.strategy_controls()
+        info = getattr(policy, "_game_info", {})
+        notes = str(info.get("controls") or "")
+        control_rules = notes + " " + str(info.get("description") or "")
+        controls["movement"] = movement_bindings(keys, control_rules, controls["movement"])
+        semantics = getattr(getattr(policy, "explorer", None), "_input_semantics", {})
+        modes = {semantics.get(row["key"]) for row in controls["movement"]}
+        if getattr(policy, "_initial_discrete_movement", False) or "discrete" in modes:
+            controls["motion"] = "discrete"
+        elif "continuous" in modes:
+            controls["motion"] = "continuous"
+        sequence = copy.deepcopy(response.get("behaviour_sequence",
+            current.get("behaviour_sequence", [])))
+        named = {row["name"]: row for row in controls.get("actions", ())}
+        for field in ("attack", "interact", "shoot"):
+            named.setdefault(field, controls[field])
+        valid_sequence = []
+        for stage in sequence:
+            action_name = stage.get("action_name")
+            if action_name is None and stage.get("target") is None and not stage.get("class_id"):
+                action_name = stage["behaviour"]
+            if action_name and action_name != "wait":
+                binding = named.get(action_name, {})
+                valid = ((binding.get("key") in keys or
+                    binding.get("mouse_button") in buttons) and
+                    (not binding.get("mouse_button") or stage.get("target") is not None or
+                        stage.get("class_id")))
+                if not valid:
+                    if "behaviour_sequence" in response:
+                        raise ValueError(f"unavailable stage action {action_name}")
+                    # A replaced binding invalidates the remaining sequence.
+                    valid_sequence = []
+                    break
+            valid_sequence.append(stage)
         player = copy.deepcopy(current.get("player") or
             {"mode": "unknown", "identity": None, "anchor": None})
         if response.get("player"):
@@ -778,15 +802,8 @@ class Strategy:
             if identity.get("colour") is not None:
                 player = {"mode": "visual", "identity": identity, "anchor": None}
         objects = copy.deepcopy(getattr(policy, "_v9_objects", {}))
-        aliases = copy.deepcopy(getattr(policy, "_v9_object_aliases", {}))
+        aliases = {}
         rejections = list(response.get("_object_rejections", ()))
-
-        def canonical(identifier):
-            seen = set()
-            while identifier in aliases and identifier not in seen:
-                seen.add(identifier)
-                identifier = aliases[identifier]
-            return identifier
 
         response_objects = tuple(response.get("objects", ()))
         # Apply removals first so replacing a class at capacity is independent
@@ -794,50 +811,24 @@ class Strategy:
         for row in response_objects:
             if row.get("remove") is not True:
                 continue
-            identifier = canonical(row["id"])
+            identifier = row["id"]
             objects.pop(identifier, None)
-            aliases = {alias: target for alias, target in aliases.items()
-                if alias != identifier and canonical(target) != identifier}
 
         for row in response_objects:
-            identifier = canonical(row["id"])
+            identifier = row["id"]
             if row.get("remove") is True:
                 continue
             previous = objects.get(identifier)
-            descriptor_alias = False
-            if previous is None:
-                descriptor = tuple(row.get(key) for key in ("colour", "shape", "size"))
-                matching = next((key for key, value in objects.items()
-                    if tuple(value.get(name) for name in ("colour", "shape", "size")) ==
-                        descriptor), None)
-                if matching is not None:
-                    identifier = matching
-                    previous = objects[matching]
-                    aliases[row["id"]] = matching
-                    descriptor_alias = True
-                elif len(objects) >= 48:
-                    rejections.append({"class_id": row["id"],
-                        "attributes": list(row), "reason": "object class capacity 48 exceeded"})
-                    continue
-            if previous is None:
-                update = {**row, "id": identifier}
-            else:
-                if (descriptor_alias and row.get("behaviour") != previous.get("behaviour") and
-                        row.get("priority", 0) <= previous.get("priority", 0)):
-                    rejections.append({"class_id": row["id"], "attributes": ["behaviour"],
-                        "reason": "conflicting behaviour has lower or tied priority"})
-                    continue
-                behaviour_changed = ("behaviour" in row and row["behaviour"] !=
-                    previous.get("behaviour"))
-                update = {**previous, **row, "id": identifier}
-                if behaviour_changed:
-                    update["effect"] = copy.deepcopy(row.get("effect", {}))
-                elif isinstance(previous.get("effect"), dict) and isinstance(
-                        row.get("effect"), dict):
-                    update["effect"] = {**previous["effect"], **row["effect"]}
-                if descriptor_alias and row.get("behaviour") == previous.get("behaviour"):
-                    update["priority"] = max(previous.get("priority", 0),
-                        row.get("priority", 0))
+            if previous is None and len(objects) >= 48:
+                rejections.append({"class_id": row["id"],
+                    "attributes": list(row), "reason": "object class capacity 48 exceeded"})
+                continue
+            update = {**(previous or {}), **row, "id": identifier}
+            if previous and "behaviour" in row and row["behaviour"] != previous.get("behaviour"):
+                update["effect"] = copy.deepcopy(row.get("effect", {}))
+            elif previous and isinstance(previous.get("effect"), dict) and isinstance(
+                    row.get("effect"), dict):
+                update["effect"] = {**previous["effect"], **row["effect"]}
             required = ("colour", "shape", "size", "behaviour", "priority")
             if any(key not in update for key in required):
                 rejections.append({"class_id": row["id"],
@@ -858,34 +849,6 @@ class Strategy:
                 continue
             objects[identifier] = update
 
-        # A descriptor identifies one visual class. Preserve its original ID;
-        # use declared priorities to choose the active behaviour definition.
-        by_descriptor = {}
-        consolidated = {}
-        for identifier, row in objects.items():
-            descriptor = tuple(row.get(key) for key in ("colour", "shape", "size"))
-            if descriptor not in by_descriptor:
-                by_descriptor[descriptor] = identifier
-                consolidated[identifier] = row
-                continue
-            class_id = by_descriptor[descriptor]
-            prior = consolidated[class_id]
-            if row.get("priority", 0) > prior.get("priority", 0):
-                winner = row
-            else:
-                winner = prior
-            if row.get("behaviour") == prior.get("behaviour"):
-                effects = {**prior.get("effect", {}), **row.get("effect", {})}
-            else:
-                effects = copy.deepcopy(winner.get("effect", {}))
-            consolidated[class_id] = {**winner, "id": class_id, "effect": effects}
-            aliases[identifier] = class_id
-            for alias, target in tuple(aliases.items()):
-                if target == identifier:
-                    aliases[alias] = class_id
-        objects = consolidated
-        aliases = {alias: canonical(target) for alias, target in aliases.items()
-            if alias not in objects and canonical(target) in objects}
         if player.get("mode") in {"unknown", "visual"}:
             def semantic_name(value):
                 return " ".join(re.findall(r"[a-z0-9]+", str(value).casefold()))
@@ -913,6 +876,21 @@ class Strategy:
                 if all(identity.values()) and identity != {
                         key: current_identity.get(key) for key in identity}:
                     player = {"mode": "visual", "identity": identity, "anchor": None}
+        for stage in tuple(valid_sequence):
+            references = [stage, *(condition for field in ("start_conditions",
+                "success_conditions", "interrupt_conditions") for condition in stage.get(field, ()))]
+            for reference in references:
+                class_id = reference.get("class_id")
+                if not class_id:
+                    continue
+                definition = objects.get(class_id)
+                if definition is None or not definition.get("colour"):
+                    if "behaviour_sequence" in response:
+                        raise ValueError(f"unknown stage class {class_id}")
+                    valid_sequence.remove(stage)
+                    break
+                reference["target"] = {field: definition.get(field)
+                    for field in ("colour", "shape", "size")}
         guidance = []
         outcome_associations = []
         measurements = response.get("measurements", {})
@@ -920,12 +898,12 @@ class Strategy:
             if row.get("behaviour") in {"approach", "collect", "avoid", "attack", "interact"}:
                 target = {key: row.get(key) for key in ("colour", "shape", "size")}
                 if target["colour"] is not None:
-                    guidance.append({"behaviour": row["behaviour"], "target": target,
+                    guidance.append({"behaviour": row["behaviour"], "target": target, "class_id": row["id"],
                         "priority": row.get("priority", .5)})
                     effects = row.get("effect", {})
                     for indicator, expected_change in effects.items():
                         outcome_associations.append({"behaviour": row["behaviour"],
-                            "target": target, "indicators": [indicator],
+                            "target": target, "class_id": row["id"], "indicators": [indicator],
                             "expected_change": expected_change})
         score = measurements.get("score")
         indicator_values = [{"name": key, "value": value, "max_value": None}
@@ -944,13 +922,14 @@ class Strategy:
         return {"player": player, "controls": controls, "guidance": guidance,
             "resource_associations": current.get("resource_associations", []),
             "shoot": bool(current.get("shoot", False)),
+            "gameplay_policy": response.get("gameplay_policy", current.get("gameplay_policy", "")),
             "gameplay_plan": str(getattr(policy, "_gameplay_plan", "") or ""),
             "strategic_findings": "", "score": score,
             "objective_indicators": copy.deepcopy(getattr(policy, "_objective_indicators", [])),
             "indicator_values": indicator_values, "gameplay_failures": [
                 row["description"] for row in response.get("gameplay_failures", ())
                 if row.get("observed") is True],
-            "outcome_associations": outcome_associations, "behaviour_sequence": [],
+            "outcome_associations": outcome_associations, "behaviour_sequence": valid_sequence,
             "memory_updates": memory_updates, "semantic_objects": [],
             "_v9_objects": objects, "_v9_object_aliases": aliases,
             "_object_rejections": rejections}
@@ -1450,6 +1429,8 @@ class Strategy:
                     normalize_policy._v9_objects = {}
                     normalize_policy._v9_object_aliases = {}
                     normalize_policy._objective_indicators = []
+                    for field in ("controls", "gameplay_policy", "behaviour_sequence"):
+                        accepted.pop(field, None)
                     accepted = self._normalize_v9_response(normalize_policy, accepted)
                     diagnostic_v9_objects = accepted.pop("_v9_objects", {})
                     diagnostic_v9_aliases = accepted.pop("_v9_object_aliases", {})
@@ -1488,9 +1469,13 @@ class Strategy:
                     obsolete_objects=diagnostic_v9_objects,
                     obsolete_aliases=diagnostic_v9_aliases)
                 for key in ("controls", "resource_associations", "shoot",
-                        "outcome_associations", "behaviour_sequence"):
+                        "outcome_associations", "behaviour_sequence", "gameplay_policy"):
                     if key in current_strategy:
                         accepted[key] = copy.deepcopy(current_strategy[key])
+                if self.prompt_variant == "v9":
+                    accepted["behaviour_sequence"] = copy.deepcopy(
+                        current_strategy.get("behaviour_sequence", []))
+                    accepted["gameplay_policy"] = current_strategy.get("gameplay_policy", "")
                 current_findings = str(current_strategy.get("strategic_findings") or "")
                 obsolete_findings = str(accepted.get("strategic_findings") or "")
                 accepted["strategic_findings"] = current_findings or obsolete_findings
@@ -1512,10 +1497,14 @@ class Strategy:
             staged.explorer = copy.deepcopy(policy.explorer)
             staged.behaviour = copy.copy(policy.behaviour)
             for name, value in vars(policy.behaviour).items():
-                if name == "motion_detector":
+                if name in {"motion_detector", "candidate_frame", "_current_perception_context"}:
                     setattr(staged.behaviour, name, value)
                 else:
                     setattr(staged.behaviour, name, copy.deepcopy(value))
+            staged._action_records = {key: dict(record) for key, record in
+                getattr(policy, "_action_records", {}).items()}
+            staged._action_history = deque(staged._action_records.get(row.get("action_id"), dict(row))
+                for row in getattr(policy, "_action_history", ()))
             staged._processed_measurement_ids = deque(
                 policy._processed_measurement_ids,
                 maxlen=policy._processed_measurement_ids.maxlen)
@@ -1528,6 +1517,14 @@ class Strategy:
                 getattr(policy, "_confirmed_lesson_provenance", []))
             staged.explorer.install_control_bindings(
                 accepted["controls"], *policy.strategy_controls())
+            accepted["controls"]["movement"] = copy.deepcopy(
+                staged.explorer.brief["movement_bindings"])
+            accepted["controls"]["motion"] = ("discrete" if staged.explorer._discrete_movement
+                else "continuous")
+            policy_definition = {key: accepted.get(key) for key in (
+                "gameplay_policy", "controls", "behaviour_sequence", "guidance")}
+            accepted["policy_id"] = blake2b(json.dumps(policy_definition, sort_keys=True,
+                separators=(",", ":")).encode(), digest_size=8).hexdigest()
             staged.behaviour.install(accepted)
             result.update(state="completed", guidance_count=len(accepted["guidance"]),
                 named_action_count=len(accepted["controls"].get("actions", ())), **accepted)
@@ -1559,11 +1556,13 @@ class Strategy:
             measurements = ({"indicator_values": [], "resource_values": [],
                 "gameplay_failures": []} if stale_context else
                 GcaV4GameplayMixin._apply_strategic_measurements(
-                    staged, accepted, source, observation))
+                    staged, accepted, source, observation, defer_credit=True))
             measurements["request_id"] = source["request_id"]
             measurements["source_observation_id"] = source["source_observation_id"]
             target_feedback = ([] if stale_context else
                 staged.behaviour.apply_measurement_feedback(measurements))
+            if not stale_context:
+                staged._credit_strategic_measurements(measurements, target_feedback)
             action_records = getattr(staged, "_action_records", {})
             verified_target_feedback = []
             for row in target_feedback:
@@ -1576,16 +1575,6 @@ class Strategy:
                             and any(objective_evidence.values())):
                         verified_target_feedback.append((row, action_record,
                             objective_evidence))
-                        reward_signal = .2
-                    else:
-                        continue
-                elif row.get("gameplay_failure_confirmed"):
-                    reward_signal = -.2
-                else:
-                    continue
-                action = action_records.get(str(row.get("action_id")))
-                if action and action.get("arm") is not None:
-                    staged.explorer._credit_arm(action["arm"], reward_signal)
             from .episode_memory import (apply_memory_updates,
                 confirmed_lesson_entry_ids,
                 apply_memory_updates_compacted)
@@ -1680,6 +1669,8 @@ class Strategy:
             policy._confirmed_lesson_provenance = staged._confirmed_lesson_provenance
             policy._last_score = staged._last_score
             policy._last_measurements = staged._last_measurements
+            policy._action_records = staged._action_records
+            policy._action_history = staged._action_history
             policy._processed_measurement_ids = staged._processed_measurement_ids
             policy._processed_measurement_id_set = staged._processed_measurement_id_set
             policy._last_measurement_source_timestamp_s = staged._last_measurement_source_timestamp_s
@@ -1765,12 +1756,15 @@ class Strategy:
                 target_descriptor = descriptor(copy_row)
                 if not behaviour or not target_descriptor[0]:
                     continue
-                class_id = class_for(copy_row, objects, aliases)
-                existing_index = by_descriptor.get(target_descriptor)
+                declared_class = copy_row.get("class_id")
+                class_id = declared_class or class_for(copy_row, objects, aliases)
+                existing_index = (by_class.get(class_id) if declared_class else
+                    by_descriptor.get(target_descriptor))
                 if existing_index is None and class_id is not None:
                     existing_index = by_class.get(class_id)
                 if existing_index is None:
-                    by_descriptor[target_descriptor] = len(merged)
+                    if not declared_class:
+                        by_descriptor[target_descriptor] = len(merged)
                     if class_id is not None:
                         by_class[class_id] = len(merged)
                     merged.append(copy_row)

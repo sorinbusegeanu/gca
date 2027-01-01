@@ -3,6 +3,7 @@ from copy import deepcopy
 from math import isfinite
 import re
 
+from . import prompt_v8
 from .perception import COLOURS, SHAPES, SIZES
 
 
@@ -31,7 +32,28 @@ OBJECT = _object({"id": _text(80), **TARGET_PROPERTIES,
 FAILURE = _object({"description": _text(180), "observed": {"type": "boolean"}},
     required=("description", "observed"))
 PLAYER = _object(TARGET_PROPERTIES, additional=False)
-SCHEMA = _object({"player": PLAYER,
+CONTROL_PROPERTIES = {
+    **prompt_v8.SCHEMA["properties"]["controls"]["properties"],
+    "actions": {"type": "array", "maxItems": 12, "items": _object({
+        "name": _text(48), **prompt_v8.BINDING["properties"]},
+        required=("name", "key", "mouse_button"))}}
+CONTROLS = _object(CONTROL_PROPERTIES)
+CONDITION = deepcopy(prompt_v8.CONDITION)
+CONDITION["properties"]["class_id"] = _text(80)
+STAGE = _object({
+    **prompt_v8.BEHAVIOUR_STAGE["properties"],
+    "behaviour": {"enum": [*prompt_v8.BEHAVIOURS, "action", "wait", "shoot"]},
+    "target": {"anyOf": [prompt_v8.TARGET, {"type": "null"}]},
+    "class_id": _text(80),
+    **{field: {"type": "array", "items": CONDITION, "maxItems": 8}
+        for field in ("start_conditions", "success_conditions", "interrupt_conditions")},
+    "action_name": _text(48),
+    "priority": {"type": "number", "minimum": 0, "maximum": 1},
+    "duration_ms": {"type": "integer", "minimum": 30, "maximum": 1000}},
+    required=("id", "behaviour"))
+POLICY_FIELDS = {"controls": CONTROLS, "gameplay_policy": _text(400),
+    "behaviour_sequence": {"type": "array", "items": STAGE, "maxItems": 12}}
+SCHEMA = _object({**POLICY_FIELDS, "player": PLAYER,
     "objects": {"type": "array", "items": OBJECT, "maxItems": 48},
     "measurements": {"type": "object", "additionalProperties": _value_schema()},
     "memory": {"type": "array", "items": _text(1200), "maxItems": 32},
@@ -47,12 +69,24 @@ STRATEGIC PRINCIPLES
 - Change one behaviour at a time and retain tactics only after repeated outcomes or a clear causal link.
 - After major state changes, reassess threats, opportunities and the objective; discard position-specific assumptions when the scene changes.
 
+Use public rules, screenshots and execution outcomes to formulate tactics.
+Set gameplay_policy to the current tactical objective. Use controls to describe
+movement directions, motion (discrete or continuous), aim, attack, interact,
+shoot and named actions. Bind only available keys and mouse buttons.
+Use behaviour_sequence for ordered native stages. Each stage has an id and a
+behaviour, with optional target descriptor, action_name, priority, duration_ms,
+start_conditions, success_conditions, interrupt_conditions and max_attempts.
+Use action for a named input (a mouse action needs a target), and wait for a
+deliberate delay. Omitted policy fields preserve the current policy. An empty
+behaviour_sequence clears it. Use short, observable conditions.
+
 Identify the controlled player using visual appearance and
 movement across screenshots. Keep player descriptors consistent
 with strategic memory and correct them when CPU localization
 feedback shows a mismatch.
 
-Define each new gameplay object class with a unique ID,
+Define each new gameplay object class with a unique ID. Different gameplay
+roles may share a visual descriptor. For each new class provide
 colour, shape, size, behaviour and priority. Use supported
 visual descriptor values. Existing classes may be updated by ID.
 
@@ -189,6 +223,10 @@ def serialize_execution_feedback(feedback):
     if feedback.get("player_located") is False:
         result["localization_failures"] = [{"reason": "player_not_located"}]
 
+    if feedback.get("policy_feedback"):
+        result["policy_feedback"] = feedback["policy_feedback"]
+    if feedback.get("policy_stages"):
+        result["policy_stages"] = feedback["policy_stages"]
     selected = feedback.get("selected_target")
     if isinstance(selected, dict):
         descriptor = selected.get("target_descriptor")
@@ -288,6 +326,8 @@ def _matches(value, schema):
     if "enum" in schema:
         return any(type(value) is type(option) and value == option for option in schema["enum"])
     kind = schema["type"]
+    if isinstance(kind, list):
+        return any(_matches(value, {**schema, "type": option}) for option in kind)
     if kind == "object":
         props = schema.get("properties", {})
         return (isinstance(value, dict) and set(schema.get("required", ())) <= value.keys() and
@@ -340,12 +380,61 @@ def response_schema(max_words=300, objective_indicators=()):
 
 def validate(answer, keys=(), mouse_buttons=(), *, max_words=300, previous_player=None,
         existing_objects=None, existing_aliases=None, objective_indicators=()):
-    del keys, mouse_buttons
     if not isinstance(answer, dict):
         raise ValueError("V9 response must be an object")
-    allowed_fields = {"player", "objects", "measurements", "memory", "gameplay_failures"}
-    if set(answer) - allowed_fields:
+    allowed_fields = SCHEMA["properties"]
+    if set(answer) - allowed_fields.keys():
         raise ValueError("V9 response fields or values do not match the contract")
+    policy = {}
+    for field, schema in POLICY_FIELDS.items():
+        if field in answer:
+            if not _matches(answer[field], schema):
+                raise ValueError(f"invalid V9 {field}")
+            policy[field] = deepcopy(answer[field])
+    controls = policy.get("controls", {})
+    movement = [row["key"] for row in controls.get("movement", ())]
+    if set(movement) - set(keys) or len(set(movement)) != len(movement):
+        raise ValueError("unsupported or duplicate movement key")
+    if controls.get("aim") == "cursor" and not mouse_buttons:
+        raise ValueError("unsupported cursor control")
+    bindings = [controls[field] for field in ("attack", "interact", "shoot")
+        if field in controls]
+    actions = controls.get("actions", ())
+    names = [row["name"] for row in actions]
+    if any(not name.strip() or name == "wait" for name in names) or len(set(names)) != len(names):
+        raise ValueError("named action names must be distinct and nonempty")
+    if any(not row["key"] and not row["mouse_button"] for row in actions):
+        raise ValueError("named action requires an input")
+    for row in [*bindings, *actions]:
+        if ((row["key"] is not None and row["key"] not in keys) or
+                (row["mouse_button"] is not None and row["mouse_button"] not in mouse_buttons)):
+            raise ValueError("unsupported strategic control")
+    stage_ids = set()
+    for row in policy.get("behaviour_sequence", ()):
+        if not row["id"].strip() or row["id"] in stage_ids:
+            raise ValueError("stage IDs must be distinct and nonempty")
+        stage_ids.add(row["id"])
+        row.setdefault("target", None)
+        row.setdefault("priority", 1.0)
+        row.setdefault("duration_ms", 200)
+        row.setdefault("max_attempts", 1)
+        if int(row["max_attempts"]) != row["max_attempts"]:
+            raise ValueError("stage max_attempts must be an integer")
+        for field in ("start_conditions", "success_conditions", "interrupt_conditions"):
+            row.setdefault(field, [])
+        for field in ("start_conditions", "success_conditions", "interrupt_conditions"):
+            for condition in row[field]:
+                if condition.get("class_id") and condition["target"] is None:
+                    condition["target"] = {"colour": None, "shape": None, "size": None}
+        prompt_v8.validate_stage_conditions(row)
+        if row["behaviour"] == "action" and not row.get("action_name"):
+            raise ValueError("action stage requires a named binding")
+        if row["behaviour"] == "wait":
+            if row["target"] is not None or row.get("action_name") or row.get("class_id"):
+                raise ValueError("wait stage only accepts timing and conditions")
+        elif row["target"] is None and not row.get("class_id") and row["behaviour"] not in {
+                "action", "attack", "interact", "shoot"}:
+            raise ValueError("spatial stage requires a target")
     if "measurements" not in answer:
         raise ValueError("V9 response fields or values do not match the contract")
 
@@ -389,15 +478,6 @@ def validate(answer, keys=(), mouse_buttons=(), *, max_words=300, previous_playe
         objects_raw = ()
     objects = []
     existing_objects = existing_objects if isinstance(existing_objects, dict) else {}
-    existing_aliases = existing_aliases if isinstance(existing_aliases, dict) else {}
-
-    def canonical(identifier):
-        seen = set()
-        while identifier in existing_aliases and identifier not in seen:
-            seen.add(identifier)
-            identifier = existing_aliases[identifier]
-        return identifier
-
     object_rows = list(objects_raw)
     for index, _raw in enumerate(object_rows[OBJECT_CLASS_LIMIT:], OBJECT_CLASS_LIMIT):
         reject("objects", f"collection exceeds the {OBJECT_CLASS_LIMIT}-item schema limit",
@@ -414,7 +494,7 @@ def validate(answer, keys=(), mouse_buttons=(), *, max_words=300, previous_playe
             reject("objects", "class ID exceeds the 80-character schema limit",
                 index=index, attributes=("id",), class_id="unknown")
             continue
-        identifier = canonical(requested_id)
+        identifier = requested_id
         invalid = []
         allowed = {"id", "colour", "shape", "size", "behaviour", "priority",
             "effect", "remove"}
@@ -533,7 +613,7 @@ def validate(answer, keys=(), mouse_buttons=(), *, max_words=300, previous_playe
             continue
         failures.append(dict(row))
 
-    result = {"measurements": measurements}
+    result = {"measurements": measurements, **policy}
     if player is not None:
         result["player"] = player
     if objects:

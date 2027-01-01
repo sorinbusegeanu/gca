@@ -79,7 +79,7 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gcastarter_ppocr_service", "Asynchronous PP-OCRv5 extraction using CUDA when available, with CPU fallback", "gcastarter_ppocr_enabled"),
     CapabilityDefinition("gcastarter_strategic_llm_measurements", "Source-correlated V6 strategic LLM score, resource and visible failure measurements", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_objective_indicator_change_logging", "Source-correlated changes in valid strategic resource indicator values with overlapping executed scripts", "gcastarter_architecture"),
-    CapabilityDefinition("gcastarter_objective_reward_learning", "Normalized objective-indicator rewards credited to verified GCA Starter scripts", "gcastarter_architecture"),
+    CapabilityDefinition("gcastarter_objective_reward_learning", "Normalized objective rewards credited to verified GCA Starter executions", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_gameplay_failure_feedback", "Visible gameplay failure messages correlated with completed executions and applied to CPU action learning", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_gameplay_outcome_assessment", "Debug-only strategic assessment of executed script outcomes against physical and visual evidence", "gcastarter_debug"),
 )
@@ -227,7 +227,7 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
         if definition.capability_id == "gcastarter_semantic_visual_grounding":
             return visual_behaviours and strategic_enabled and prompt_variant in {"v8", "v9"}
         if definition.capability_id == "gcastarter_named_native_actions":
-            return visual_behaviours and strategic_enabled and prompt_variant == "v8"
+            return visual_behaviours and strategic_enabled and prompt_variant in {"v8", "v9"}
         if definition.capability_id == "gcav4_tesseract_lifecycle":
             # Older V4 summaries omitted the backend recorded in the official
             # agent config. V4 uses Tesseract for both CPU and strategic modes.
@@ -452,6 +452,11 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
                 payload.get("direction") in {"positive", "negative", "unchanged"} and
                 bool(payload.get("source_observation_id")))
     if capability_id == "gcastarter_objective_reward_learning":
+        if kind == "gcav4.cpu_reward_update":
+            availability = payload.get("measurement_availability") or {}
+            return (bool(payload.get("learning_identity")) and bool(payload.get("execution_id"))
+                and payload.get("learning_updated") is True and
+                bool(availability.get("score") or availability.get("objective")))
         if kind == "gcastarter.cpu_reward_update":
             return (payload.get("learning_updated") is True and
                 _integer(payload.get("reward_update_count")) > 0 and
@@ -722,8 +727,10 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
         return (kind == "gcastarter.strategic_measurement" and
             _integer(payload.get("indicator_value_count")) > 0)
     if capability_id == "gcastarter_objective_reward_learning":
-        return kind in {"gcastarter.objective_reward_calculated",
-            "gcastarter.cpu_reward_update"}
+        return (kind == "gcav4.cpu_reward_update" and any(
+            (payload.get("measurement_availability") or {}).get(field)
+            for field in ("score", "objective"))) or kind in {
+                "gcastarter.objective_reward_calculated", "gcastarter.cpu_reward_update"}
     if capability_id == "gcastarter_gameplay_failure_feedback":
         return (kind == "gcastarter.strategic_measurement" and
             _integer(payload.get("gameplay_failure_count")) > 0)
@@ -841,8 +848,10 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
         return (kind == "gcastarter.strategic_measurement" and
             _integer(payload.get("indicator_value_count")) > 0)
     if capability_id == "gcastarter_objective_reward_learning":
-        return kind in {"gcastarter.objective_reward_calculated",
-            "gcastarter.cpu_reward_update"}
+        return (kind == "gcav4.cpu_reward_update" and any(
+            (payload.get("measurement_availability") or {}).get(field)
+            for field in ("score", "objective"))) or kind in {
+                "gcastarter.objective_reward_calculated", "gcastarter.cpu_reward_update"}
     if capability_id == "gcastarter_gameplay_failure_feedback":
         return (kind == "gcastarter.strategic_measurement" and
             _integer(payload.get("gameplay_failure_count")) > 0)

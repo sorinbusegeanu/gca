@@ -5,9 +5,11 @@ import math
 import random
 import re
 from collections import deque
+from dataclasses import dataclass
 from typing import Any, Mapping
 
 import numpy as np
+from PIL import Image
 
 from agents._gcav4.visuals import grayscale_thumbnail as _gray
 
@@ -18,6 +20,34 @@ DEFAULT_MOVEMENT_DIRECTIONS = {"ArrowLeft": "left", "ArrowRight": "right",
     "ArrowUp": "up", "ArrowDown": "down", "a": "left", "d": "right",
     "w": "up", "s": "down"}
 OPPOSING_DIRECTIONS = {frozenset(("left", "right")), frozenset(("up", "down"))}
+
+
+def movement_bindings(keys, notes, strategic=()):
+    """Resolve public movement descriptions before strategic and default hints."""
+    allowed = {key.casefold(): key for key in keys}
+    excluded = _non_movement_control_keys(notes)
+    rows = {}
+    for direction in ("left", "right", "up", "down"):
+        token = r"['\"]?([a-z0-9]+)"
+        patterns = (rf"\b(?:move|go|steer)\s+{direction}\s+(?:with|using|by)\s+{token}",
+            rf"\b{token}\s+(?:key\s+)?(?:moves?|goes?)\s+{direction}\b",
+            rf"\b{direction}\s*[:=]\s*{token}")
+        for pattern in patterns:
+            for match in re.finditer(pattern, notes, re.I):
+                key = allowed.get(match[1].casefold())
+                if key is not None and key not in excluded:
+                    rows[key] = direction
+    public_directions = set(rows.values())
+    for row in strategic:
+        key, direction = row.get("key"), row.get("direction")
+        if key in keys and key not in excluded and direction in {
+                "left", "right", "up", "down"} and direction not in public_directions:
+            rows.setdefault(key, direction)
+    bound_directions = set(rows.values())
+    for key, direction in DEFAULT_MOVEMENT_DIRECTIONS.items():
+        if key in keys and key not in excluded and direction not in bound_directions:
+            rows.setdefault(key, direction)
+    return [{"key": key, "direction": direction} for key, direction in rows.items()]
 
 
 def _non_movement_control_keys(text: str) -> set[str]:
@@ -119,6 +149,37 @@ def _parse_brief(text: str, *, viewport: tuple[int, int] | None = None) -> dict[
             r"continuously|fire", low))}
 
 
+@dataclass
+class ActionCandidate:
+    proposed_arm: tuple
+    final_action: dict
+    action_signature: tuple
+    learning_identity: tuple
+    behaviour_score: float
+    behaviour_confidence: float
+    associated_targets: tuple
+    navigation_context: dict
+    feasible: bool
+    step: dict
+    kinds: tuple
+
+
+def normalize_scores(scores):
+    if not scores:
+        return {}
+    low, high = min(scores.values()), max(scores.values())
+    return {key: (value - low) / (high - low) if high > low else 0.0
+        for key, value in scores.items()}
+
+
+def select_scored_action(scores, behaviour, weight):
+    if weight <= 0 or not behaviour:
+        return max(scores, key=scores.get)
+    ucb = normalize_scores(scores)
+    guidance = normalize_scores({key: behaviour.get(key, 0.0) for key in scores})
+    return max(scores, key=lambda key: (ucb[key] + weight * guidance[key], scores[key]))
+
+
 class V4UCBExplorer:
     """Learn native action rewards while exploring novel visual states."""
 
@@ -133,7 +194,8 @@ class V4UCBExplorer:
                    allowed_keys: set[str] | None = None,
                    allow_mouse: bool | None = None,
                    discrete_movement: bool = False,
-                   episode_id: str | None = None) -> None:
+                   episode_id: str | None = None, mouse_buttons=None,
+                   input_semantics=None) -> None:
         # The first observation is not an episode reset: activation may already
         # have installed a restricted control pool.
         self.last_elapsed = float("-inf")
@@ -186,11 +248,11 @@ class V4UCBExplorer:
         self.rng = random.Random(self.seed)
         self._use_default_keys = allowed_keys is None
         self._discrete_movement = bool(discrete_movement)
-        self._movement_bindings_authoritative = False
+        self._declared_keys = None if allowed_keys is None else frozenset(allowed_keys)
+        self._declared_discrete_movement = bool(discrete_movement)
+        self._input_semantics = dict(input_semantics or {})
+        self._movement_bindings_authoritative = True
         self._non_movement_keys = _non_movement_control_keys(
-            str((info or {}).get("controls") or "") + " " +
-            str((info or {}).get("description") or ""))
-        self._declared_movement_mouse_buttons = _movement_mouse_buttons(
             str((info or {}).get("controls") or "") + " " +
             str((info or {}).get("description") or ""))
         viewport = (int((info or {}).get("width", 1600)),
@@ -202,50 +264,33 @@ class V4UCBExplorer:
             self.brief["keys"] = sorted({str(key) for key in allowed_keys})
         if allow_mouse is not None:
             self.brief["mouse"] = bool(allow_mouse)
-        self.brief["cursor_aim"] = False
-        self.brief["movement_bindings"] = [
-            {"key": key, "direction": DEFAULT_MOVEMENT_DIRECTIONS[key]}
-            for key in self.brief["keys"] if key in DEFAULT_MOVEMENT_DIRECTIONS and
-                key not in self._non_movement_keys]
-        self.arms = self._build_arms()
+        self._declared_mouse_buttons = (frozenset(mouse_buttons) if mouse_buttons is not None
+            else frozenset(("left", "middle", "right")) if allow_mouse else
+            frozenset(self.brief.get("mouse_buttons", ())))
+        self._declared_fire = self.brief["fire"]
+        self._control_notes = " ".join(str((info or {}).get(field) or "")
+            for field in ("controls", "description"))
+        self.install_control_bindings({}, self.brief["keys"], self._declared_mouse_buttons)
         self.last_kind = "skip"
 
     def install_control_bindings(self, controls, allowed_keys, mouse_buttons):
-        """Install only actions supported by the accepted V8 bindings.
-
-        Lifecycle and generic exploration keys may have been present before a
-        strategy was accepted. They must not remain selectable during active
-        gameplay. Learned statistics stay available if a binding is restored
-        by a later strategy.
-        """
-        allowed = {str(key) for key in allowed_keys}
-        keys = {row["key"] for row in controls.get("movement", ())
-                if row.get("key") in allowed}
-        for name in ("attack", "interact", "shoot"):
-            key = controls.get(name, {}).get("key")
-            if key in allowed:
-                keys.add(key)
-        available_buttons = {str(button) for button in mouse_buttons}
-        buttons = {controls.get(name, {}).get("mouse_button")
-                   for name in ("attack", "interact", "shoot")}
-        buttons.discard(None)
-        buttons &= available_buttons
-        buttons.update(self._declared_movement_mouse_buttons & available_buttons)
-        cursor_aim = controls.get("aim") == "cursor" and bool(available_buttons)
+        """Interpret strategic hints within the declared gameplay control pool."""
+        keys = self._declared_keys if self._declared_keys is not None else set(allowed_keys)
+        buttons = self._declared_mouse_buttons
         self.brief["keys"] = sorted(keys)
-        self.brief["movement_bindings"] = [{"key": row["key"],
-            "direction": str(row.get("direction") or "").casefold()}
-            for row in controls.get("movement", ())
-            if row.get("key") in keys and row.get("key") not in self._non_movement_keys and
-                str(row.get("direction") or "").casefold()
-                in {"left", "right", "up", "down"}]
-        self._movement_bindings_authoritative = True
+        self.brief["movement_bindings"] = movement_bindings(
+            keys, self._control_notes, controls.get("movement", ()))
+        declared_movement = {self._input_semantics.get(row["key"])
+            for row in self.brief["movement_bindings"]}
+        self._discrete_movement = (self._declared_discrete_movement or
+            "discrete" in declared_movement or
+            ("continuous" not in declared_movement and controls.get("motion") == "discrete"))
         self.brief["mouse_buttons"] = sorted(buttons)
-        self.brief["cursor_aim"] = cursor_aim
-        self.brief["mouse"] = bool(buttons or cursor_aim)
-        self._discrete_movement = controls.get("motion") == "discrete"
-        self.brief["fire"] = bool(controls.get("shoot", {}).get("key") in allowed or
-                                   controls.get("shoot", {}).get("mouse_button") in buttons)
+        self.brief["cursor_aim"] = bool(buttons) and controls.get("aim") == "cursor"
+        self.brief["mouse"] = bool(buttons)
+        self.brief["fire"] = self._declared_fire or bool(
+            controls.get("shoot", {}).get("key") in keys or
+            controls.get("shoot", {}).get("mouse_button") in buttons)
         self.arms = self._build_arms()
 
     def restrict_active_keys(self, allowed_keys, *, discrete_movement: bool) -> None:
@@ -332,12 +377,17 @@ class V4UCBExplorer:
         return {signature} if signature is not None else set()
 
     def record_execution_attempt(self, execution_id: str,
-                                 arm: tuple[Any, ...], *, context_id: Any = None) -> bool:
+                                 arm: tuple[Any, ...], *, context_id: Any = None,
+                                 execution=None) -> bool:
         """Count one native action execution once for UCB exploration."""
         execution_id = str(execution_id or "")
-        if not execution_id or arm not in self.arms or execution_id in self._execution_attempt_ids:
+        if (not execution_id or (execution is None and arm not in self.arms) or
+                (execution is not None and not execution.get("dispatch_confirmed")) or
+                execution_id in self._execution_attempt_ids):
             return False
         self._execution_attempt_ids.add(execution_id)
+        if arm is None:
+            return True
         self.execution_counts[arm] = self.execution_counts.get(arm, 0.0) + 1.0
         self._execution_reward_components.setdefault(execution_id, {
             "arm": arm, "components": {}, "component_evidence": {},
@@ -348,6 +398,10 @@ class V4UCBExplorer:
             "execution_count": self.execution_counts[arm],
         })
         record = self._execution_reward_components[execution_id]
+        if execution is not None:
+            record.update({key: execution.get(key) for key in ("execution_id", "proposed_arm",
+                "action_signature", "actual_action_signature", "learning_identity",
+                "source_observation_id", "target_ids", "started_at_s")})
         if context_id is not None and record.get("context_id") is None:
             record["context_id"] = context_id
         return True
@@ -410,6 +464,17 @@ class V4UCBExplorer:
                       reward_weight: float | None = None) -> None:
         """Store source-correlated score evidence against one verified invocation."""
         for reading in readings:
+            if isinstance(reading, Mapping) and "verified_score_delta" in reading:
+                history = reading.get("verified_executions", ())
+                if reward_eligible and len(history) == 1:
+                    execution = history[0]
+                    execution_id, identity = execution["execution_id"], execution["arm"]
+                    if self._register_verified_execution(execution_id, identity, execution):
+                        delta = reading["verified_score_delta"]
+                        value = max(-1.0, min(1.0, delta / self.score_reward_scale))
+                        self._credit_execution_reward(execution_id, identity, value,
+                            component="score", evidence_id=reading["source_observation_id"])
+                continue
             if isinstance(reading, Mapping):
                 cumulative_score = reading.get("value")
                 source_timestamp = reading.get("source_timestamp_s")
@@ -840,9 +905,7 @@ class V4UCBExplorer:
                 continue
             execution_id, arm = next(iter(execution_arms.items()))
             parsed.append({"value": value, "kind": str(item.get("indicator_kind") or "resource"),
-                "direction": direction, "group": str(semantics.get("group") or ""),
-                "interval": item.get("measurement_interval"),
-                "execution_id": execution_id, "arm": arm,
+                "direction": direction, "execution_id": execution_id, "arm": arm,
                 "evidence_id": str(item.get("source_observation_id") or
                     f"{item.get('indicator_name', 'indicator')}:{item.get('measurement_interval')}"),
                 "indicator_name": str(item.get("indicator_name") or "indicator")})
@@ -851,20 +914,13 @@ class V4UCBExplorer:
             if row["kind"] == "score":
                 continue
             value = row["value"]
-            if (row["kind"] == "resource" and row["direction"] == "decrease" and
-                    row["group"] and value > 0):
-                productive = any(other is not row and other["group"] == row["group"] and
-                    other["value"] > 0 and other["direction"] != "maintain" and
-                    row["execution_id"] == other["execution_id"] and
-                    self._intervals_overlap(row["interval"], other["interval"])
-                    for other in parsed)
-                if not productive:
-                    value = -value
             record = output.setdefault(row["execution_id"], {
                 "arm": row["arm"], "values": [], "evidence_ids": [],
                 "indicator_names": [], "resolves_failure": False})
             record["values"].append(max(-1.0, min(1.0, value)))
             record["evidence_ids"].append(row["evidence_id"])
+            record.setdefault("samples", []).append((row["indicator_name"],
+                row["evidence_id"], value, bool(value > 0 and row["direction"] != "maintain")))
             record["indicator_names"].append(row["indicator_name"])
             record["resolves_failure"] |= bool(value > 0 and row["direction"] != "maintain")
         for execution_id, record in output.items():
@@ -872,6 +928,14 @@ class V4UCBExplorer:
                 sum(record["values"]) / max(1, len(record["values"]))))
             record["evidence_ids"] = tuple(sorted(set(record["evidence_ids"])))
         return output
+
+    def _credit_objective_evidence(self, execution_id, result):
+        changed = False
+        for indicator, source, value, resolves_failure in result["samples"]:
+            changed |= self._credit_execution_reward(execution_id, result["arm"], value,
+                component="objective", evidence_id=f"{source}:{indicator}",
+                resolves_failure=resolves_failure)
+        return changed
 
     def _indicator_rewards(self, changes) -> dict[tuple[Any, ...], tuple[float, bool]]:
         """Compatibility view that groups invocation evidence by script arm."""
@@ -946,7 +1010,7 @@ class V4UCBExplorer:
                     if len(directions) == 1 or frozenset(directions) in OPPOSING_DIRECTIONS:
                         continue
                     arms.append(("keys", tuple(sorted((first["key"], second["key"])))))
-        if "Space" in keys:
+        if "Space" in keys and not self._discrete_movement:
             arms.extend(("keys", (key, "Space")) for key in movement)
         if self.brief["mouse"]:
             buttons = self.brief.get("mouse_buttons", ())
@@ -969,8 +1033,8 @@ class V4UCBExplorer:
                                 ("fire", (x, y), button))
                             arms.extend(("firekey", (x, y, key)) if button == "left" else
                                 ("firekey", (x, y, key), button)
-                                for key in movement)
-        return arms
+                                for key in movement if not self._discrete_movement)
+        return list(dict.fromkeys(arms))
 
     @staticmethod
     def _point(info: Mapping[str, Any], fx: float, fy: float) -> tuple[int, int]:
@@ -978,34 +1042,49 @@ class V4UCBExplorer:
         return (min(width - 1, max(0, int(fx * width))),
                 min(height - 1, max(0, int(fy * height))))
 
+    def _ucb_value(self, identity, total):
+        reward, updates = self.stats.get(identity, (0.0, 0.0))
+        count = self.execution_counts.get(identity, 0.0)
+        mean = reward / updates if updates else 1.0
+        visual, visual_updates = self.visual_stats.get(identity, (0.0, 0.0))
+        visual_mean = visual / visual_updates if visual_updates else 0.0
+        return (mean + .9 * math.sqrt(math.log(total + 2) / (count + .5)) +
+            .15 * visual_mean / (self.visual_update_counts.get(identity, 0) + 1))
+
+    def select_gameplay_candidate(self, candidates, guidance_weight, reliability, *,
+                                  fallback, score_override=None):
+        unique = {}
+        for order, candidate in enumerate(candidates):
+            if not candidate.feasible or candidate.learning_identity in self._failure_excluded_arms:
+                continue
+            previous = unique.get(candidate.action_signature)
+            if previous is None or (candidate.behaviour_score, candidate.behaviour_confidence) > (
+                    previous[1].behaviour_score, previous[1].behaviour_confidence):
+                unique[candidate.action_signature] = order, candidate
+        pool = [candidate for _, candidate in sorted(unique.values(), key=lambda row: row[0])]
+        pool = pool or [fallback]
+        total = max(len(self._execution_attempt_ids), sum(self.execution_counts.values()))
+        scores = {index: (score_override[candidate.proposed_arm] if score_override and
+            candidate.proposed_arm in score_override else
+            self._ucb_value(candidate.learning_identity, total))
+            for index, candidate in enumerate(pool)}
+        behaviour = {index: candidate.behaviour_score for index, candidate in enumerate(pool)}
+        weight = (guidance_weight * max(candidate.behaviour_confidence for candidate in pool) *
+            max(.2, min(1.0, reliability)) if any(candidate.kinds for candidate in pool) else 0.0)
+        selected = select_scored_action(scores, behaviour, weight)
+        return pool[selected], pool, scores, behaviour, weight
+
     def _choose(self, *, candidates=None) -> tuple[Any, ...]:
-        candidate_pool = self.arms if candidates is None else list(candidates)
-        total = sum(getattr(self, "execution_counts", {}).values()) + 1.0
-        if not candidate_pool:
+        pool = self.arms if candidates is None else candidates
+        total = max(len(self._execution_attempt_ids), sum(self.execution_counts.values()))
+        scores = {arm: self._ucb_value(arm, total) for arm in pool}
+        if not scores:
             raise ValueError("CPU exploration has no eligible action candidates")
-        scores, details = {}, {}
-        for arm in candidate_pool:
-            reward, reward_updates = self.stats.get(arm, (0.0, 0.0))
-            count = getattr(self, "execution_counts", {}).get(arm, 0.0)
-            mean_reward = reward / reward_updates if reward_updates else 1.0
-            exploration_bonus = 0.9 * math.sqrt(math.log(total + 1) / (count + 0.5))
-            visual_total, visual_updates = self.visual_stats.get(arm, (0.0, 0.0))
-            visual_mean = visual_total / visual_updates if visual_updates else 0.0
-            visual_bonus = 0.15 * visual_mean / (self.visual_update_counts.get(arm, 0) + 1.0)
-            tie_noise = self.rng.random() * 0.02
-            score = mean_reward + exploration_bonus + visual_bonus + tie_noise
-            scores[arm] = score
-            details[arm] = {"learned_mean_reward": float(mean_reward),
-                    "execution_count": float(count),
-                    "reward_update_count": int(self.reward_update_counts.get(arm, 0)),
-                    "ucb_exploration_bonus": float(exploration_bonus),
-                    "visual_exploration_bonus": float(visual_bonus),
-                    "selection_value": float(score),
-                    "selected_action": list(arm) if isinstance(arm, tuple) else arm}
-        choose_behaviour = getattr(self, "behaviour_choice", None)
-        best = choose_behaviour(scores) if choose_behaviour else max(scores, key=scores.get)
-        self._last_ucb_details = details[best]
-        return best
+        chosen = select_scored_action(scores, {}, 0.0)
+        count = self.execution_counts.get(chosen, 0.0)
+        self._last_selection_details = {"selection_value": scores[chosen],
+            "selected_action": list(chosen), "execution_count": count}
+        return chosen
 
     def _is_idle_arm(self, arm: tuple[Any, ...]) -> bool:
         if arm == ("idle",):
@@ -1046,6 +1125,8 @@ class V4UCBExplorer:
                         execution_id: str | None = None) -> bool:
         """Record direct OCR failure evidence against one confirmed executed arm."""
         known = self._execution_reward_components.get(str(execution_id or ""))
+        if known and known.get("learning_identity") is not None:
+            arm = known["learning_identity"]
         if (arm not in self.arms and
                 (not isinstance(known, Mapping) or known.get("arm") != arm)) or not str(message).strip():
             return False
@@ -1113,7 +1194,10 @@ class V4UCBExplorer:
             episode_id != self.last_episode_id)
         if episode_changed or (observation.elapsed_s < self.last_elapsed and
                 not duplicate_observation):
-            self.reset_game(info, episode_id=episode_id)
+            self.reset_game(info, episode_id=episode_id, allowed_keys=self._declared_keys,
+                mouse_buttons=self._declared_mouse_buttons,
+                discrete_movement=self._declared_discrete_movement,
+                input_semantics=self._input_semantics)
         elif episode_id is not None:
             self.last_episode_id = episode_id
         self.last_elapsed = observation.elapsed_s
@@ -1121,7 +1205,9 @@ class V4UCBExplorer:
         self.novelty_weight = 0.35 * self.decay
         self.reselection_probability = 0.08 * self.decay
         self._selection_info = info
-        gray = _gray(observation.image)
+        frame = getattr(observation, "decoded_frame", None)
+        gray = (_gray(observation.image) if frame is None else np.asarray(
+            frame.gray.resize((96, 60), Image.Resampling.BILINEAR), dtype=np.float32))
         if self.previous is None:
             difference = 0.0
             self.change_fraction = 0.0
@@ -1152,21 +1238,19 @@ class V4UCBExplorer:
         objective_rewards = self._indicator_execution_rewards(indicator_changes)
         visual_value = min(1.0, max(0.0, self.diff / 6.0) +
             (self.novelty_weight if novel else 0.0))
-        if execution_id and execution_arm in self.arms:
+        if execution_id and (execution_arm in self.arms or
+                str(execution_id) in self._execution_reward_components):
             record = self._execution_reward_components.setdefault(str(execution_id), {
                 "arm": execution_arm, "components": {}, "component_evidence": {},
                 "available_components": set(), "applied": False, "terminal": False,
                 "execution_count": self.execution_counts.get(execution_arm, 0.0)})
-            if reward_eligible and action_had_input and record.get("arm") == execution_arm:
-                self._credit_execution_reward(str(execution_id), execution_arm,
+            if reward_eligible and action_had_input:
+                self._credit_execution_reward(str(execution_id), record["arm"],
                     visual_value, component="visual", available=True,
                     evidence_id=str(getattr(observation, "observation_id", "") or
                         f"visual:{observation.elapsed_s}"), resolves_failure=False)
         for candidate_id, result in objective_rewards.items():
-            changed = self._credit_execution_reward(candidate_id, result["arm"], result["reward"],
-                component="objective", available=True,
-                evidence_id="|".join(result["evidence_ids"]),
-                resolves_failure=result["resolves_failure"])
+            changed = self._credit_objective_evidence(candidate_id, result)
             if not changed:
                 continue
             self._score_debug_events.append({"event_type":
@@ -1324,7 +1408,7 @@ class V4UCBExplorer:
         known = self._execution_reward_components.get(execution_id)
         if (not execution_id or (arm not in self.arms and
                 (not isinstance(known, Mapping) or known.get("arm") != arm)) or component not in {
-                "score", "objective", "visual", "failure"}):
+                "score", "objective", "visual", "failure", "behaviour_progress"}):
             return False
         if not available and not isinstance(known, Mapping):
             return False
@@ -1465,11 +1549,11 @@ class V4UCBExplorer:
         failure = float(components.get("failure", 0.0))
         visual = float(components.get("visual", 0.0))
         effective_objective = min(objective, failure) if "failure" in available else objective
-        learned_available = bool(available & {"score", "objective", "failure"})
+        behaviour = float(components.get("behaviour_progress", 0.0))
+        learned_available = bool(available & {"score", "objective", "failure", "behaviour_progress"})
         learned_reward = max(-1.0, min(1.0,
-            0.50 * score + 0.35 * effective_objective))
-        combined_reward = max(-1.0, min(1.0,
-            0.50 * score + 0.35 * effective_objective + 0.15 * visual))
+            0.50 * score + 0.35 * effective_objective + 0.20 * behaviour))
+        combined_reward = max(-1.0, min(1.0, learned_reward + 0.15 * visual))
         record.update({"learned_reward": learned_reward,
             "combined_reward": combined_reward, "learned_available": learned_available})
         contributions = self._reward_contributions.setdefault(arm, {})
@@ -1557,11 +1641,14 @@ class V4UCBExplorer:
                 arm[0] == "script" else None),
             "native_action_arm": arm,
             "execution_id": str(execution_id),
+            "action_signature": record.get("action_signature"),
+            "learning_identity": record.get("learning_identity"),
+            "source_observation_id": record.get("source_observation_id"),
             "components": {name: record.get("components", {}).get(name)
-                for name in ("score", "objective", "failure", "visual")},
+                for name in ("score", "objective", "failure", "visual", "behaviour_progress")},
             "measurement_availability": {name: name in record.get(
                 "available_components", ()) for name in ("score", "objective",
-                    "failure", "visual")},
+                    "failure", "visual", "behaviour_progress")},
             "combined_reward": record.get("combined_reward"),
             "learned_reward": record.get("learned_reward"),
             "learned_mean_reward": self._mean_reward(arm),

@@ -75,7 +75,7 @@ The strategic LLM establishes how to play the game from public rules, available 
 | Gameplay failures | Structured observations of visible failures |
 | Memory | New reusable mechanics and strategic findings |
 
-V9 is the implementation baseline and currently supplies player and object descriptors, measurements, memory and gameplay failures. The target compact response contract extends strategic expressivity to executable gameplay policies, control semantics and discovery of relevant objective indicators. The exact response schema is defined by the implementation.
+V9 supplies player and object descriptors, measurements, memory, gameplay failures, control bindings, a tactical objective and an ordered behaviour sequence. Sequence stages use native actions and conditions with optional visual targets. The CPU validates each binding against runtime controls and reports stage outcomes in subsequent strategic requests. The exact response schema is defined by the implementation.
 
 Object classes retain their semantic identities independently of visual descriptors. The CPU independently detects, localizes and tracks individual instances when needed. Multiple semantic classes can share appearance characteristics. Applicable behaviours include approach, collect, avoid, attack and interact, together with policies that use timing, direct controls or other non-spatial gameplay capabilities.
 
@@ -123,7 +123,7 @@ Non-spatial capabilities execute applicable policies such as timing, deliberate 
 
 The CPU owns the final native action. A unified selection mechanism evaluates feasible actions from the authoritative control pool using strategic priorities, applicable behaviour evaluation, learned effectiveness and UCB exploration.
 
-The action identity used for execution and learning represents the final native action, including any behaviour-selected keys, buttons, position and timing. Learning associates that execution with its relevant gameplay context. Exploration evaluates available alternatives when guidance is unavailable or ineffective.
+The action identity used for execution and learning represents the final native action, including any behaviour-selected keys, buttons, position and timing. Learning associates the verified native action with the applicable stage and semantic targets. Physical target coordinates remain in the execution record. Target-directed learning can transfer across instances of the same semantic class. Exploration evaluates available alternatives when guidance is unavailable or ineffective.
 
 ### Execution feedback and reward
 

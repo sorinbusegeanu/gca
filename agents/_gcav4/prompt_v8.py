@@ -308,21 +308,7 @@ def validate(answer, keys, mouse_buttons, *, max_words=300):
             raise ValueError("behaviour sequence max_attempts must be an integer")
         if not stage["success_conditions"]:
             raise ValueError("behaviour sequence stages need a success condition")
-        for condition in (*stage["start_conditions"], *stage["success_conditions"],
-                          *stage["interrupt_conditions"]):
-            kind = condition["kind"]
-            if kind in {"resource", "objective_progress"} and not condition["indicator"]:
-                raise ValueError(f"{kind} condition requires an indicator")
-            if kind in {"resource", "distance", "objective_progress"} and \
-                    condition["value"] is None:
-                raise ValueError(f"{kind} condition requires a comparison value")
-            if kind in {"distance", "relative_position", "threat"} and not condition["target"]:
-                raise ValueError(f"{kind} condition requires a target descriptor")
-            if kind == "relative_position" and condition["relation"] not in {
-                    "left", "right", "above", "below", "near", "far"}:
-                raise ValueError("relative_position condition requires a relation")
-            if kind == "action_outcome" and condition["outcome"] is None:
-                raise ValueError("action_outcome condition requires an outcome")
+        validate_stage_conditions(stage)
     result["memory_updates"] = _normalize_memory_updates(result["memory_updates"])
     return result
 
@@ -355,3 +341,21 @@ def _normalize_memory_updates(updates):
             normalized.append({"op": op, "entry_ids": row["entry_ids"], "id": row["id"],
                 "category": row["category"], "content": row["content"]})
     return normalized
+
+
+def validate_stage_conditions(stage):
+    for condition in (*stage["start_conditions"], *stage["success_conditions"],
+                      *stage["interrupt_conditions"]):
+        kind = condition["kind"]
+        if kind in {"resource", "objective_progress"} and not condition["indicator"]:
+            raise ValueError(f"{kind} condition requires an indicator")
+        if kind in {"resource", "distance", "objective_progress"} and \
+                condition["value"] is None:
+            raise ValueError(f"{kind} condition requires a comparison value")
+        if kind in {"distance", "relative_position", "threat"} and not condition["target"]:
+            raise ValueError(f"{kind} condition requires a target descriptor")
+        if kind == "relative_position" and condition["relation"] not in {
+                "left", "right", "above", "below", "near", "far"}:
+            raise ValueError("relative_position condition requires a relation")
+        if kind == "action_outcome" and condition["outcome"] is None:
+            raise ValueError("action_outcome condition requires an outcome")

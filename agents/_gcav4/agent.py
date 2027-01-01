@@ -80,6 +80,8 @@ class GcaV4Policy(GcaV4GameplayMixin):
             prompt_variant=self.strategic_prompt_variant)
         self.explorer = V4UCBExplorer(seed=self._explorer_seed)
         self.behaviour = BehaviourController()
+        self.behaviour.bootstrap_movement_bindings = {
+            row["key"]: row["direction"] for row in self.explorer.brief["movement_bindings"]}
         self._v9_objects = {}
         self._v9_object_aliases = {}
         self._v9_rejections = []
@@ -151,16 +153,18 @@ class GcaV4Policy(GcaV4GameplayMixin):
         self._gameplay_keys = gameplay_keys
         self._allow_mouse = bool(getattr(controls, "allow_clicks", True))
         semantics = getattr(controls, "input_semantics", {}) or {}
-        discrete_movement = any(value == "discrete" for value in
-            (semantics.values() if isinstance(semantics, Mapping) else semantics))
-        discrete_movement = discrete_movement or bool(re.search(
+        mouse_buttons = getattr(controls, "mouse_buttons", ("left", "middle", "right"))
+        self._gameplay_mouse_buttons = ({"left", "middle", "right"} & set(mouse_buttons or ())
+            if self._allow_mouse else set())
+        discrete_movement = bool(re.search(
             r"\b(?:one|a\s+single|single)\s+(?:grid\s+)?step\s+per\s+press\b|"
             r"\bpresses?\s+(?:made\s+)?while\s+.{1,80}\b(?:ignored|dropped)\b",
-            control_notes, re.I))
-        self._initial_discrete_movement = discrete_movement
+            control_notes + " " + info["description"], re.I))
         self.explorer.reset_game(info, allowed_keys=gameplay_keys,
             allow_mouse=self._allow_mouse, discrete_movement=discrete_movement,
+            mouse_buttons=self._gameplay_mouse_buttons, input_semantics=semantics,
             episode_id=getattr(context, "episode_id", None))
+        self._initial_discrete_movement = self.explorer._discrete_movement
         self.behaviour = BehaviourController()
         self._v9_objects = {}
         self._v9_object_aliases = {}
@@ -315,8 +319,7 @@ class GcaV4Policy(GcaV4GameplayMixin):
         return await self._decide_native(observation)
 
     def strategy_controls(self):
-        excluded = set(getattr(self, "_lifecycle_only_keys", ()))
-        return self._allowed_keys - excluded, ({"left", "middle", "right"} if self._allow_mouse else set())
+        return set(self._gameplay_keys), set(self._gameplay_mouse_buttons)
 
     def _harvest_strategic_response(self, observation):
         self.strategy.harvest(self, observation)

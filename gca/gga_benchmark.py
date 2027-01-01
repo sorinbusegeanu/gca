@@ -10499,4 +10499,20 @@ _VERSION_EXECUTION_PROFILES["V4.5.135-GCA-Starter"] = {
         + "; V4.5.135 removes a discarded duplicate component-shape calculation"
     ),
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.135"}
+_VERSION_EXECUTION_PROFILES["V4.5.136-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.135-GCA-Starter"],
+    "starter_version": "V4.5.136",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.135-GCA-Starter"]["profile_description"]
+        + "; authoritative controls, executable V9 policies and shared selective perception"
+    ),
+}
+_VERSION_EXECUTION_PROFILES["V4.5.137-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.136-GCA-Starter"],
+    "starter_version": "V4.5.137",
+    "profile_description": (
+        _VERSION_EXECUTION_PROFILES["V4.5.136-GCA-Starter"]["profile_description"]
+        + "; execution-bound reward and selection, independent class identities, conditional navigation"
+    ),
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.137"}

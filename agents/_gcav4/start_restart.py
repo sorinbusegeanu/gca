@@ -18,7 +18,9 @@ import uuid
 from difflib import SequenceMatcher
 from typing import Any, Mapping
 
-from PIL import Image, ImageChops, ImageEnhance, ImageOps, ImageStat
+from PIL import Image, ImageChops, ImageEnhance, ImageStat
+
+from .visuals import observation_grayscale
 
 
 SAMPLE_INTERVAL_S = 0.20
@@ -240,7 +242,6 @@ def _button_from_boxes(boxes, image_size):
 def _ground_ocr_button_labels_in_visual_rectangles(boxes, image_bytes):
     """Tag OCR labels only when their text box is inside a visible button shape."""
     try:
-        image = Image.open(BytesIO(image_bytes)).convert("RGB")
         rectangles = _visual_button_rectangles(image_bytes)
     except (OSError, ValueError):
         return list(boxes)
@@ -285,9 +286,10 @@ def _visual_button_rectangles(image_or_bytes) -> list[tuple[int, int, int, int]]
             image = Image.open(BytesIO(image_or_bytes)).convert("RGB")
             array = np.asarray(image)
         else:
-            array = np.asarray(image_or_bytes)
+            array = np.asarray(observation_grayscale(image_or_bytes)
+                if isinstance(image_or_bytes, Image.Image) else image_or_bytes)
         height, width = array.shape[:2]
-        gray = cv2.cvtColor(array, cv2.COLOR_RGB2GRAY)
+        gray = array if array.ndim == 2 else cv2.cvtColor(array, cv2.COLOR_RGB2GRAY)
         edges = cv2.Canny(gray, 40, 120)
         edges = cv2.morphologyEx(edges, cv2.MORPH_CLOSE,
             np.ones((5, 5), dtype=np.uint8), iterations=2)
@@ -537,8 +539,8 @@ def _screen_similarity(first: Image.Image, second: Image.Image) -> float:
     """Historical V2 tile match: fraction of 8x6 tiles within MAE 10."""
     if first.size != second.size:
         return 0.0
-    a = ImageOps.grayscale(first).resize((96, 60), Image.Resampling.BILINEAR)
-    b = ImageOps.grayscale(second).resize((96, 60), Image.Resampling.BILINEAR)
+    a = observation_grayscale(first).resize((96, 60), Image.Resampling.BILINEAR)
+    b = observation_grayscale(second).resize((96, 60), Image.Resampling.BILINEAR)
     matching = total = 0
     for top in range(0, 60, 6):
         for left in range(0, 96, 8):
@@ -554,8 +556,8 @@ def _localized_similarity(first: Image.Image, second: Image.Image) -> float:
     """Compare the best-matching tile majority, tolerating animated regions."""
     if first.size != second.size:
         return 0.0
-    a = ImageOps.grayscale(first).resize((96, 60), Image.Resampling.BILINEAR)
-    b = ImageOps.grayscale(second).resize((96, 60), Image.Resampling.BILINEAR)
+    a = observation_grayscale(first).resize((96, 60), Image.Resampling.BILINEAR)
+    b = observation_grayscale(second).resize((96, 60), Image.Resampling.BILINEAR)
     similarities = []
     for top in range(0, 60, 6):
         for left in range(0, 96, 8):
@@ -637,8 +639,8 @@ def _has_local_ocr_change(first: Image.Image, second: Image.Image) -> bool:
 
     import numpy as np
 
-    a = np.asarray(ImageOps.grayscale(first), dtype=np.int16)
-    b = np.asarray(ImageOps.grayscale(second), dtype=np.int16)
+    a = np.asarray(observation_grayscale(first), dtype=np.int16)
+    b = np.asarray(observation_grayscale(second), dtype=np.int16)
     height, width = a.shape
     patch_width = min(OCR_LOCAL_REGION_SIZE[0], width)
     patch_height = min(OCR_LOCAL_REGION_SIZE[1], height)
@@ -1036,7 +1038,8 @@ class StartRestart:
                            current_image: Image.Image,
                            observation_id: str | None,
                            threshold: float, source_timestamp_s: float | None = None,
-                           current_timestamp_s: float | None = None) -> LifecycleRecognition | None:
+                           current_timestamp_s: float | None = None,
+                           decoded_source: Image.Image | None = None) -> LifecycleRecognition | None:
         """Accept asynchronous lifecycle OCR only for this or a matching frame."""
         if not isinstance(lifecycle, Mapping):
             return None
@@ -1045,15 +1048,16 @@ class StartRestart:
             return None
         same_observation = bool(observation_id and source_observation_id and
             str(observation_id) == str(source_observation_id))
-        source_image = None
+        source_image = decoded_source
         frame_matches = same_observation
         if not same_observation:
-            if not isinstance(source_image_bytes, (bytes, bytearray)):
-                return None
-            try:
-                source_image = Image.open(BytesIO(source_image_bytes)).convert("RGB")
-            except (OSError, ValueError):
-                return None
+            if source_image is None:
+                if not isinstance(source_image_bytes, (bytes, bytearray)):
+                    return None
+                try:
+                    source_image = Image.open(BytesIO(source_image_bytes)).convert("RGB")
+                except (OSError, ValueError):
+                    return None
             frame_matches = _ocr_cache_matches(source_image, current_image, threshold)
         try:
             button_raw = lifecycle.get("button_coordinates_normalized")
@@ -1114,11 +1118,12 @@ class StartRestart:
                 lifecycle_ocr_observation_id: str | None = None,
                 lifecycle_ocr_image_bytes: bytes | None = None,
                 lifecycle_ocr_source_timestamp_s: float | None = None,
-                decoded_image: Image.Image | None = None
+                decoded_image: Image.Image | None = None,
+                lifecycle_ocr_decoded_image: Image.Image | None = None
                 ) -> StartRestartDecision:
         """Assess lifecycle and return at most one grounded recovery input."""
         if decoded_image is not None:
-            image = decoded_image.convert("RGB")
+            image = decoded_image if decoded_image.mode == "RGB" else decoded_image.convert("RGB")
         else:
             try:
                 image = Image.open(BytesIO(image_bytes)).convert("RGB")
@@ -1136,7 +1141,7 @@ class StartRestart:
         lifecycle_recognition = self._external_recognition(lifecycle_ocr,
             lifecycle_ocr_observation_id, lifecycle_ocr_image_bytes, image,
             observation_id, self.similarity_threshold,
-            lifecycle_ocr_source_timestamp_s, float(elapsed_s))
+            lifecycle_ocr_source_timestamp_s, float(elapsed_s), lifecycle_ocr_decoded_image)
         recovery_fresh = was_recovering and observation_key != self._last_recovery_observation_id
         if recovery_fresh:
             self._last_recovery_observation_id = observation_key
