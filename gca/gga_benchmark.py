@@ -10574,4 +10574,10 @@ _VERSION_EXECUTION_PROFILES["V4.5.142-GCA-Starter"] = {
     "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.141-GCA-Starter"]["profile_description"]
         + "; compact V9 strategic requests within the text budget",
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.142"}
+_VERSION_EXECUTION_PROFILES["V4.5.143-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.142-GCA-Starter"],
+    "starter_version": "V4.5.143",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.142-GCA-Starter"]["profile_description"]
+        + "; preserve gameplay context through recovery and defer strategy until stable play",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.143"}

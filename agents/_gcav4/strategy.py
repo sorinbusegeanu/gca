@@ -18,6 +18,10 @@ from .cpu import movement_bindings
 TEXT_INPUT_TOKEN_BUDGET = 3000
 
 
+class _StrategicRequestDeferred(Exception):
+    """Recovery began while an unsent request was being prepared."""
+
+
 class Strategy:
     def __init__(self, *, max_images=4, prompt_variant="v9"):
         self.inflight = None
@@ -28,6 +32,8 @@ class Strategy:
         self.frames = deque(maxlen=max(32, self.max_images * 8))
         self._prepared_frame_cache = {}
         self.last_frame_at = float("-inf")
+        self._last_frame_active = False
+        self._context_refill_pending = False
         self.last_applied_request_id = None
         self.outcome_cursor = 0
         self.latest_lifecycle_snapshot = None
@@ -1146,11 +1152,20 @@ class Strategy:
             "snapshot_worker_ms": round((time.perf_counter() -
                 snapshot_started_at) * 1000.0, 3),
             **{key: round(float(value), 3) for key, value in snapshot_timings.items()}})
+        def request_sending(metadata):
+            if not self._context_is_active(source["score_generation"], policy):
+                raise _StrategicRequestDeferred()
+            metadata["request_sent"] = True
+            measurement_started = getattr(policy.behaviour, "strategic_measurement_started", None)
+            if callable(measurement_started):
+                measurement_started(request_id, source["source_timestamp_s"],
+                    policy._strategic_inference_timeout_s)
+            policy._emit_debug_event("model.request.created", {**metadata, "state": "started"})
+
         prepared = await self._prepare_and_request(client, snapshot, entries,
             max_images=max_images, request_id=request_id, elapsed_s=elapsed_s,
             source_observation_id=source_observation_id, request_metadata=source,
-            on_prepared=lambda metadata: policy._emit_debug_event("model.request.created", {
-                **metadata, "state": "started", "request_sent": True}),
+            on_prepared=request_sending,
             on_timing=lambda payload: policy._emit_debug_event(
                 "gcav4.strategic_preparation_timing", {
                     **payload, "request_id": request_id,
@@ -1264,8 +1279,6 @@ class Strategy:
                 for row in prepared_images]
             request_metadata["screenshot_observation_ids"] = prepared_observation_ids
             request_metadata["prepared_prompt_text_tokens"] = input_tokens
-        if on_prepared is not None:
-            on_prepared(request_metadata)
         if on_timing is not None:
             on_timing({"stage": "asynchronous_screenshot_prompt_preparation",
                 **{key: round(float(value), 3) for key, value in
@@ -1279,6 +1292,7 @@ class Strategy:
             prompt_variant=snapshot.get("prompt_variant", "v9"),
             text_context_messages=([{"role": "user", "content": bootstrap}]
                 if bootstrap else None), on_timing=on_timing,
+            before_send=(lambda: on_prepared(request_metadata)) if on_prepared else None,
             objective_indicators=snapshot.get("objective_indicators", ()))
         return ((reply, latency), input_tokens,
             tuple(row[0] for row in prepared_images), candidate_metadata)
@@ -1287,7 +1301,7 @@ class Strategy:
                        request_id=None, observation_ids=(), elapsed_s=None,
                        visual_candidates=(), prompt_variant="v9",
                        text_context_messages=None, on_timing=None,
-                       objective_indicators=()):
+                       objective_indicators=(), before_send=None):
         prompt_module = prompt_v8 if str(prompt_variant).casefold() == "v8" else prompt_v9
         system_prompt = system_prompt or prompt_module.SYSTEM.format(max_words=max_words)
         with TemporaryDirectory(prefix="gca-v9-") as directory:
@@ -1299,6 +1313,8 @@ class Strategy:
                 on_timing({"stage": "provider_payload_preparation",
                     "duration_ms": round((time.perf_counter() -
                         payload_started_at) * 1000.0, 3)})
+            if before_send is not None:
+                before_send()
             writer = getattr(client, "debug_writer", None)
             started = time.monotonic()
             metadata = {"request_id": request_id,
@@ -1422,11 +1438,17 @@ class Strategy:
         observation_id = str(observation.observation_id or
             f"observation:{now:.9f}")
         sampled_now = now - self.last_frame_at >= policy._strategic_screenshot_frequency_s
+        if not active:
+            self._last_frame_active = False
         if active and self.initial_wait_started_at is None:
             self.initial_wait_started_at = now
         if sampled_now:
-            self.frames.append((now, observation_id, frame, generation))
+            self.frames.append((now, observation_id, frame, generation, bool(active)))
             self.last_frame_at = now
+            self._last_frame_active = bool(active)
+            if self._context_refill_pending:
+                self.next_at = max(self.next_at, now + policy._strategic_interval_s)
+                self._context_refill_pending = False
         return now, generation
 
     def publish(self, policy, observation, *, active):
@@ -1442,7 +1464,7 @@ class Strategy:
             self._publication = None
             self._cancel_schedule()
             return
-        if not self.frames or self.frames[-1][1] == self._last_scheduled_observation_id:
+        if not self._last_frame_active or self.frames[-1][1] == self._last_scheduled_observation_id:
             return
         if (self._publication is not None and self._schedule_handle is not None and
                 self._publication[6] == self.frames[-1][1]):
@@ -1483,8 +1505,15 @@ class Strategy:
         if captured:
             self._schedule_request(policy, *captured, active=active)
 
+    def _context_is_active(self, generation, policy):
+        lifecycle = self.latest_lifecycle_snapshot
+        return (lifecycle is not None and lifecycle["active"] and
+            lifecycle["lifecycle_state"] == "active" and
+            generation == lifecycle["score_generation"] == policy._score_context_generation)
+
     def _schedule_request(self, policy, now, generation, *, active, publication=None):
-        if not active or policy.client is None:
+        if (not active or policy.client is None or not self._last_frame_active or
+                not self._context_is_active(generation, policy)):
             return
         scheduling_eligible = (now >= self.initial_wait_started_at + max(
             0.0, float(policy._strategic_initial_wait_s)) and
@@ -1496,14 +1525,14 @@ class Strategy:
         entries_by_id = {}
         for row in self.frames:
             context_id = row[3] if len(row) > 3 else generation
-            if float(row[0]) >= cutoff and context_id == generation:
+            if float(row[0]) >= cutoff and context_id == generation and (len(row) < 5 or row[4]):
                 entries_by_id[row[1]] = (*row[:3], context_id,
                     self._prepared_frame_cache.get(str(row[1])))
         entries = list(entries_by_id.values())
         if not entries and publication is not None and self.frames:
             row = self.frames[-1]
             if row[3] == generation:
-                entries = [(*row, self._prepared_frame_cache.get(str(row[1])))]
+                entries = [(*row[:4], self._prepared_frame_cache.get(str(row[1])))]
         if not entries:
             return
         entries.sort(key=lambda row: float(row[0]))
@@ -1541,11 +1570,6 @@ class Strategy:
             "active_gameplay": bool(active)}
         self.source = source
         self.source_frame = source_frame
-        measurement_started = getattr(policy.behaviour,
-            "strategic_measurement_started", None)
-        if publication is None and callable(measurement_started):
-            measurement_started(source["request_id"], source_timestamp_s,
-                policy._strategic_inference_timeout_s)
         if interval > 0:
             deadline = self.next_at if self.next_at > 0 else now
             while deadline <= now:
@@ -1594,6 +1618,8 @@ class Strategy:
         self.frames.clear()
         self._prepared_frame_cache.clear()
         self.last_frame_at = float("-inf")
+        self._last_frame_active = False
+        self._context_refill_pending = True
         self.latest_lifecycle_snapshot = None
 
     def harvest(self, policy, observation):
@@ -1895,6 +1921,11 @@ class Strategy:
                 **measurements, "source_observation_id": source["source_observation_id"],
                 "source_timestamp_s": source["source_timestamp_s"],
                 "target_feedback": target_feedback})
+        except _StrategicRequestDeferred:
+            policy._emit_debug_event("gca_v4.strategy", {**source, "state": "deferred",
+                "reason": "lifecycle_unstable_before_submission",
+                "response_observed_at_s": float(observation.t)})
+            return
         except (Exception, asyncio.CancelledError) as error:
             incomplete = getattr(error, "finish_reason", None) is not None
             result.update(state="incomplete" if incomplete else (

@@ -86,6 +86,7 @@ class GcaV4GameplayMixin:
         self._gameplay_plan = ""
         self._score_context_generation = 0
         self._context_interruption_latched = False
+        self._recovery_active_since_s = None
         self._last_score = None
         self._last_measurements = None
         self._last_measurement_source_timestamp_s = None
@@ -423,7 +424,7 @@ class GcaV4GameplayMixin:
                 **lifecycle_debug})
         if (self._lifecycle_state in {"start", "restart"} and lifecycle.state == "active" and
                 getattr(lifecycle, "transition_confirmed", False)):
-            self._emit_debug_event("gca_v4.lifecycle_recovery", {"state": "completed",
+            self._emit_debug_event("gca_v4.lifecycle_recovery", {"state": "handoff",
                 "observation_id": source_id, "from_state": self._lifecycle_state,
                 **lifecycle_debug})
         context_transition = self._confirmed_context_transition(
@@ -521,9 +522,6 @@ class GcaV4GameplayMixin:
                     self.behaviour.evidence.extend(self._pending_lifecycle_evidence)
                     self._pending_lifecycle_evidence.clear()
                 self._context_interruption_latched = True
-        elif lifecycle.state == "active" and not bool(
-                getattr(lifecycle, "transition_confirmed", False)):
-            self._context_interruption_latched = False
         self._lifecycle_state = lifecycle.state
         # Unknown is not enough to send a first strategy request: an unverified
         # start screen can also have an unknown lifecycle classification. Accept
@@ -533,6 +531,8 @@ class GcaV4GameplayMixin:
                 bool(getattr(lifecycle, "transition_confirmed", False))) and
             getattr(lifecycle, "active_evidence_current", True) is not False and
             (getattr(lifecycle, "active_observation_id", None) in {None, source_id}))
+        strategic_active = self._stable_strategic_gameplay(
+            lifecycle, active, source_id, float(observation.t))
         if lifecycle.action is not None:
             self._harvest_strategic_response(observation)
             self._emit_debug_event("gca_v4.lifecycle_recovery", {"state": "selected",
@@ -555,7 +555,7 @@ class GcaV4GameplayMixin:
                 self._last_native_action = None
             return self._decision(None, "lifecycle_wait")
 
-        if active and self.client is not None:
+        if strategic_active and self.client is not None:
             await asyncio.sleep(0)
         cpu_observation = type("CpuObservation", (), {"image": image, "decoded_frame": frame,
             "elapsed_s": float(observation.t), "info": {**self._game_info,
@@ -583,7 +583,7 @@ class GcaV4GameplayMixin:
         request = getattr(self.strategy, "source", None)
         measurement_started = getattr(self.behaviour,
             "strategic_measurement_started", None)
-        if isinstance(request, Mapping) and callable(measurement_started):
+        if isinstance(request, Mapping) and request.get("request_sent") and callable(measurement_started):
             measurement_started(request.get("request_id"),
                 request.get("source_timestamp_s", float(observation.t)),
                 self._strategic_inference_timeout_s)
@@ -639,7 +639,7 @@ class GcaV4GameplayMixin:
                 stage_started_at, source_id)
             self._emit_player_localization_diagnostics(observation, source_id,
                 previous.get("attempt_id") if isinstance(previous, Mapping) else None)
-        self._publish_strategic_scheduler_snapshot(observation, active_gameplay=active)
+        self._publish_strategic_scheduler_snapshot(observation, active_gameplay=strategic_active)
         if isinstance(previous, Mapping) and self._action_records.get(
                 previous.get("attempt_id"), {}).get("status") == "pending":
             return self._decision(None, "execution_pending")
@@ -1000,6 +1000,32 @@ class GcaV4GameplayMixin:
             "state": record["status"], "action_id": record.get("action_id"),
             "names": list(names), "completed_at_s": record.get("completed_at_s"),
             "source_observation_id": record.get("source_observation_id")})
+
+    def _stable_strategic_gameplay(self, lifecycle, active, observation_id, timestamp_s):
+        active = active and lifecycle.state == "active" and lifecycle.action is None
+        if not self._context_interruption_latched:
+            return active
+
+        if not active or lifecycle.active_evidence_current is not True:
+            self._recovery_active_since_s = None
+            return False
+        if self._recovery_active_since_s is None or lifecycle.transition_confirmed:
+            self._recovery_active_since_s = timestamp_s
+        recognition = self._start_restart.raw_recognition_for(observation_id)
+        active_ocr = recognition is not None and recognition.state == "active"
+        # A changed screen can release CPU input before OCR confirms gameplay.
+        # For games without a readable HUD, wait for sustained active evidence.
+        if (not active_ocr and timestamp_s - self._recovery_active_since_s + 1e-9
+                < self._strategic_interval_s):
+            return False
+        self._context_interruption_latched = False
+        self._recovery_active_since_s = None
+        self._pending_lifecycle_evidence.clear()
+        self._emit_debug_event("gca_v4.lifecycle_recovery", {"state": "completed",
+            "active_confirmation": "ocr" if active_ocr else "sustained_active",
+            "observation_id": observation_id, "source_timestamp_s": timestamp_s,
+            "score_context_generation": self._score_context_generation})
+        return True
 
     def _invalidate_gameplay_context(self, observation_id, timestamp_s):
         previous_score = self._last_score

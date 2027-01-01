@@ -244,3 +244,15 @@ def test_visual_processing_requires_a_distinct_source_bound_assessment():
     assert row["activation_opportunities"] == 1
     assert row["successful_outputs"] == 1
     assert row["status"] == "PASS"
+
+
+def test_lifecycle_handoff_needs_stable_completion_to_pass_capability_health():
+    from tools.abti.capability_health import _opportunity, _successful
+
+    handoff = {"event_type": "gca_v4.lifecycle_recovery", "payload": {"state": "handoff"}}
+    stable = {"event_type": "gca_v4.lifecycle_recovery",
+        "payload": {"state": "completed", "active_confirmation": "ocr"}}
+    capability = "lifecycle_recognition_recovery"
+    assert _opportunity(handoff, capability, set())
+    assert not _successful(handoff, capability)
+    assert _successful(stable, capability)

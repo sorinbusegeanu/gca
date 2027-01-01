@@ -6356,7 +6356,7 @@ def test_lifecycle_wait_preserves_pending_recovery_action_feedback():
             assert lifecycle.calls[2]["previous_execution_attempt_id"] == attempt_id
             assert lifecycle.calls[2]["previous_execution_status"] == "completed"
             assert handed_off.decision.note != "lifecycle_wait"
-            assert [event["state"] for event in recovery_events] == ["selected", "completed"]
+            assert [event["state"] for event in recovery_events] == ["selected", "handoff"]
         finally:
             await policy.finish_episode()
 
@@ -9052,10 +9052,12 @@ def test_v9_initial_wait_spans_lifecycle_resets_and_uses_fresh_screenshots(monke
         strategy.submit(policy, obs(10.9, "new-context-frame-10"), active=True)
         assert strategy.inflight is None
         strategy.submit(policy, obs(11.1, "new-context-frame-11"), active=True)
+        assert strategy.inflight is None
+        strategy.submit(policy, obs(12.0, "new-context-frame-12"), active=True)
         assert strategy.inflight is not None
         await strategy.inflight
         assert prepared == [["new-context-frame-4", "new-context-frame-10",
-            "new-context-frame-11"]]
+            "new-context-frame-11", "new-context-frame-12"]]
 
     asyncio.run(exercise())
 
@@ -10657,6 +10659,7 @@ def test_strategy_caps_actual_screenshots_submitted_after_episode_activation():
             return SimpleNamespace(t=t, image_bytes=_frame(), screenshot_path=None,
                 observation_id=f"obs-{t}")
 
+        policy._lifecycle_state = "active"
         policy.strategy.submit(policy, obs(1), active=True)
         await policy.strategy.inflight
         policy.strategy.harvest(policy, obs(1.1))
@@ -10799,8 +10802,8 @@ def test_context_invalidation_keeps_pending_request_single_flight(monkeypatch):
         strategy.submit(policy, SimpleNamespace(t=2.2, observation_id="newer",
             image_bytes=_frame(), screenshot_path=None), active=True)
         assert strategy.inflight is None
-        assert strategy.next_at == 10
-        strategy.submit(policy, SimpleNamespace(t=10, observation_id="newer",
+        assert strategy.next_at == 12.1
+        strategy.submit(policy, SimpleNamespace(t=12.1, observation_id="newer",
             image_bytes=_frame(), screenshot_path=None), active=True)
         assert strategy.source["score_generation"] == 1
         assert strategy.source["source_observation_id"] == "newer"
@@ -12459,7 +12462,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.142-GCA-Starter"
+    assert label == "V4.5.143-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -14392,6 +14395,67 @@ def test_lifecycle_context_invalidates_only_on_confirmed_transition():
         SimpleNamespace(state="restart", transition_confirmed=False))
     assert GcaV4GameplayMixin._confirmed_context_transition("restart",
         SimpleNamespace(state="active", transition_confirmed=True))
+
+
+@pytest.mark.parametrize("has_active_ocr", [False, True])
+def test_repeated_lifecycle_handoffs_keep_one_context_until_stable_gameplay(has_active_ocr):
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4.start_restart import StartRestartDecision
+    from harnesses.base import HarnessObservation
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu", "gcav4_strategy_interval_s": 5})
+        controls = SimpleNamespace(allowed_keys={"ArrowRight"}, allow_clicks=False)
+        player = SimpleNamespace(controls=controls, context=SimpleNamespace(control_notes="Move."))
+        await policy.activate(SimpleNamespace(game=SimpleNamespace(player=player, game_rules="Move.")))
+        policy._tesseract_executable = None
+        policy._lifecycle_state = "restart"
+        stable_at = 7 if has_active_ocr else 10
+        decisions = {
+            1: StartRestartDecision("active", False, transition_confirmed=True,
+                active_evidence_current=True),
+            2: StartRestartDecision("active", False, active_evidence_current=True),
+            3: StartRestartDecision("unknown", False),
+            4: StartRestartDecision("restart", True),
+            5: StartRestartDecision("active", False, transition_confirmed=True,
+                active_evidence_current=True),
+            6: StartRestartDecision("active", False, active_evidence_current=True),
+            stable_at: StartRestartDecision("active", False, active_evidence_current=True),
+            11: StartRestartDecision("restart", True, transition_confirmed=True),
+        }
+        policy._start_restart.observe = lambda *_args, **kwargs: decisions[kwargs["elapsed_s"]]
+        if has_active_ocr:
+            policy._start_restart.raw_recognition_for = (
+                lambda frame: SimpleNamespace(state="active") if frame == "recovery-7" else None)
+        published = []
+        policy._publish_strategic_scheduler_snapshot = (
+            lambda obs, *, active_gameplay: published.append((obs.t, active_gameplay)))
+
+        async def observe(t):
+            await policy.decide(HarnessObservation(t, float(t), image_bytes=_frame(),
+                observation_id=f"recovery-{t}"))
+
+        await observe(1)
+        assert policy._score_context_generation == 1
+        policy._last_score = 7
+        policy._last_measurements = {"score": 7}
+        for t in (2, 3, 4, 5, 6):
+            await observe(t)
+            assert policy._context_interruption_latched
+            assert policy._score_context_generation == 1
+            assert policy._last_score == 7
+            assert policy._last_measurements == {"score": 7}
+        await observe(stable_at)
+        assert not policy._context_interruption_latched
+        await observe(11)
+        assert policy._score_context_generation == 2
+        assert policy._last_score is None
+        assert [t for t, active in published if active] == [stable_at]
+        await policy.finish_episode()
+
+    asyncio.run(exercise())
 
 
 def test_pending_collection_evidence_survives_detector_track_expiry():

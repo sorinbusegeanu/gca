@@ -26,6 +26,7 @@ def test_scheduler_starts_after_initial_wait_without_another_cpu_decision(monkey
         policy.client = object()
         policy._strategic_initial_wait_s = .02
         policy._active_gameplay = True
+        policy._lifecycle_state = "active"
         started = asyncio.Event()
         strategy = policy.strategy
         owner = threading.get_ident()
@@ -55,6 +56,59 @@ def test_scheduler_starts_after_initial_wait_without_another_cpu_decision(monkey
         assert strategy.last_applied_request_id
         assert policy.explorer is explorer and policy.behaviour is controller
         await strategy.close(policy)
+
+    asyncio.run(exercise())
+
+
+def test_recovery_defers_a_request_still_preparing_its_payload(monkeypatch):
+    import asyncio
+    import threading
+    from types import SimpleNamespace
+
+    from agents._gcav4.agent import GcaV4Policy
+    from agents._gcav4.strategy import Strategy
+
+    async def exercise():
+        loop = asyncio.get_running_loop()
+        preparing = asyncio.Event()
+        resume_preparation = threading.Event()
+        trace = []
+        calls = []
+
+        def prepare(_snapshot, _entries, _max_images):
+            loop.call_soon_threadsafe(preparing.set)
+            assert resume_preparation.wait(timeout=2)
+            return "system", "prompt", [("active-frame", b"image")], 4, ()
+
+        async def request(**kwargs):
+            calls.append(kwargs)
+            return {"parsed": {"measurements": {}}}, .01
+
+        monkeypatch.setattr(Strategy, "_prepare_request", staticmethod(prepare))
+        policy = GcaV4Policy({"gcav4_backend": "cpu", "gcav4_initial_wait_s": 0})
+        await policy.activate(SimpleNamespace(game=SimpleNamespace(player=None)))
+        policy.client = SimpleNamespace(run_structured=request)
+        policy._emit_debug_event = lambda kind, payload: trace.append((kind, payload))
+        policy._lifecycle_state = "active"
+        strategy = policy.strategy
+        strategy.publish(policy, SimpleNamespace(t=1.0, observation_id="active-frame",
+            image_bytes=b"image", screenshot_path=None), active=True)
+        try:
+            await asyncio.wait_for(preparing.wait(), timeout=2)
+            policy._lifecycle_state = "restart"
+            recovery = SimpleNamespace(t=2.0, observation_id="recovery",
+                image_bytes=b"image", screenshot_path=None)
+            strategy.publish(policy, recovery, active=False)
+            resume_preparation.set()
+            await asyncio.gather(strategy.inflight, return_exceptions=True)
+            strategy.harvest(policy, recovery)
+            assert not calls
+            assert not any(kind == "model.request.created" for kind, _ in trace)
+            assert any(kind == "gca_v4.strategy" and payload["state"] == "deferred"
+                for kind, payload in trace)
+        finally:
+            resume_preparation.set()
+            await strategy.close(policy)
 
     asyncio.run(exercise())
 

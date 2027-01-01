@@ -938,7 +938,7 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
         return (kind == "gcastarter.gameplay_execution_evidence" and
             bool(payload.get("script_id")) and bool(payload.get("execution_id")))
     if capability_id == "lifecycle_recognition_recovery":
-        return (kind == "gca_v4.lifecycle_recovery" and payload.get("state") == "selected" or
+        return (kind == "gca_v4.lifecycle_recovery" and payload.get("state") in {"selected", "handoff"} or
                 kind == "gcav4.lifecycle_ocr" and payload.get("state") == "completed" and
                 payload.get("recognized_state") in {"start", "restart"} or
                 (kind == "gcastarter.start_restart" and
