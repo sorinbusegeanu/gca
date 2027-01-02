@@ -783,10 +783,15 @@ class Strategy:
                 separators=(",", ":")))
 
     @staticmethod
-    def _fit_bootstrap_message(system_prompt, bootstrap, *, model):
-        """Bound the stable prefix independently so its text never varies by request."""
+    def _fit_bootstrap_message(system_prompt, bootstrap, *, model, token_budget=None):
+        """Fit required stable context to the full text budget before dynamic compaction."""
         count = Strategy._input_token_counter(model)
-        stable_budget = min(1800, TEXT_INPUT_TOKEN_BUDGET - 1)
+        # The dynamic prompt fitter accounts for this message alongside the
+        # system prompt and compacts only the remaining sections. A separate
+        # 1,800-token ceiling rejected valid game rules and controls before
+        # that total-budget compaction could run.
+        stable_budget = min(TEXT_INPUT_TOKEN_BUDGET,
+            int(token_budget) if token_budget is not None else TEXT_INPUT_TOKEN_BUDGET)
         if count(system_prompt, bootstrap) <= stable_budget:
             return bootstrap
         start = bootstrap.find("Rules:\n")
@@ -824,6 +829,17 @@ class Strategy:
             else:
                 high = keep - 1
         return best
+
+    @staticmethod
+    def _bootstrap_compacted_rules_token_count(system_prompt, bootstrap, *, model):
+        count = Strategy._input_token_counter(model)
+        start = bootstrap.find("Rules:\n")
+        end = bootstrap.find("\n\nControls:", start)
+        if start < 0 or end < 0:
+            return count(system_prompt, bootstrap)
+        body_start = start + len("Rules:\n")
+        compacted = bootstrap[:body_start] + "[game rules compacted]" + bootstrap[end:]
+        return count(system_prompt, compacted)
 
     @staticmethod
     def _snapshot(policy, observation, outcome_cursor=None, *,
@@ -1334,16 +1350,37 @@ class Strategy:
         prompt_module = prompt_v8 if snapshot.get("prompt_variant", "v9") == "v8" else prompt_v9
         prompt_started_at = time.perf_counter()
         system_prompt = prompt_module.SYSTEM.format(max_words=snapshot["max_words"])
+        prompt = Strategy._build_prompt(snapshot)
         bootstrap = ""
         context_messages = ()
         if prompt_module is prompt_v9:
             bootstrap = Strategy._fit_bootstrap_message(system_prompt,
                 Strategy._build_bootstrap_message(snapshot), model=snapshot["model"])
             context_messages = ({"role": "user", "content": bootstrap},)
-        prompt = Strategy._build_prompt(snapshot)
         diagnostics = {}
-        prompt, input_tokens = Strategy._fit_text_budget(system_prompt, prompt,
-            model=snapshot["model"], context_messages=context_messages, diagnostics=diagnostics)
+        try:
+            prompt, input_tokens = Strategy._fit_text_budget(system_prompt, prompt,
+                model=snapshot["model"], context_messages=context_messages,
+                diagnostics=diagnostics)
+        except ValueError as error:
+            if (not bootstrap or not any(reason in str(error) for reason in (
+                        "dynamic V9 request text exceeds", "stable system and context text exceed"))):
+                raise
+            fixed_tokens = Strategy._bootstrap_compacted_rules_token_count(
+                system_prompt, bootstrap, model=snapshot["model"])
+            # Preserve every control and the bootstrap framing, but shorten the
+            # rules only when their unabridged form leaves too little room for
+            # the dynamic strategy and feedback to fit the shared text budget.
+            fallback_budget = max(min(1800, TEXT_INPUT_TOKEN_BUDGET - 1), fixed_tokens)
+            if fallback_budget >= TEXT_INPUT_TOKEN_BUDGET:
+                raise
+            bootstrap = Strategy._fit_bootstrap_message(system_prompt, bootstrap,
+                model=snapshot["model"], token_budget=fallback_budget)
+            context_messages = ({"role": "user", "content": bootstrap},)
+            diagnostics = {}
+            prompt, input_tokens = Strategy._fit_text_budget(system_prompt, prompt,
+                model=snapshot["model"], context_messages=context_messages,
+                diagnostics=diagnostics)
         if diagnostics:
             snapshot["_prompt_compaction"] = diagnostics
             feedback = json.loads(prompt.split("\n\n", 4)[2].split("\n", 1)[1])

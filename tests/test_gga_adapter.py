@@ -454,6 +454,86 @@ def test_action_dispatch_handles_absent_previous_execution():
     adapter.close()
 
 
+def test_noop_while_single_action_is_running_preserves_execution_identity():
+    from agents.gga_adapter import _action_outcome
+
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    adapter = GGAAgentAdapter(runtime=runtime,
+        harness=SimpleNamespace(controller_id="gamescaling", metrics={}))
+    adapter._previous_execution = {
+        "tool": "drag", "canonical_action": {"action": "click", "x": 40,
+            "y": 40, "button": "left", "duration": .2},
+        "canonical_actions": [{"action": "click", "x": 40, "y": 40,
+            "button": "left", "duration": .2}],
+        "execution_id": "adapter-click", "gca_action_id": "gca-click",
+        "controller_id": "gamescaling", "observation_id": "episode:10",
+    }
+    observation = SimpleNamespace(public_info={"width": 320, "height": 200},
+        observation_id="episode:14", scene_id="episode:0",
+        last_action={"ok": True}, frame=14,
+        action_outcome=SimpleNamespace(execution_events=({
+            "execution_id": "adapter-click", "gca_action_id": "gca-click",
+            "pre_action_observation_id": "episode:10", "state": "running",
+            "actual_input": True,
+        },)))
+    proposal = SimpleNamespace(controller_id="gamescaling", decision=SimpleNamespace())
+    adapter._confirm_previous(SimpleNamespace(last_action={"ok": True}, frame=14),
+        action_outcome=observation.action_outcome)
+
+    action, execution = adapter._tool_action([], observation=observation,
+        proposal=proposal, mode="gamescaling", macro_proposal=None,
+        tools=runtime.protocol.tools(320, 200))
+
+    assert action.tool == "skip"
+    assert execution["execution_id"] == "adapter-click"
+    assert execution["gca_action_id"] == "gca-click"
+    assert execution["observation_id"] == "episode:10"
+    assert execution["continued_program"] is True
+    adapter._previous_execution = execution
+    terminal = _action_outcome({"ok": True, "frame": 20}, execution, 1.5,
+        program_left_s=0, fps=20, frame=20)
+    assert terminal.program_status == "completed"
+    assert terminal.execution_events[0]["gca_action_id"] == "gca-click"
+    assert terminal.execution_events[0]["pre_action_observation_id"] == "episode:10"
+    adapter._confirm_previous(SimpleNamespace(last_action={"ok": True}, frame=20),
+        action_outcome=terminal)
+    assert adapter._previous_execution["gca_action_id"] == "gca-click"
+    adapter.close()
+
+
+def test_terminal_execution_identity_survives_while_strategic_decision_is_pending():
+    from concurrent.futures import Future
+    from agents.gga_adapter import _action_outcome
+
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    adapter = GGAAgentAdapter(runtime=runtime,
+        harness=SimpleNamespace(controller_id="gamescaling", metrics={}))
+    execution = {
+        "tool": "drag", "canonical_action": {"action": "click", "x": 80,
+            "y": 60, "button": "left", "duration": .2},
+        "canonical_actions": [{"action": "click", "x": 80, "y": 60,
+            "button": "left", "duration": .2}],
+        "execution_id": "adapter-late-click", "gca_action_id": "gca-late-click",
+        "controller_id": "gamescaling", "observation_id": "episode:20",
+    }
+    adapter._previous_execution = execution
+    pending = Future()
+    adapter._pending_future = pending
+    terminal = _action_outcome({"ok": True, "frame": 30}, execution, 1.5,
+        program_left_s=0, fps=20, frame=30)
+
+    adapter._confirm_previous(SimpleNamespace(last_action={"ok": True}, frame=30),
+        action_outcome=terminal)
+    assert adapter._previous_execution is execution
+    assert terminal.execution_events[0]["gca_action_id"] == "gca-late-click"
+
+    pending.set_result(None)
+    adapter._confirm_previous(SimpleNamespace(last_action={"ok": True}, frame=31),
+        action_outcome=terminal)
+    assert adapter._previous_execution["gca_action_id"] == "gca-late-click"
+    adapter.close()
+
+
 def test_confirmed_normalized_click_records_browser_pixel_coordinates():
     from agents.gga_adapter import _action_outcome
 

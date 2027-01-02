@@ -17,6 +17,27 @@ def test_execution_aggregation_keeps_originating_policies_distinct():
     assert {row["policy_id"] for row in feedback["execution_attempts"]} == {"old", "new"}
 
 
+def test_execution_feedback_keeps_latest_unsuccessful_outcome_in_three_row_budget():
+    from agents._gcav4.prompt_v9 import serialize_execution_feedback
+
+    base = {"stage_id": None, "class_id": None, "target_id": None,
+        "input_status": "completed", "navigation_outcome": None,
+        "objective_achieved": None, "action": {"keys": ["ArrowRight"], "buttons": []},
+        "failure_reason": None}
+    attempts = [{**base, "action_id": "failed-localization", "input_status": "failed",
+            "failure_reason": "unreliable_localization"},
+        {**base, "action_id": "recent-1", "action": {"keys": ["a"], "buttons": []}},
+        {**base, "action_id": "recent-2", "action": {"keys": ["b"], "buttons": []}},
+        {**base, "action_id": "recent-3", "action": {"keys": ["c"], "buttons": []}},]
+
+    feedback = serialize_execution_feedback({"execution_attempts": attempts})
+
+    rows = feedback["execution_attempts"]
+    assert len(rows) == 3
+    assert any(row["action_id"] == "failed-localization" and
+        row["input_status"] == "failed" for row in rows)
+
+
 @pytest.mark.parametrize("unreadable", [None, b"", b"corrupt image"])
 def test_unreadable_frame_suspends_queued_strategy(unreadable):
     import asyncio
@@ -636,6 +657,79 @@ def test_compacted_prompt_retains_execution_and_rejection_together():
     assert tokens <= 3000
     assert result["execution_attempts"][0]["action_id"] == "attempt-1"
     assert result["object_update_rejections"][0]["field"] == "controls"
+
+
+def test_bootstrap_token_allocation_accepts_all_four_practice_game_bootstraps():
+    import json
+    from pathlib import Path
+
+    from agents._gcav4 import prompt_v9
+    from agents._gcav4.strategy import Strategy, TEXT_INPUT_TOKEN_BUDGET
+
+    games = json.loads(Path("games/benchmark/gga-practice/games.json").read_text())["games"]
+    system = prompt_v9.SYSTEM.format(max_words=100)
+    count = Strategy._input_token_counter("qwen4-35b-a3b-compact")
+    bootstraps = {}
+    game_controls = {
+        "asteroid_capitalist": (["KeyW", "KeyA", "KeyS", "KeyD"], ["left"]),
+        "blarglike": (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"], []),
+        "cavebots": (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
+            "KeyQ", "KeyW", "KeyE", "KeyR"], ["left", "right"]),
+        "off_line": (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"], []),
+    }
+    for game_id, game in games.items():
+        keys, buttons = game_controls[game_id]
+        snapshot = {"game_name": game["title"], "game_rules": game["description"],
+            "notes": game["controls"], "controls": {"allowed_keys": keys,
+                "mouse_buttons": buttons}}
+        bootstrap = Strategy._build_bootstrap_message(snapshot)
+        bootstraps[game_id] = Strategy._fit_bootstrap_message(system, bootstrap,
+            model="qwen4-35b-a3b-compact")
+        assert count(system, bootstraps[game_id]) <= TEXT_INPUT_TOKEN_BUDGET
+        assert game["description"] in bootstraps[game_id]
+        assert game["controls"] in bootstraps[game_id]
+        request_snapshot = {**snapshot, "guidance": {}, "measurements": {},
+            "feedback": {}, "objective_indicators": [], "memory": {},
+            "gameplay_plan": "", "v9_objects": {}, "max_words": 100,
+            "model": "qwen4-35b-a3b-compact", "prompt_variant": "v9"}
+        for index in range(3):
+            _system, _prompt, _images, tokens, _candidates, request_bootstrap = (
+                Strategy._prepare_request(request_snapshot,
+                    [(float(index), f"frame-{index}", b"image", 0, b"image")], 1))
+            assert tokens <= TEXT_INPUT_TOKEN_BUDGET
+            assert game["description"] in request_bootstrap
+            assert game["controls"] in request_bootstrap
+
+    assert count(system, bootstraps["blarglike"]) > 1800
+    assert count(system, bootstraps["cavebots"]) > 1800
+
+
+def test_bootstrap_budget_is_charged_before_dynamic_feedback_compaction():
+    import json
+
+    from agents._gcav4 import prompt_v9
+    from agents._gcav4.strategy import Strategy, TEXT_INPUT_TOKEN_BUDGET
+
+    snapshot = {"game_name": "Blarglike", "game_rules": "Verified rules. " * 30,
+        "notes": "Arrow keys move one grid step; every move spends battery. " * 10,
+        "controls": {"allowed_keys": ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"],
+            "mouse_buttons": []}}
+    bootstrap = Strategy._fit_bootstrap_message("system", Strategy._build_bootstrap_message(snapshot),
+        model="qwen4-35b-a3b-compact")
+    prompt = prompt_v9.USER.format(current_strategy='{"objects":[]}', measurements='{}',
+        gameplay_feedback=json.dumps({"execution_attempts": [{
+            "action_id": f"attempt-{index}", "input_status": "failed",
+            "failure_reason": "blocked while moving toward target"} for index in range(120)],
+            "object_update_rejections": [{"field": "controls", "reason": "unknown action"}]
+                * 30}),
+        memory=json.dumps(["Verified battery mechanics."] * 20))
+    fitted, total = Strategy._fit_text_budget("system", prompt, tokenizer=len,
+        context_messages=({"role": "user", "content": bootstrap},))
+
+    assert total <= TEXT_INPUT_TOKEN_BUDGET
+    assert "attempt-0" in fitted
+    assert '"object_update_rejections"' in fitted
+    assert "Verified battery mechanics." in fitted
 
 
 def test_source_bound_execution_feedback_separates_input_and_selected_target():

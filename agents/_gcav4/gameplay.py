@@ -391,8 +391,12 @@ class GcaV4GameplayMixin:
             if isinstance(previous, Mapping) else {})
         prior_execution_status = previous_record.get("status")
         physical = _physical_status(observation)
+        action_outcome = getattr(observation, "action_outcome", None)
         physical = self._resolve_action_feedback(previous, physical, float(observation.t),
-            getattr(observation, "action_outcome", None))
+            action_outcome)
+        self._resolve_pending_action_feedback(action_outcome, float(observation.t),
+            exclude_action_id=(previous.get("attempt_id")
+                if isinstance(previous, Mapping) else None))
         stage_started_at = time.perf_counter()
         lifecycle = self._start_restart.observe(image,
             elapsed_s=float(observation.t), observation_id=source_id or None,
@@ -891,6 +895,7 @@ class GcaV4GameplayMixin:
             "behaviour": behaviour, "action": reported_action, "input_status": status,
             "actual_action_signature": signature,
             "dispatch_confirmed": bool(record.get("dispatch_confirmed")),
+            "dispatch_source_observation_id": record.get("dispatch_source_observation_id"),
             "navigation_outcome": navigation, "movement_status": outcome.get("movement_status"),
             "objective_achieved": True if child.get("achievement_confirmed") else None,
             "failure_reason": str(reason)[:180] if reason else None,
@@ -1114,13 +1119,18 @@ class GcaV4GameplayMixin:
         if record is None:
             return physical
         self._emit_named_action_dispatch(record, action_outcome)
-        source_id = record.get("source_observation_id")
         expected_id = record.get("action_id")
         dispatches = [event for event in (getattr(action_outcome, "input_events", ()) or ())
             if isinstance(event, Mapping) and str(event.get("gca_action_id") or "") ==
                 str(expected_id) and event.get("pre_action_observation_id",
-                    event.get("source_observation_id")) == source_id and
+                    event.get("source_observation_id")) not in (None, "") and
+                (not record.get("lifecycle") or event.get("pre_action_observation_id",
+                    event.get("source_observation_id")) == record.get("source_observation_id")) and
                 (event.get("physical_dispatch_id") or event.get("event_id"))]
+        dispatch_sources = list(dict.fromkeys(str(event.get("pre_action_observation_id",
+            event.get("source_observation_id"))) for event in dispatches))
+        if dispatch_sources:
+            record["dispatch_source_observation_id"] = dispatch_sources[0]
         if record["status"] in {"completed", "failed", "not_dispatched"}:
             self._emit_named_action_feedback(record)
             execution_event = record.get("execution_event") or {}
@@ -1132,7 +1142,8 @@ class GcaV4GameplayMixin:
         outcome = action_outcome
         execution_events = getattr(outcome, "execution_events", ()) or ()
         expected_id = record.get("action_id")
-        source_id = record.get("source_observation_id")
+        source_id = record.get("dispatch_source_observation_id") or record.get(
+            "source_observation_id")
         matching_events = []
         for event in execution_events:
             if not isinstance(event, Mapping):
@@ -1140,10 +1151,17 @@ class GcaV4GameplayMixin:
             event_action_id = event.get("gca_action_id")
             event_source_id = event.get("pre_action_observation_id",
                 event.get("source_observation_id"))
-            if (expected_id is not None and event_action_id not in (None, "") and
-                    str(event_action_id) == str(expected_id) and
-                    (not source_id or event_source_id in (None, "") or
-                        event_source_id == source_id)):
+            same_action = (expected_id is not None and event_action_id not in (None, "")
+                and str(event_action_id) == str(expected_id))
+            source_matches = (not source_id or event_source_id in (None, "") or
+                event_source_id == source_id)
+            # A terminal event with actual_input confirms the source at which the
+            # adapter really dispatched this action. It can differ from the older
+            # observation that produced the CPU proposal after delayed decisions.
+            if same_action and (source_matches or (not record.get("lifecycle") and
+                    event.get("actual_input") is True)):
+                if event_source_id not in (None, "") and event.get("actual_input") is True:
+                    record["dispatch_source_observation_id"] = str(event_source_id)
                 matching_events.append(event)
         # Older adapter events can omit the policy ID while retaining the
         # observation that produced the dispatched action.
@@ -1264,6 +1282,45 @@ class GcaV4GameplayMixin:
             return "unavailable"
         record["status"] = "pending"
         return "pending"
+
+    def _resolve_pending_action_feedback(self, action_outcome, now_s, *,
+                                         exclude_action_id=None):
+        """Reconcile late terminal events with retained actions by ID and provenance.
+
+        A no-op or a delayed strategic decision can replace ``_last_native_action``
+        before an asynchronous completion arrives. The execution event still carries
+        the dispatched action ID and source observation, so it can safely finalize
+        that pending record without depending on the most recent action pointer.
+        """
+        events = getattr(action_outcome, "execution_events", ()) or ()
+        terminal_states = {"completed", "complete", "failed", "cancelled",
+            "interrupted", "partial", "mismatch", "horizon_exhausted"}
+        terminal_ids = set()
+        for event in events:
+            if not isinstance(event, Mapping):
+                continue
+            action_id = event.get("gca_action_id")
+            state = str(event.get("state") or "").casefold()
+            if action_id not in (None, "") and state in terminal_states:
+                terminal_ids.add(str(action_id))
+        if not terminal_ids:
+            return
+        for record in tuple(self._action_history):
+            action_id = str(record.get("action_id") or "")
+            if (not action_id or action_id == str(exclude_action_id or "") or
+                    action_id not in terminal_ids or record.get("status") != "pending"):
+                continue
+            source_id = record.get("dispatch_source_observation_id") or record.get(
+                "source_observation_id")
+            if source_id and not any(isinstance(event, Mapping) and
+                    str(event.get("gca_action_id") or "") == action_id and
+                    str(event.get("state") or "").casefold() in terminal_states and
+                    event.get("pre_action_observation_id",
+                        event.get("source_observation_id")) in (None, "", source_id)
+                    for event in events):
+                continue
+            self._resolve_action_feedback({"attempt_id": action_id}, "pending",
+                now_s, action_outcome)
 
     def _emit_named_action_dispatch(self, record, action_outcome):
         names = record.get("named_action_names", ())

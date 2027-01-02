@@ -1,0 +1,50 @@
+{
+  "benchmark": "step3-offline-v4_5_160-20270102",
+  "issues": [
+    {
+      "issue_id": "off_line:visual_quality_not_assessed",
+      "title": "Reusable behavior quality lacks assessed visual evidence",
+      "category": "INVESTIGATION",
+      "severity": "medium",
+      "affected_games": "off_line",
+      "evidence": "The run reports 599 behavior transitions, but the trace-backed diagnostics report zero reusable-behavior candidate opportunities, zero CPU-selected behaviors, zero final arbitrations, zero dispatched candidates, and zero progress/completion outcomes. No component decision windows or visual assessment attachments were supplied. The four cited agent.decision events (b4501ef8c3e64bb3abde585e3cde1a78, e02ad61a3f504d028f2c045ea0d2428f, 87537edf2aa74ff9a861a913de4d57c1) do not establish reusable-behavior selection or action quality.",
+      "source": "tools/abti/analysis.py::_functional_diagnostics: builds reusable behavior records from behavior.lifecycle, cpu.dynamic_candidate_evaluation, cpu.dynamic_candidate_pool, and CPU selection events; the resulting pipeline has candidate_count 0. Finding generation at lines 3226-3234 labels effect as unverified and visual quality as not assessed.",
+      "root_cause": "Unresolved whether reusable behaviors were absent or their availability was not instrumented. The trace and diagnostics establish that no reusable behavior was observed as available, selected, arbitrated, or dispatched. They do not establish that none was actually available. The 599 transitions are primitive Gamescaling decisions and do not demonstrate reusable-behavior quality.",
+      "roadmap_milestone": "Unresolved",
+      "target_version": "Unresolved",
+      "investigation_priority": "Medium; obtain trace windows with candidate availability, CPU selection, arbitration, physical dispatch, and exact pre/post screenshots before judging effectiveness.",
+      "investigation_question": "Were reusable behaviors available for any observations in this episode, and if so, which were selected, arbitrated, physically dispatched, and followed by visible progress?",
+      "functions": [
+        "F3",
+        "F4"
+      ],
+      "candidate_roadmap_associations": [],
+      "expected_normalized_score_impact": "unknown",
+      "blocks_progression": false,
+      "needs_investigation": true,
+      "classification_evidence": "The run reports 599 behavior transitions, but the trace-backed diagnostics report zero reusable-behavior candidate opportunities, zero CPU-selected behaviors, zero final arbitrations, zero dispatched candidates, and zero progress/completion outcomes. No component decision windows or visual assessment attachments were supplied. The four cited agent.decision events (b4501ef8c3e64bb3abde585e3cde1a78, e02ad61a3f504d028f2c045ea0d2428f, 87537edf2aa74ff9a861a913de4d57c1) do not establish reusable-behavior selection or action quality.",
+      "classification_source": "tools/abti/analysis.py:3232-3234 (visual_quality_not_assessed finding generation); supplied evidence package functional_diagnostics.per_game and visual_assessment_attachments",
+      "classification_root_cause": "Unresolved: evidence does not show whether reusable behavior candidates were available or whether any such behavior was selected and executed. The observed transitions use Gamescaling actions with candidate_id null, so they cannot establish a reusable-behavior defect or optimization opportunity.",
+      "registered_issue_evidence": "",
+      "confirmed_evidence": "For episode gga-1:off_line, the deterministic evidence reports 599 behavior transitions but zero reusable-behavior candidate opportunities, CPU selections, final arbitrations, dispatches, or outcomes. It has no candidate records or candidate event IDs. A targeted trace scan found no behavior.lifecycle, cpu.dynamic_candidate_evaluation, cpu.dynamic_candidate_pool, or cpu.action_selection events. The cited decisions are Gamescaling actions with candidate_id null: observation gga-1:off_line:4 (event b4501ef8c3e64bb3abde585e3cde1a78), observation gga-1:off_line:8 (event e02ad61a3f504d028f2c045ea0d2428f), and observation gga-1:off_line:12 (event 87537edf2aa74ff9a861a913de4d57c1). The associated execution at observation 12 is event 8e21e0e3fee54d96a4ca818be531a764. Screenshots frame-000000004.jpg, frame-000000008.jpg, and frame-000000016.jpg all show the Off Line start screen; the last is the observation after the Space action. No visible progress is established.",
+      "confidence": "High that the retained evidence contains no reusable-behavior opportunity or selection records; low on whether behaviors were actually unavailable.",
+      "correction": "No policy correction is supported by this evidence. For a future investigation, emit a candidate-pool record for every observation, including explicit zero-candidate results, and correlate any available candidate through CPU selection, final arbitration, physical dispatch, and the following observation. Retain exact pre/post screenshots for dispatched candidates.",
+      "test": "Regression test the ABTI extraction with two synthetic traces: one with explicit empty candidate pools across observations, and one with a candidate that is selected, arbitrated, dispatched, and followed by progress evidence. Assert that empty pools count as observed zero availability, missing pool records remain distinguishable from zero, and candidate IDs and observation IDs stay correlated through each lifecycle stage.",
+      "acceptance": "For each investigated observation, the trace must either contain an explicit candidate-pool count (including zero) or be marked unavailable due to missing instrumentation. For every nonzero pool, report candidate availability, selection, arbitration, dispatch, and outcome counts with linked IDs. Any visual-effect judgment must cite exact retained pre/post screenshots and the corresponding observation and execution IDs. This episode does not meet those criteria for judging reusable-behavior effectiveness.",
+      "updated_classification": {
+        "category": "INVESTIGATION",
+        "severity": "medium",
+        "functions": [
+          "F3",
+          "F4"
+        ],
+        "roadmap_milestone": "Unresolved",
+        "target_version": "Unresolved",
+        "blocks_progression": false,
+        "justification": "The trace supports a finding of no observed reusable-behavior records, but cannot distinguish genuinely absent candidates from missing availability instrumentation. No behavior decision or causal outcome is supported for defect classification."
+      },
+      "uncertainties": "The trace lacks candidate-pool events, so the zero opportunity count means no candidates were observed by ABTI, not conclusively that the runtime had none. The screenshots confirm the game remained on its start screen through the cited observations, but do not establish why or connect that state to any reusable behavior.",
+      "investigation_status": "complete"
+    }
+  ]
+}

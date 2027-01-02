@@ -284,7 +284,19 @@ def serialize_execution_feedback(feedback):
         previous = attempts.pop(key, None)
         attempts[key] = {**row, "count": previous["count"] + 1 if previous else 1}
     if attempts:
-        result["execution_attempts"] = list(reversed(attempts.values()))[:3]
+        ordered_attempts = list(reversed(attempts.values()))
+        selected_attempts = ordered_attempts[:3]
+        unsuccessful = next((row for row in ordered_attempts
+            if row.get("input_status") in {"failed", "unavailable", "not_dispatched"} or
+            row.get("failure_reason") or row.get("navigation_outcome") in {
+                "blocked_movement", "movement_away", "no_progress", "target_lost"} or
+            row.get("objective_achieved") is False), None)
+        if unsuccessful is not None and not any(
+                (row.get("action_id"), row.get("input_status"), row.get("failure_reason")) ==
+                (unsuccessful.get("action_id"), unsuccessful.get("input_status"),
+                    unsuccessful.get("failure_reason")) for row in selected_attempts):
+            selected_attempts = [*selected_attempts[:2], unsuccessful]
+        result["execution_attempts"] = selected_attempts
     selected = feedback.get("selected_target")
     if isinstance(selected, dict):
         descriptor = selected.get("target_descriptor")

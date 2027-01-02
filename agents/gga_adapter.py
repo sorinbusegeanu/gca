@@ -1825,7 +1825,7 @@ class GGAAgentAdapter:
             }, critical=True)
         self._screenshot_persist_jobs.clear()
 
-    def _confirm_previous(self, obs: Any) -> None:
+    def _confirm_previous(self, obs: Any, *, action_outcome: Any = None) -> None:
         execution = self._previous_execution
         if execution is None:
             return
@@ -1906,7 +1906,32 @@ class GGAAgentAdapter:
                 execution["discard_unexecuted_input_events"] = True
                 self._emit_program_terminal("failed", str(last.get("error") or last.get("notice") or
                                                             "official runtime rejected the program"))
-        self._previous_execution = None
+        action_id = execution.get("gca_action_id")
+        source_id = execution.get("observation_id")
+        execution_events = getattr(action_outcome, "execution_events", ()) or ()
+        still_running = bool(action_id and any(
+            isinstance(event, Mapping) and
+            str(event.get("gca_action_id") or "") == str(action_id) and
+            str(event.get("state") or "").casefold() in {"scheduled", "started", "running"} and
+            (not source_id or event.get("pre_action_observation_id",
+                event.get("source_observation_id")) == source_id)
+            for event in execution_events))
+        terminal_for_previous = bool(action_id and any(
+            isinstance(event, Mapping) and
+            str(event.get("gca_action_id") or "") == str(action_id) and
+            str(event.get("state") or "").casefold() in {
+                "completed", "complete", "failed", "cancelled", "canceled",
+                "interrupted", "partial", "mismatch", "horizon_exhausted"} and
+            (not source_id or event.get("pre_action_observation_id",
+                event.get("source_observation_id")) in (None, "", source_id))
+            for event in execution_events))
+        # Keep a terminal execution through the next policy invocation. A CPU
+        # decision can exceed its adapter deadline after this confirmation point;
+        # in that case the policy never gets to consume this observation's event.
+        # A later successful dispatch replaces this record, while a no-op can
+        # safely replay the same terminal event (policy completion is latched).
+        if not still_running and not terminal_for_previous:
+            self._previous_execution = None
 
     def _finalize_lumine_history(self, obs: Any, execution: Mapping[str, Any] | None) -> None:
         """Pair the preceding screenshot with the inputs confirmed by this observation."""
@@ -2511,6 +2536,30 @@ class GGAAgentAdapter:
                     "mode": active_program.get("mode"),
                     "observation_id": active_program.get("source_observation_id"),
                     "fps": active_program.get("fps")}
+            previous_execution = getattr(self, "_previous_execution", None)
+            previous_action_id = (previous_execution.get("gca_action_id")
+                if isinstance(previous_execution, Mapping) else None)
+            previous_source_id = (previous_execution.get("observation_id")
+                if isinstance(previous_execution, Mapping) else None)
+            outcome = getattr(observation, "action_outcome", None)
+            running_events = getattr(outcome, "execution_events", ()) or ()
+            if previous_action_id and any(
+                    isinstance(event, Mapping) and
+                    str(event.get("gca_action_id") or "") == str(previous_action_id) and
+                    str(event.get("state") or "").casefold() in {
+                        "scheduled", "started", "running"} and
+                    (not previous_source_id or event.get("pre_action_observation_id",
+                        event.get("source_observation_id")) == previous_source_id)
+                    for event in running_events):
+                # A one-shot tool can span several observations. Keep its
+                # identity on no-op decisions until the adapter reports the
+                # matching terminal event, just as we do for native programs.
+                continued_execution = dict(previous_execution)
+                continued_execution["continued_program"] = True
+                owner = continued_execution.get("controller_id") or mode
+                action = protocol.Action("skip", {}, {"source": "gca",
+                    "owner": owner})
+                return action, continued_execution
             return protocol.Action("skip", {}, meta), {"tool": "skip", "canonical_action": None}
         previous_execution = getattr(self, "_previous_execution", None)
         if not isinstance(previous_execution, Mapping):
@@ -2729,7 +2778,6 @@ class GGAAgentAdapter:
             self._finalize_lumine_history(obs, last_execution)
         if gamescaling_mode:
             self._finalize_gamescaling_history(obs, last_execution)
-        self._confirm_previous(obs)
         self._previous_observation, self._previous_game_id = obs, game_id
         observation_index = (self._lumine_observation_index if lumine_mode else
             self._gamescaling_observation_index if gamescaling_mode else None)
@@ -2755,6 +2803,7 @@ class GGAAgentAdapter:
             self._retain_lumine_history_frame(obs, int(observation_index))
         if gamescaling_mode:
             self._retain_gamescaling_history_frame(obs, int(observation_index))
+        self._confirm_previous(obs, action_outcome=observation.action_outcome)
         self._scene_generation += bool((dict(getattr(obs, "last_action", {}) or {}).get("dropped") or ()))
         paired_post = bool(last_execution and last_execution.get("pre_action_screenshot_ref") and
             observation.action_outcome and observation.action_outcome.input_events)

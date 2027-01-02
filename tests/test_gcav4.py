@@ -8171,7 +8171,7 @@ def test_v9_class_removals_free_capacity_before_row_ordered_additions():
             for row in response["_object_rejections"])
 
 
-def test_bootstrap_rules_compaction_uses_actual_heading_offset():
+def test_bootstrap_rules_are_preserved_when_full_budget_allows_them():
     from agents._gcav4.strategy import Strategy
 
     bootstrap = ("Game: test\n\nRules:\n" + "rules " * 1000 +
@@ -8180,9 +8180,9 @@ def test_bootstrap_rules_compaction_uses_actual_heading_offset():
         model="test")
 
     assert fitted.startswith("Game: test\n\nRules:\n")
-    assert "[game rules compacted]" in fitted
+    assert "[game rules compacted]" not in fitted
+    assert "rules " * 1000 in fitted
     assert "\n\nControls:\nArrowRight" in fitted
-    assert not fitted.startswith("Game: test\n\nRules:\nrules\n")
 
 
 def test_v9_schema_is_descriptor_only_and_strips_retired_grounding_fields():
@@ -11056,6 +11056,80 @@ def test_action_feedback_stays_pending_until_terminal_state_or_deadline():
         late_event) == "completed"
 
 
+def test_late_terminal_feedback_resolves_pending_action_after_noop_replaces_pointer():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    record = policy._register_action("dispatched-before-noop", {"buttons": ["left"],
+        "x": 1065, "y": 436, "duration_ms": 200}, None, None, 1.0,
+        source_observation_id="observation-1596")
+    record["dispatch_source_observation_id"] = "dispatch-observation-1600"
+    running = SimpleNamespace(execution_events=({"gca_action_id": "dispatched-before-noop",
+        "execution_id": "adapter-execution",
+        "pre_action_observation_id": "dispatch-observation-1600",
+        "state": "running", "actual_input": True},))
+    assert policy._resolve_action_feedback({"attempt_id": "dispatched-before-noop"},
+        "pending", 1.2, running) == "pending"
+
+    # A later no-op is now the immediate previous action, while the dispatched
+    # action's terminal event arrives asynchronously in this observation.
+    completed = SimpleNamespace(execution_events=({
+        "gca_action_id": "dispatched-before-noop", "execution_id": "adapter-execution",
+        "pre_action_observation_id": "dispatch-observation-1600", "state": "completed",
+        "actual_input": True},))
+    policy._resolve_pending_action_feedback(completed, 1.6,
+        exclude_action_id="later-noop")
+
+    assert record["status"] == "completed"
+    assert record["runtime_execution_id"] == "adapter-execution"
+    assert record["execution_evidence_received"] is True
+
+
+def test_late_terminal_feedback_requires_matching_observation_provenance():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    record = policy._register_action("provenance-bound", {"keys": ["ArrowRight"]},
+        None, None, 1.0, source_observation_id="source-a")
+    wrong_source = SimpleNamespace(execution_events=({
+        "gca_action_id": "provenance-bound", "execution_id": "wrong-source",
+        "pre_action_observation_id": "source-b", "state": "completed",
+        "actual_input": False},))
+
+    policy._resolve_pending_action_feedback(wrong_source, 1.4,
+        exclude_action_id="newer-action")
+
+    assert record["status"] == "pending"
+
+
+def test_delayed_dispatch_uses_action_id_and_records_actual_dispatch_observation():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    record = policy._register_action("delayed-dispatch", {"buttons": ["left"],
+        "x": 400, "y": 300, "duration_ms": 200}, None, None, 1.0,
+        source_observation_id="proposal-observation")
+    outcome = SimpleNamespace(
+        actions=({"action": "click", "x": 400, "y": 300, "button": "left"},),
+        input_events=({"gca_action_id": "delayed-dispatch",
+            "source_observation_id": "dispatch-observation",
+            "pre_action_observation_id": "dispatch-observation",
+            "physical_dispatch_id": "physical-1",
+            "action": {"action": "click", "x": 400, "y": 300, "button": "left"}},),
+        execution_events=({"gca_action_id": "delayed-dispatch",
+            "execution_id": "adapter-delayed", "pre_action_observation_id": "dispatch-observation",
+            "state": "completed", "actual_input": True},))
+
+    assert policy._resolve_action_feedback({"attempt_id": "delayed-dispatch"},
+        "completed", 1.6, outcome) == "completed"
+    assert record["dispatch_confirmed"] is True
+    assert record["actual_action_signature"] == ("click", (), ("left",), (400, 300), 0, 200)
+    assert record["dispatch_source_observation_id"] == "dispatch-observation"
+
+
 def test_action_terminal_status_and_completion_timestamp_are_latched_once():
     from types import SimpleNamespace
     from agents._gcav4.agent import GcaV4Policy
@@ -12536,7 +12610,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.151-GCA-Starter"
+    assert label == "V4.5.160-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -13500,13 +13574,14 @@ def test_populated_v9_request_omits_candidate_payload_and_annotations(monkeypatc
     system, prompt, _images, input_tokens, final_candidates, bootstrap = Strategy._prepare_request(snapshot,
         [(1.0, "frame-current", b"image")], 1)
     assert input_tokens <= TEXT_INPUT_TOKEN_BUDGET
-    assert len(fit_calls) == 1
+    assert len(fit_calls) == 2
     assert "Visual candidates:" not in prompt
     assert "candidate_id" not in prompt
     assert captured["source"] == "frame-current"
     assert captured["candidates"] == ()
     assert final_candidates == ()
     assert "Game: test" in bootstrap and "Controls:" in bootstrap
+    assert "[game rules compacted]" in bootstrap
 
 
 def test_semantic_behaviour_and_priority_affect_existing_target_selection():

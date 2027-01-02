@@ -10628,4 +10628,58 @@ _VERSION_EXECUTION_PROFILES["V4.5.151-GCA-Starter"] = {
     "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.150-GCA-Starter"]["profile_description"]
         + "; preserve execution provenance and validation feedback in strategic requests",
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.151"}
+_VERSION_EXECUTION_PROFILES["V4.5.152-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.151-GCA-Starter"],
+    "starter_version": "V4.5.152",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.151-GCA-Starter"]["profile_description"]
+        + "; allocate bootstrap text against the full prompt budget before compaction",
+}
+_VERSION_EXECUTION_PROFILES["V4.5.153-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.152-GCA-Starter"],
+    "starter_version": "V4.5.153",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.152-GCA-Starter"]["profile_description"]
+        + "; retain dispatched action identity across no-op observations until terminal feedback",
+}
+_VERSION_EXECUTION_PROFILES["V4.5.154-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.153-GCA-Starter"],
+    "starter_version": "V4.5.154",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.153-GCA-Starter"]["profile_description"]
+        + "; reconcile late terminal evidence against retained pending action IDs and source observations",
+}
+_VERSION_EXECUTION_PROFILES["V4.5.155-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.154-GCA-Starter"],
+    "starter_version": "V4.5.155",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.154-GCA-Starter"]["profile_description"]
+        + "; bind action-ID evidence to its actual dispatch observation when a decision is delayed",
+}
+_VERSION_EXECUTION_PROFILES["V4.5.156-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.155-GCA-Starter"],
+    "starter_version": "V4.5.156",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.155-GCA-Starter"]["profile_description"]
+        + "; retain terminal action evidence until a pending strategic decision returns control",
+}
+_VERSION_EXECUTION_PROFILES["V4.5.157-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.156-GCA-Starter"],
+    "starter_version": "V4.5.157",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.156-GCA-Starter"]["profile_description"]
+        + "; keep lifecycle evidence bound to its originating observation",
+}
+_VERSION_EXECUTION_PROFILES["V4.5.158-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.157-GCA-Starter"],
+    "starter_version": "V4.5.158",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.157-GCA-Starter"]["profile_description"]
+        + "; preserve the latest unsuccessful execution outcome in strategic feedback",
+}
+_VERSION_EXECUTION_PROFILES["V4.5.159-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.158-GCA-Starter"],
+    "starter_version": "V4.5.159",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.158-GCA-Starter"]["profile_description"]
+        + "; replay terminal execution identity through the next policy invocation",
+}
+_VERSION_EXECUTION_PROFILES["V4.5.160-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.159-GCA-Starter"],
+    "starter_version": "V4.5.160",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.159-GCA-Starter"]["profile_description"]
+        + "; match delayed terminal events against recorded dispatch provenance",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.160"}
