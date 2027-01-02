@@ -115,13 +115,28 @@ numeric indicators with objective_indicators, supplying a name and desired
 direction. Preserve health, manage ammunition and resources, and interpret
 time or progress according to the actual game rules. Supply target_range only
 for direction "target_range", where it must contain two ordered values.
+Choose the desired objective direction. A resource being spent during play
+does not establish depletion as the objective. Current strategy reports
+semantic status and purpose for review.
 Report values for registered and newly declared indicators from the newest
 screenshot. Use null when a value is unreadable.
 Report visible gameplay failures as structured observations.
 
-If Current strategy has omitted_stage_count, its behaviour_sequence is an
-excerpt. Omit behaviour_sequence to keep the active policy, or supply a
+If Current strategy has omitted_stage_count or stage_conditions_omitted,
+its behaviour_sequence is an excerpt. Omit behaviour_sequence to keep the active policy, or supply a
 complete replacement when deliberately revising it.
+If omitted_action_count is present, the shown action registry is an excerpt.
+Omit controls.actions to preserve the full registry.
+Correct individual rejected fields using the valid references in execution
+feedback. A mouse action requires a target on its stage.
+
+If Current strategy includes lifecycle_recovery, describe visible recovery
+obstacles in gameplay_failures. The CPU owns recovery. Leave gameplay policy
+fields unchanged and report null for unreadable measurements.
+
+If execution feedback contains stagnation, reassess the affected tactic using
+the attempted actions and measured consequences. A completed input only
+confirms execution. Null feedback values mean the measurement is unknown.
 
 Return complete definitions for new classes and changed
 attributes for existing classes. Preserve omitted attributes
@@ -245,13 +260,27 @@ def serialize_execution_feedback(feedback):
     confidence = round(float(confidence), 2) if _finite_number(confidence) else 0.0
     result = {"player": {"position_normalized": position, "confidence": confidence},
         "object_classes": classes}
-    if feedback.get("player_located") is False:
-        result["localization_failures"] = [{"reason": "player_not_located"}]
+    if feedback.get("player_located") is False or feedback.get("player_localization_rejection"):
+        result["localization_failures"] = [{
+            "reason": feedback.get("player_localization_rejection") or "player_not_located",
+            "observation_id": feedback.get("source_observation_id")}]
 
     if feedback.get("policy_feedback"):
         result["policy_feedback"] = feedback["policy_feedback"]
     if feedback.get("policy_stages"):
         result["policy_stages"] = feedback["policy_stages"]
+    if feedback.get("stagnation"):
+        result["stagnation"] = feedback["stagnation"]
+    attempts = {}
+    for row in feedback.get("execution_attempts", ()):
+        action = row["action"]
+        key = (row["stage_id"], row["class_id"], row["target_id"], row["input_status"],
+            row["navigation_outcome"], row["objective_achieved"], tuple(action.get("keys", ())),
+            tuple(action.get("buttons", ())), row["failure_reason"])
+        previous = attempts.pop(key, None)
+        attempts[key] = {**row, "count": previous["count"] + 1 if previous else 1}
+    if attempts:
+        result["execution_attempts"] = list(reversed(attempts.values()))[:3]
     selected = feedback.get("selected_target")
     if isinstance(selected, dict):
         descriptor = selected.get("target_descriptor")
@@ -294,46 +323,75 @@ def serialize_execution_feedback(feedback):
             result["navigation_failures"] = failures
     if incomplete:
         result["incomplete_object_definitions"] = incomplete
-    rejections = feedback.get("object_update_rejections")
-    if isinstance(rejections, list) and rejections:
+    rejections = consolidate_policy_rejections(feedback.get("object_update_rejections") or ())
+    if rejections:
         result["object_update_rejections"] = rejections
     return result
 
 
+def consolidate_policy_rejections(rows, previous=()):
+    """Keep current rejections and count unresolved repeats across exchanges."""
+    def identity(row):
+        field = row.get("field", "objects")
+        return (field, row.get("stage_id"), row.get("class_id"), row.get("action_name"),
+            tuple(sorted(row.get("attributes", ()))), row.get("reason"))
+
+    earlier = {identity(row): row.get("count", 1) for row in previous}
+    rejections = {}
+    for row in rows:
+        key = identity(row)
+        count = rejections.pop(key, {}).get("count", earlier.get(key, 0))
+        compact = {name: row[name] for name in (
+            "stage_id", "class_id", "action_name", "attributes", "reason",
+            "validated_direction") if name in row}
+        for name in ("available_actions", "available_classes", "available_keys", "available_mouse_buttons"):
+            if name in row:
+                compact[name] = row[name][:12]
+        rejections[key] = {**compact, "field": key[0], "count": count + row.get("count", 1)}
+    return list(rejections.values())[-6:]
+
+
 def serialize_memory(memory, objects=()):
-    """Return reusable text knowledge without guidance, object or spatial repeats."""
+    """Return reusable notes with verified evidence at the high-priority end."""
     if not isinstance(memory, dict):
         return []
-    reusable = []
+    reusable, failures, verified = [], [], []
     semantic = memory.get("persistent_semantic")
     if isinstance(semantic, str):
-        reusable.extend(semantic.splitlines())
+        for line in semantic.splitlines():
+            destination = failures if line.lstrip("-* ").startswith("FAILURES: ") else reusable
+            destination.append(line)
     episode = memory.get("episode", ())
     if isinstance(episode, (list, tuple)):
         for row in episode:
             if (isinstance(row, dict) and row.get("category") != "SPATIAL" and
                     isinstance(row.get("content"), str)):
-                reusable.append(row["content"])
+                destination = (verified if row.get("id") in memory.get("verified_ids", ()) else
+                    failures if row.get("category") == "FAILURES" else reusable)
+                destination.append(row["content"])
     definitions = list(objects.values()) if isinstance(objects, dict) else list(objects or ())
     descriptor_signatures = [tuple(str(row.get(key)).casefold() for key in
         ("colour", "shape", "size") if row.get(key) not in (None, ""))
         for row in definitions if isinstance(row, dict)]
-    retained, seen = [], set()
-    for entry in reusable:
+    from .strategic_memory import _lesson_relevance
+    context = (str(memory.get("retrieval_context") or ""),)
+    reusable.sort(key=lambda note: _lesson_relevance(note, context))
+    failures.sort(key=lambda note: _lesson_relevance(note, context))
+    retained = {}
+    for entry in (*reusable, *failures, *verified):
         text = " ".join(str(entry).strip().lstrip("-* ").split())
         if not text:
             continue
         folded = text.casefold()
-        if any(len(signature) >= 2 and all(term in folded for term in signature)
+        terms = set(re.findall(r"\w+", folded))
+        if any(len(signature) >= 2 and terms == set(signature)
                 for signature in descriptor_signatures):
             continue
         if len(text) > 1200:
             text = text[:1197].rstrip() + "..."
-        key = folded
-        if key not in seen:
-            seen.add(key)
-            retained.append(text)
-    return retained[-48:]
+        retained.pop(folded, None)
+        retained[folded] = text
+    return list(retained.values())[-48:]
 
 
 def _finite_number(value):

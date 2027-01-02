@@ -10586,4 +10586,34 @@ _VERSION_EXECUTION_PROFILES["V4.5.144-GCA-Starter"] = {
     "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.143-GCA-Starter"]["profile_description"]
         + "; preserve V9 class bindings and compact oversized policies, enforce runtime controls and trace evidence",
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.144"}
+_VERSION_EXECUTION_PROFILES["V4.5.145-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.144-GCA-Starter"],
+    "starter_version": "V4.5.145",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.144-GCA-Starter"]["profile_description"]
+        + "; queue sampled strategic feedback, preserve active policy evidence, and separate lifecycle clicks",
+}
+_VERSION_EXECUTION_PROFILES["V4.5.146-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.145-GCA-Starter"],
+    "starter_version": "V4.5.146",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.145-GCA-Starter"]["profile_description"]
+        + "; suspend unsent strategy on unreadable frames and recognize complete lifecycle click clauses",
+}
+_VERSION_EXECUTION_PROFILES["V4.5.147-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.146-GCA-Starter"],
+    "starter_version": "V4.5.147",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.146-GCA-Starter"]["profile_description"]
+        + "; print model response and end-to-end CPU pipeline latency distributions",
+}
+_VERSION_EXECUTION_PROFILES["V4.5.148-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.147-GCA-Starter"],
+    "starter_version": "V4.5.148",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.147-GCA-Starter"]["profile_description"]
+        + "; preserve strategy through recovery, compact memory, and reassess source-bound failures",
+}
+_VERSION_EXECUTION_PROFILES["V4.5.149-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.148-GCA-Starter"],
+    "starter_version": "V4.5.149",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.148-GCA-Starter"]["profile_description"]
+        + "; validate policy patches and indicator semantics, and require fresh visual grounding",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.149"}

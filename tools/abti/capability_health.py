@@ -83,6 +83,14 @@ CAPABILITY_CATALOGUE: tuple[CapabilityDefinition, ...] = (
     CapabilityDefinition("gcav4_hierarchical_action_learning", "V4 reuse of verified action rewards across learning contexts", "gcav4_architecture_variant"),
     CapabilityDefinition("gcav4_graph_navigation_recovery", "V4 graph construction and route output for blocked spatial behaviour", "gcav4_architecture_variant"),
     CapabilityDefinition("gcav4_objective_indicator_discovery", "V9 discovers and registers objective indicators", "gcav4_strategic_prompt"),
+    CapabilityDefinition("gcav4_recovery_dialogue", "V9 strategic exchange during prolonged recovery", "gcav4_strategic_prompt"),
+    CapabilityDefinition("gcav4_prompt_preservation", "V9 prompt compaction retains strategic memory", "gcav4_strategic_prompt"),
+    CapabilityDefinition("gcav4_execution_feedback", "V9 source-bound native execution feedback", "gcav4_strategic_prompt"),
+    CapabilityDefinition("gcav4_stagnation_reassessment", "V9 requests reassessment of stalled tactics", "gcav4_strategic_prompt"),
+    CapabilityDefinition("gcav4_failure_memory", "V9 retains observed failed tactics", "gcav4_strategic_prompt"),
+    CapabilityDefinition("gcav4_policy_validation_feedback", "V9 delivers structured policy rejections after applying valid updates", "gcav4_strategic_prompt"),
+    CapabilityDefinition("gcav4_objective_semantics", "V9 grounds objective semantics in public gameplay evidence", "gcav4_strategic_prompt"),
+    CapabilityDefinition("gcav4_fresh_visual_grounding", "V9 localizes a player with current executable visual evidence", "gcav4_strategic_prompt"),
     CapabilityDefinition("gcastarter_objective_indicator_change_logging", "Source-correlated changes in valid strategic resource indicator values with overlapping executed scripts", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_objective_reward_learning", "Normalized objective rewards credited to verified GCA Starter executions", "gcastarter_architecture"),
     CapabilityDefinition("gcastarter_gameplay_failure_feedback", "Visible gameplay failure messages correlated with completed executions and applied to CPU action learning", "gcastarter_architecture"),
@@ -93,6 +101,81 @@ _V4_ARCHITECTURAL_CAPABILITIES = {
     "gcav4_policy_stage_execution", "gcav4_selective_perception",
     "gcav4_hierarchical_action_learning", "gcav4_graph_navigation_recovery",
 }
+
+_V9_DIALOGUE_CAPABILITIES = {
+    "gcav4_recovery_dialogue", "gcav4_prompt_preservation", "gcav4_execution_feedback",
+    "gcav4_stagnation_reassessment", "gcav4_failure_memory",
+    "gcav4_policy_validation_feedback", "gcav4_objective_semantics",
+    "gcav4_fresh_visual_grounding",
+}
+
+
+def _v9_dialogue_evidence(kind, payload, capability_id, boundary):
+    state = payload.get("state")
+    submitted = kind == "model.request.created"
+    execution = kind == "gcav4.strategic_execution_feedback"
+    stagnation = kind == "gcav4.strategic_stagnation"
+    if capability_id == "gcav4_policy_validation_feedback":
+        rejected = (kind == "gca_v4.strategy" and state == "completed" and
+            bool(payload.get("object_rejections")))
+        return {"opportunity": rejected, "activation": rejected,
+            "success": submitted and _integer(payload.get("prepared_policy_rejections")) > 0,
+            "error": False}[boundary]
+    if capability_id == "gcav4_objective_semantics":
+        definitions = payload.get("objective_indicators") or ()
+        validated = kind == "model.response" and state == "completed" and any(
+            isinstance(row, Mapping) and row.get("semantic_status") == "rule_grounded"
+            and bool(row.get("reward_semantics")) for row in definitions)
+        typed = kind == "model.response" and state == "completed" and any(
+            isinstance(row, Mapping) and bool(row.get("semantic_status")) for row in definitions)
+        return {"opportunity": typed, "activation": typed, "success": validated,
+            "error": False}[boundary]
+    if capability_id == "gcav4_fresh_visual_grounding":
+        attempted = (kind == "gca_v4.behaviour" and
+            payload.get("visual_localization_attempted") is True)
+        current = attempted and bool(payload.get("source_observation_id")) and (
+            payload.get("player_position_current") is True)
+        return {"opportunity": attempted, "activation": attempted, "success": current,
+            "error": attempted and payload.get("player_position_current") is True
+                and not payload.get("source_observation_id")}[boundary]
+    if capability_id == "gcav4_recovery_dialogue":
+        recovery = payload.get("request_phase") == "recovery"
+        return {
+            "opportunity": kind == "gca_v4.lifecycle_recovery" and state == "selected",
+            "activation": submitted and recovery,
+            "success": kind == "model.response" and recovery and state == "observed_recovery"
+                and payload.get("model_response_received") is True,
+            "error": kind == "gca_v4.strategy" and recovery and state in {"failed", "invalid", "incomplete"},
+        }[boundary]
+    if capability_id == "gcav4_prompt_preservation":
+        compact = payload.get("prompt_compaction") or {}
+        memory = (compact.get("sections") or {}).get("memory") or {}
+        reduced = _integer(compact.get("tokens_before")) > _integer(compact.get("tokens_after"))
+        opportunity = submitted and reduced and _integer(memory.get("notes_before")) > 0
+        return {"opportunity": opportunity, "activation": opportunity,
+            "success": opportunity and 0 < _integer(compact.get("tokens_after")) <= 3000
+                and _integer(memory.get("notes_after")) > 0,
+            "error": kind == "gca_v4.strategy" and state == "failed"
+                and "3000-token budget" in str(payload.get("error") or "")}[boundary]
+    if capability_id == "gcav4_execution_feedback":
+        bound = bool((payload.get("before") or {}).get("observation_id")
+            and (payload.get("after") or {}).get("observation_id") and payload.get("action_id"))
+        verified = payload.get("dispatch_confirmed") is True and (
+            payload.get("input_status") == "completed" or payload.get("distance_change_px") is not None)
+        return {"opportunity": kind == "gca_v4.action_proposed" and payload.get("lifecycle") is False,
+            "activation": execution, "success": execution and bound and verified,
+            "error": execution and not bound}[boundary]
+    if capability_id == "gcav4_stagnation_reassessment":
+        return {"opportunity": execution or kind == "gca_v4.measurement",
+            "activation": stagnation and state == "reassessment_requested",
+            "success": submitted and bool(payload.get("reassessment_evidence_id")) and
+                payload.get("reassessment_evidence_id") == payload.get("prepared_stagnation_id"),
+            "error": kind == "gca_v4.strategy" and bool(payload.get("reassessment_evidence_id"))
+                and state in {"failed", "invalid", "incomplete"}}[boundary]
+    memory = kind == "gcav4.strategic_failure_memory"
+    return {"opportunity": stagnation or memory, "activation": memory,
+        "success": memory and state == "retained" and bool(payload.get("entry_id")),
+        "error": memory and state == "failed"}[boundary]
 
 
 def _v4_architecture_evidence(kind, payload, capability_id, boundary):
@@ -277,6 +360,8 @@ def _enabled(definition: CapabilityDefinition, config: Mapping[str, Any]) -> boo
         visual_behaviours = config.get("gcastarter_architecture") == "target_v4"
         strategic_enabled = config.get("gcastarter_backend") != "cpu"
         prompt_variant = str(config.get("gcav4_strategic_prompt", "v9")).casefold()
+        if definition.capability_id in _V9_DIALOGUE_CAPABILITIES:
+            return visual_behaviours and strategic_enabled and prompt_variant == "v9"
         if definition.capability_id in _V4_ARCHITECTURAL_CAPABILITIES:
             variant = config.get("gcav4_architecture_variant")
             if definition.capability_id == "gcav4_graph_navigation_recovery":
@@ -413,6 +498,8 @@ def _request_type(event: Mapping[str, Any]) -> str:
 def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
     kind = str(event.get("event_type") or "")
     payload = _payload(event)
+    if capability_id in _V9_DIALOGUE_CAPABILITIES:
+        return _v9_dialogue_evidence(kind, payload, capability_id, "success")
     if capability_id in _V4_ARCHITECTURAL_CAPABILITIES:
         return _v4_architecture_evidence(kind, payload, capability_id, "success")
     if capability_id == "gcastarter_named_native_actions":
@@ -734,6 +821,8 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
 
 def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
     kind = str(event.get("event_type") or "")
+    if capability_id in _V9_DIALOGUE_CAPABILITIES:
+        return _v9_dialogue_evidence(kind, _payload(event), capability_id, "activation")
     payload = _payload(event)
     if capability_id in _V4_ARCHITECTURAL_CAPABILITIES:
         return _v4_architecture_evidence(kind, payload, capability_id, "activation")
@@ -907,6 +996,8 @@ def _activation(event: Mapping[str, Any], capability_id: str) -> bool:
 def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators: set[str]) -> bool:
     kind = str(event.get("event_type") or "")
     payload = _payload(event)
+    if capability_id in _V9_DIALOGUE_CAPABILITIES:
+        return _v9_dialogue_evidence(kind, payload, capability_id, "opportunity")
     if capability_id in _V4_ARCHITECTURAL_CAPABILITIES:
         return _v4_architecture_evidence(kind, payload, capability_id, "opportunity")
     if capability_id == "gcastarter_named_native_actions":
@@ -1074,6 +1165,8 @@ def _opportunity(event: Mapping[str, Any], capability_id: str, active_indicators
 def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
     kind = str(event.get("event_type") or "").casefold()
     payload = _payload(event)
+    if capability_id in _V9_DIALOGUE_CAPABILITIES:
+        return _v9_dialogue_evidence(kind, payload, capability_id, "error")
     if capability_id in _V4_ARCHITECTURAL_CAPABILITIES:
         return _v4_architecture_evidence(kind, payload, capability_id, "error")
     if capability_id == "gcastarter_training_memory_consolidation":

@@ -128,9 +128,11 @@ class GcaV4Policy(GcaV4GameplayMixin):
                 LOGGER.exception("Previous GCA V4 episode finalization failed; activating after cleanup")
         self._reset_episode_state()
         self._context = context
-        from .strategic_memory import load_memory
+        from .strategic_memory import game_memory_scope, load_memory
+        self._game_memory_scope = game_memory_scope(context)
         self._persistent_memory = ("" if self._learning_ablation == "E07" else
-            await asyncio.to_thread(load_memory, self._memory_path))
+            await asyncio.to_thread(load_memory, self._memory_path,
+                game_scope=self._game_memory_scope))
         self._episode_memory = []
         self._confirmed_lesson_provenance = []
         self._memory_consolidated = False
@@ -162,6 +164,9 @@ class GcaV4Policy(GcaV4GameplayMixin):
         mouse_buttons = getattr(controls, "mouse_buttons", ("left", "middle", "right"))
         self._gameplay_mouse_buttons = ({"left", "middle", "right"} & set(mouse_buttons or ())
             if self._allow_mouse else set())
+        lifecycle_clicks = getattr(controls, "allow_lifecycle_clicks", None)
+        self._allow_lifecycle_clicks = ("left" in self._gameplay_mouse_buttons
+            if lifecycle_clicks is None else bool(lifecycle_clicks))
         discrete_movement = bool(re.search(
             r"\b(?:one|a\s+single|single)\s+(?:grid\s+)?step\s+per\s+press\b|"
             r"\bpresses?\s+(?:made\s+)?while\s+.{1,80}\b(?:ignored|dropped)\b",
@@ -277,9 +282,14 @@ class GcaV4Policy(GcaV4GameplayMixin):
             next((proof.get("verified_content") for proof in
                 self._confirmed_lesson_provenance if proof.get("entry_id") == row.get("id")),
                 None) == row.get("content")]
+        scope = getattr(self, "_game_memory_scope", "")
+        if scope:
+            lessons.extend(f"[game:{scope}] FAILURES: {row['content']}" for row in self._episode_memory
+                if row["category"] == "FAILURES" and row["content"] ==
+                self._verified_failure_lessons.get(row["id"]))
         if not lessons:
             return
-        from .strategic_memory import add_transferable_lessons
+        from .strategic_memory import add_transferable_lessons, load_memory
         prompt_module = prompt_v8 if self.strategic_prompt_variant == "v8" else prompt_v9
         system_prompt = prompt_module.SYSTEM.format(max_words=self._strategic_max_words)
         self._emit_debug_event("gcastarter.strategic_memory",
@@ -292,7 +302,8 @@ class GcaV4Policy(GcaV4GameplayMixin):
                 {"status": "failed", "error_type": type(exc).__name__})
             raise
         self._memory_consolidated = True
-        self._persistent_memory = str(result.get("memory", ""))
+        self._persistent_memory = await asyncio.to_thread(load_memory, self._memory_path,
+            game_scope=scope)
         added = len(result.get("added_lessons", ()))
         self._emit_debug_event("gcastarter.strategic_memory",
             {"status": "updated" if added else "no_new_knowledge",
@@ -333,4 +344,9 @@ class GcaV4Policy(GcaV4GameplayMixin):
         self.strategy.harvest(self, observation)
 
     def _publish_strategic_scheduler_snapshot(self, observation, *, active_gameplay):
-        self.strategy.publish(self, observation, active=active_gameplay)
+        recovery = (self._strategic_recovery_evidence
+            if self.strategic_prompt_variant == "v9" else None)
+        if recovery is None:
+            self.strategy.publish(self, observation, active=active_gameplay)
+        else:
+            self.strategy.publish(self, observation, active=active_gameplay, recovery=recovery)

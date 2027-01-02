@@ -57,6 +57,11 @@ flowchart TD
 
 Lifecycle recognition determines whether gameplay or recovery owns the controls. The public gameplay controls establish the authoritative action pool, including applicable keyboard and mouse inputs, combinations and intentional waiting. Strategic policy updates determine how these controls are interpreted and prioritized while preserving their availability. Lifecycle-only controls are managed by lifecycle recovery.
 
+During prolonged recovery, the strategic scheduler may request a visual assessment
+with current screenshots and lifecycle evidence. Recovery assessments can inform
+later recovery dialogue. The CPU retains input ownership, and the recovery
+exchange leaves gameplay policy, measurements and rewards unchanged.
+
 During gameplay, spatial and non-spatial capabilities propose or evaluate applicable native actions. One CPU action selection mechanism arbitrates among strategic intent, action feasibility, learned effectiveness and UCB exploration. The final action is dispatched through GGA and associated with its originating observation and execution feedback.
 
 The strategic scheduler consumes published observation snapshots on its own cadence, with a configurable initial wait and one in-flight request. The strategic path prepares requests and validates responses. The CPU applies validated updates at observation boundaries while retaining tracking and learning state. CPU action selection continues during inference. Confirmed lifecycle transitions establish context boundaries for observations, measurements, policy applicability and action feedback.
@@ -82,6 +87,9 @@ Object classes retain their semantic identities independently of visual descript
 The episode context contains game identity, public rules and available controls. Dynamic requests contain current strategy, recent measurements, execution feedback and relevant memory, with chronological screenshots attached separately.
 
 Episode memory retains relevant knowledge within its budget. Persistent strategic memory supplies reusable lessons across episodes; training configuration permits consolidation of lessons supported by verified outcomes. Feedback distinguishes observations, hypotheses and confirmed outcomes so that the LLM can evaluate and revise the current policy.
+
+Failed tactics retain their observed context and consequences through episode
+recovery. Training can retain verified failure lessons for the same game.
 
 ## 5. CPU perception
 
@@ -136,6 +144,10 @@ Execution feedback maintains three distinct levels of evidence:
 | Objective achievement | Establish progress toward scoring or other relevant measurable objectives |
 
 Verified short-term effects support action learning. Longer measurement intervals support evaluation of the gameplay policy or tactic; ambiguous intervals remain distinct from causally verified individual action outcomes. Visual novelty and geometric progress provide supporting evidence of exploration or behaviour effectiveness, while score and verified objective effects establish gameplay effectiveness.
+
+Repeated unsuccessful execution against the same objective and sustained measured
+lack of progress can trigger a strategic reassessment. Feedback binds the attempts
+and their consequences to the observations that support them.
 
 One reward and learning authority maintains action statistics and applies source-bound evidence with consistent action identities and attribution semantics. The last valid score is retained when a current measurement is unreadable, subject to confirmed context boundaries.
 

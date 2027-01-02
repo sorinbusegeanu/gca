@@ -105,9 +105,10 @@ def _word_count(text: str) -> int:
     return len(text.split())
 
 
-def confirmed_lesson_entry_ids(memory: Any, provenance: Any) -> set[str]:
+def confirmed_lesson_entry_ids(memory: Any, provenance: Any, *, enforce_budget=True) -> set[str]:
     """Return entries matching internally recorded completed-action proof."""
-    entries = {entry["id"]: entry for entry in validate_episode_memory(memory)}
+    entries = {entry["id"]: entry for entry in
+        validate_episode_memory(memory, enforce_budget=enforce_budget)}
     confirmed: set[str] = set()
     for proof in provenance if isinstance(provenance, (list, tuple)) else ():
         if not isinstance(proof, Mapping):
@@ -212,14 +213,15 @@ def _validated_entry(value: Any) -> dict[str, str]:
     return {"id": entry_id, "category": category, "content": " ".join(content.split())}
 
 
-def validate_episode_memory(memory: Any) -> list[dict[str, str]]:
+def validate_episode_memory(memory: Any, *, enforce_budget=True) -> list[dict[str, str]]:
     if not isinstance(memory, (list, tuple)):
         raise ValueError("episode memory must be an array")
     entries = [_validated_entry(item) for item in memory]
     ids = [entry["id"] for entry in entries]
     if len(ids) != len(set(ids)):
         raise ValueError("episode memory IDs must be unique")
-    _validate_budgets(entries)
+    if enforce_budget:
+        _validate_budgets(entries)
     return entries
 
 

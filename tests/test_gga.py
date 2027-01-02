@@ -398,7 +398,7 @@ def test_benchmark_defaults_to_gga_starter_and_exposes_other_suites() -> None:
     assert defaults.llm_img == 4
     from gca.gga_benchmark import resolve_registered_version
     assert resolve_registered_version(defaults.agent, defaults.benchmark_version) == \
-        "V4.5.144-GCA-Starter"
+        "V4.5.149-GCA-Starter"
     args = parser().parse_args(["--suite", "gga-practice", "--duration-s", "5", "--runs", "2"])
     assert args.duration_s == 5
     assert args.runs == 2
@@ -624,7 +624,8 @@ def test_v4_trace_metrics_are_derived_from_persisted_events(tmp_path):
 
     trace = tmp_path / "trace.jsonl"
     events = [
-        {"event_type": "gcav4.cpu_pipeline_timing", "payload": {"elapsed_ms": 84.0}},
+        {"event_type": "gcav4.cpu_pipeline_timing", "payload": {"elapsed_ms": 80.0}},
+        {"event_type": "gcav4.cpu_pipeline_timing", "payload": {"elapsed_ms": 88.0}},
         {"event_type": "gca_v4.behaviour", "payload": {"state": "exploring",
             "source_observation_id": "obs-1", "localization_eligible": True,
             "player_located": True}},
@@ -653,6 +654,8 @@ def test_v4_trace_metrics_are_derived_from_persisted_events(tmp_path):
 
     assert _v4_trace_metrics(trace) == {
         "p00_cpu_pipeline_latency_mean_ms": 84.0,
+        "p00_cpu_pipeline_latency_p50_ms": 84.0,
+        "p00_cpu_pipeline_latency_p95_ms": 87.6,
         "player_localization_rate": 50.0,
         "obsolete_strategic_responses": 50.0,
         "applied_numerical_score_measurements": 1,
@@ -706,13 +709,16 @@ def test_v4_trace_metrics_counts_unique_achievements_across_channels(tmp_path):
     assert v4_trace_metrics(trace)["confirmed_objective_achievements"] == 5
 
 
-def test_v4_console_table_includes_p00_and_aggregates_available_game_means():
-    from gca.gga_benchmark import _format_v4_console_table
+def test_v4_console_prints_latency_distributions_and_available_game_means(capsys):
+    from gca.benchmark_console import print_v4_console_summary
 
     runs = [{"games": [
         {"game_id": "alpha", "raw_score": 100, "normalized_score": 0.5,
+         "model_response_latency_s": [1.0, 2.0, 9.0],
          "v4_console_metrics": {"player_localization_rate": 50.0,
              "p00_cpu_pipeline_latency_mean_ms": 84.0,
+             "p00_cpu_pipeline_latency_p50_ms": 80.0,
+             "p00_cpu_pipeline_latency_p95_ms": 114.0,
              "obsolete_strategic_responses": 50.0,
              "applied_numerical_score_measurements": 2,
              "confirmed_objective_achievements": 1, "movement_away_outcomes": 2}},
@@ -724,13 +730,19 @@ def test_v4_console_table_includes_p00_and_aggregates_available_game_means():
              "confirmed_objective_achievements": 0, "movement_away_outcomes": 0}},
     ]}]
 
-    table = _format_v4_console_table(runs, ["alpha", "beta"])
+    print_v4_console_summary(runs, ["alpha", "beta"])
+    table = capsys.readouterr().out
 
     assert table.splitlines()[0] == "| Metric | alpha | beta | Average |"
-    assert len(table.splitlines()) == 10
+    assert len(table.splitlines()) == 15
     assert "| Raw gameplay score | 100 | N/A | 100 |" in table
     assert "| Normalized score | 0.500 | 0.300 | 0.400 |" in table
     assert "| P00 CPU pipeline latency mean (ms) | 84 | 120 | 102 |" in table
+    assert "| P00 CPU pipeline latency p50 (ms) | 80 | N/A | 80 |" in table
+    assert "| P00 CPU pipeline latency p95 (ms) | 114 | N/A | 114 |" in table
+    assert "| LLM response latency mean (s) | 4 | N/A | 4 |" in table
+    assert "| LLM response latency p50 (s) | 2 | N/A | 2 |" in table
+    assert "| LLM response latency p95 (s) | 9 | N/A | 9 |" in table
     assert "| Player localization rate (%) | 50.0% | 100.0% | 75.0% |" in table
     assert "| Applied numerical score measurements | 2 | 0 | 1 |" in table
 

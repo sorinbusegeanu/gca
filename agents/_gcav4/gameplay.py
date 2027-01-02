@@ -5,6 +5,7 @@ import asyncio
 import copy
 import csv
 from collections import deque
+from hashlib import blake2b
 import io
 import json
 import math
@@ -20,7 +21,7 @@ from PIL import Image, ImageOps
 from harnesses.actions import ActionPlan
 from harnesses.base import Decision
 from agents._gcav4.visuals import ObservationFrame
-from agents._gcav4.behaviour import _component_id
+from agents._gcav4.behaviour import DESCRIPTOR_CONFIDENCE_MIN, _component_id
 from agents._gcav4.cpu import ActionCandidate, normalize_scores
 from agents._gcav4.start_restart import StartRestart, _classify_lifecycle, _ground_ocr_button_labels_in_visual_rectangles
 
@@ -87,6 +88,8 @@ class GcaV4GameplayMixin:
         self._score_context_generation = 0
         self._context_interruption_latched = False
         self._recovery_active_since_s = None
+        self._strategic_recovery_since_s = None
+        self._strategic_recovery_evidence = None
         self._last_score = None
         self._last_measurements = None
         self._last_measurement_source_timestamp_s = None
@@ -98,6 +101,12 @@ class GcaV4GameplayMixin:
         self._action_history = deque()
         self._action_records = {}
         self._pending_lifecycle_evidence = deque(maxlen=128)
+        self._strategic_executions = deque(maxlen=32)
+        self._strategic_measurement_windows = deque(maxlen=4)
+        self._strategic_stagnation = None
+        self._strategic_reassessment_pending = None
+        self._strategic_progress_at_s = None
+        self._verified_failure_lessons = {}
         self._lifecycle_observed_action_ids = set()
         self._processed_measurement_ids = deque(maxlen=128)
         self._processed_measurement_id_set = set()
@@ -327,6 +336,10 @@ class GcaV4GameplayMixin:
             self._emit_lifecycle_ocr_terminal(source, "failed",
                 error=f"{type(exc).__name__}: {exc}"[:250])
 
+    def _empty_observation_decision(self):
+        self.strategy.suspend_publication()
+        return self._decision(None, "empty_observation")
+
     async def _decide_native(self, observation):
         decision_started_at = time.perf_counter()
         timing_enabled = bool(self.debug_dump_enabled or self._trace_writer is not None)
@@ -342,10 +355,10 @@ class GcaV4GameplayMixin:
             if image is None and observation.screenshot_path:
                 image = observation.screenshot_path.read_bytes()
         except Exception:
-            return self._decision(None, "empty_observation")
+            return self._empty_observation_decision()
         image = bytes(image or b"")
         if not image:
-            return self._decision(None, "empty_observation")
+            return self._empty_observation_decision()
         if (self.debug_dump_enabled and self.debug_dump_writer is not None and
                 not isinstance(getattr(observation, "image_bytes", None),
                     (bytes, bytearray))):
@@ -365,7 +378,7 @@ class GcaV4GameplayMixin:
         except Exception:
             _record_operation_duration(self._step3_operation_timings,
                 "screenshot_decode_ms", decode_started_at)
-            return self._decision(None, "empty_observation")
+            return self._empty_observation_decision()
         _record_operation_duration(self._step3_operation_timings,
             "screenshot_decode_ms", decode_started_at)
         self._game_info["width"], self._game_info["height"] = self._viewport
@@ -388,7 +401,7 @@ class GcaV4GameplayMixin:
             allowed_keys=tuple(self._allowed_keys),
             lifecycle_keys=tuple(self._lifecycle_keys),
             start_keys=tuple(self._start_keys), restart_keys=tuple(self._restart_keys),
-            allow_mouse="left" in self._gameplay_mouse_buttons,
+            allow_mouse=self._allow_lifecycle_clicks,
             previous_execution_status=physical,
             previous_execution_attempt_id=(previous.get("attempt_id")
                 if isinstance(previous, Mapping) else None),
@@ -533,6 +546,8 @@ class GcaV4GameplayMixin:
             (getattr(lifecycle, "active_observation_id", None) in {None, source_id}))
         strategic_active = self._stable_strategic_gameplay(
             lifecycle, active, source_id, float(observation.t))
+        self._record_strategic_lifecycle(lifecycle, strategic_active, source_id,
+            float(observation.t), physical)
         if lifecycle.action is not None:
             self._harvest_strategic_response(observation)
             self._emit_debug_event("gca_v4.lifecycle_recovery", {"state": "selected",
@@ -556,6 +571,8 @@ class GcaV4GameplayMixin:
             return self._decision(None, "lifecycle_wait")
 
         if strategic_active and self.client is not None:
+            if (self.strategy.latest_lifecycle_snapshot or {}).get("recovery"):
+                self.strategy.suspend_publication(require_next_sample=True)
             await asyncio.sleep(0)
         cpu_observation = type("CpuObservation", (), {"image": image, "decoded_frame": frame,
             "elapsed_s": float(observation.t), "info": {**self._game_info,
@@ -580,10 +597,13 @@ class GcaV4GameplayMixin:
             self._emit_debug_event("gcav4.perception_stage_detail", {
                 **getattr(self.behaviour, "last_detection_metrics", {}),
                 "source_observation_id": source_id})
+        if active:
+            self._record_strategic_execution(previous, outcome, source_id)
         request = getattr(self.strategy, "source", None)
         measurement_started = getattr(self.behaviour,
             "strategic_measurement_started", None)
-        if isinstance(request, Mapping) and request.get("request_sent") and callable(measurement_started):
+        if (isinstance(request, Mapping) and request.get("request_sent") and
+                request.get("request_phase") != "recovery" and callable(measurement_started)):
             measurement_started(request.get("request_id"),
                 request.get("source_timestamp_s", float(observation.t)),
                 self._strategic_inference_timeout_s)
@@ -686,6 +706,14 @@ class GcaV4GameplayMixin:
                 "action": native, "arm": chosen_arm, "lifecycle": False}
             self.behaviour.dispatched(step, kinds, action_id=action_id,
                 targets=selection["targets"], named_action_names=named_action_names)
+            stage = self.behaviour.behaviour_sequence_index
+            if stage < len(self.behaviour.behaviour_sequence_state):
+                stage_state = self.behaviour.behaviour_sequence_state[stage]
+                if stage_state.get("last_action_id") == action_id:
+                    record = self._action_records[action_id]
+                    record["stage_id"] = stage_state["id"]
+                    stage_definition = self.behaviour.strategy["behaviour_sequence"][stage]
+                    record["start_conditions"] = copy.deepcopy(stage_definition.get("start_conditions", ()))
             movement_selected = bool(self.behaviour.movement_keys(step))
             if selection.get("targets") and movement_selected:
                 navigation = selection.get("navigation", {})
@@ -695,7 +723,7 @@ class GcaV4GameplayMixin:
                     "navigation_route_cells": len(navigation.get("route", ())),
                     "planned_control_keys": list(navigation.get("keys") or ()),
                     "selected_control_keys": list(self.behaviour.movement_keys(step)),
-                    "target_id": selection["targets"][0][2].id,
+                    "target_id": _component_id(selection["targets"][0][2]),
                     "action_id": action_id, "source_observation_id": source_id})
         else:
             self._last_native_action = None
@@ -725,6 +753,10 @@ class GcaV4GameplayMixin:
             "player_located": self.behaviour.player is not None,
             "localization_eligible": bool(active),
             "localization_source": self.behaviour.localization_source,
+            "visual_localization_attempted": bool(active and
+                (self.behaviour.strategy or {}).get("player", {}).get("mode") == "visual"),
+            "player_position_current": self.behaviour._current_localization(self.behaviour.player),
+            "localization_rejection": self.behaviour.localization_rejection,
             "target_located": bool(targets),
             "targets": [{"kind": kind, "id": _component_id(obj), "point": obj.point,
                          "priority": priority}
@@ -758,14 +790,33 @@ class GcaV4GameplayMixin:
         record = {"action_id": key, "execution_id": key, "action": dict(action or {}),
             "proposed_arm": arm, "action_signature": signature, "learning_identity": identity,
             "target_ids": tuple(dict.fromkeys(_component_id(row[2]) for row in targets)),
+            "stage_id": stage_id,
+            "score_generation": self._score_context_generation,
             "policy": (self.behaviour.strategy or {}).get("gameplay_policy", ""),
             "policy_id": (self.behaviour.strategy or {}).get("policy_id"),
+            "tactic_id": (self.behaviour.strategy or {}).get("tactic_id"),
             "arm": arm, "step": step, "started_at_s": float(started_at_s),
             "source_observation_id": source_observation_id,
             "duration_ms": float((action or {}).get("duration_ms", 200)),
             "measurement_processed": False,
             "execution_evidence_received": False,
             "status": "pending", "completed_at_s": None, "lifecycle": lifecycle}
+        if not lifecycle and step is not None:
+            action = record["action"]
+            selected = getattr(self.behaviour, "selected_target", None)
+            primary = next((row for row in targets if selected and
+                (row[0], row[2].semantic_class_id or row[1], _component_id(row[2])) == selected),
+                targets[0] if targets else None)
+            target = primary[2] if primary else None
+            pointer = (action.get("x"), action.get("y"))
+            clicked = [row[2] for row in targets if action.get("buttons") and
+                all(isinstance(value, (int, float)) for value in pointer) and
+                math.dist(pointer, row[2].point) <= 2]
+            record["interaction_target_id"] = _component_id(clicked[0]) if len(clicked) == 1 else None
+            record["feedback_target"] = ((_component_id(target), target.semantic_class_id,
+                primary[0]) if target is not None else (None, None, None))
+            record["feedback_origin"] = self._strategic_geometry(source_observation_id, target)
+            record["feedback_generation"] = self._score_context_generation
         self._action_history.append(record)
         self._action_records[key] = record
         self._evict_action_records()
@@ -775,6 +826,285 @@ class GcaV4GameplayMixin:
             "source_observation_id": source_observation_id,
             "lifecycle": bool(lifecycle)})
         return record
+
+    def _strategic_geometry(self, observation_id, target):
+        player = self.behaviour.player
+        player_point = (list(player.point) if player is not None and
+            player.confidence >= DESCRIPTOR_CONFIDENCE_MIN else None)
+        target_point = (list(target.point) if target is not None and
+            target.confidence >= DESCRIPTOR_CONFIDENCE_MIN else None)
+        return {"observation_id": observation_id, "viewport": list(self.behaviour.viewport),
+            "player_px": player_point, "target_px": target_point,
+            "distance_px": round(math.dist(player_point, target_point), 2)
+            if player_point is not None and target_point is not None else None}
+
+    def _record_strategic_execution(self, previous, outcome, observation_id):
+        if not isinstance(previous, Mapping):
+            return None
+        record = self._action_records.get(previous.get("attempt_id"))
+        if not record or record.get("feedback_generation") != self._score_context_generation:
+            return None
+        status = record["status"]
+        if status == "pending" or (record.get("feedback_recorded") and not outcome):
+            return None
+        outcome = outcome or {}
+        target_id, class_id, behaviour = record["feedback_target"]
+        target = next((obj for kind, _, objects, _ in self.behaviour.visible
+            for obj in objects if target_id is not None and kind == behaviour
+            and _component_id(obj) == target_id and obj.semantic_class_id == class_id), None)
+        before = record["feedback_origin"]
+        after = self._strategic_geometry(observation_id, target)
+        comparable = (before["viewport"] == after["viewport"] and
+            outcome.get("movement_status") != "unreliable_localization" and
+            bool(outcome) and observation_id != before["observation_id"])
+        child = next((row for row in outcome.get("outcomes", ()) if target_id is not None and
+            row.get("target_id") == target_id and row.get("behaviour", behaviour) == behaviour
+            and row.get("class_id", class_id) == class_id), {})
+        if status == "completed" and not record.get("dispatch_confirmed"):
+            status = "unavailable"
+        execution = record.get("execution_event") or {}
+        reason = (execution.get("error") or execution.get("reason")) if status != "completed" else None
+        if status == "unavailable" and not reason:
+            reason = "matching_execution_evidence_unavailable"
+        navigation = child.get("outcome")
+        if not reason and navigation in {"blocked_movement", "movement_away", "no_progress", "target_lost"}:
+            reason = navigation
+        if not reason and outcome.get("movement_status") == "unreliable_localization":
+            reason = "unreliable_localization"
+        displacement = ([round(end - start, 2)
+            for start, end in zip(before["player_px"], after["player_px"])]
+            if comparable and before["player_px"] and after["player_px"] else None)
+        direction = (None if displacement is None else
+            [negative if delta < 0 else positive
+                for delta, negative, positive in zip(displacement, ("left", "up"), ("right", "down"))
+                if delta != 0])
+        reported_action = record.get("accepted_action") or record["action"]
+        signature = record.get("actual_action_signature")
+        if signature and status == "completed":
+            reported_action = {"action": signature[0], "keys": list(signature[1]),
+                "buttons": list(signature[2])}
+        report = {"action_id": record["action_id"], "stage_id": record.get("stage_id"),
+            "observed_at_s": self._last_observation_time,
+            "policy_id": record.get("policy_id"), "tactic_id": record.get("tactic_id"),
+            "target_id": target_id, "class_id": class_id,
+            "interaction_target_id": record.get("interaction_target_id"),
+            "behaviour": behaviour, "action": reported_action, "input_status": status,
+            "actual_action_signature": signature,
+            "dispatch_confirmed": bool(record.get("dispatch_confirmed")),
+            "navigation_outcome": navigation, "movement_status": outcome.get("movement_status"),
+            "objective_achieved": True if child.get("achievement_confirmed") else None,
+            "failure_reason": str(reason)[:180] if reason else None,
+            "before": before, "after": after, "distance_basis": "center_to_center",
+            "distance_change_px": round(after["distance_px"] - before["distance_px"], 2)
+                if comparable and None not in (before["distance_px"], after["distance_px"]) else None,
+            "player_displacement_px": displacement, "movement_direction": direction}
+        record["feedback_recorded"] = True
+        self._strategic_executions = deque((row for row in self._strategic_executions
+            if row["action_id"] != report["action_id"]), maxlen=self._strategic_executions.maxlen)
+        self._strategic_executions.append(report)
+        self._emit_debug_event("gcav4.strategic_execution_feedback", report)
+        self._assess_strategic_execution(report)
+        return report
+
+    def _clear_strategic_stagnation(self):
+        self._strategic_stagnation = None
+        self._strategic_reassessment_pending = None
+        self._strategic_measurement_windows.clear()
+
+    @staticmethod
+    def _execution_objective(report):
+        return (report.get("tactic_id") or report.get("policy_id"),
+            *(report.get(key) for key in ("stage_id", "behaviour", "class_id", "target_id")))
+
+    def _request_strategic_reassessment(self, report):
+        self._retain_strategic_failure(report)
+        previous = self._strategic_stagnation
+        if (previous and previous["objective"] == report["objective"] and
+                previous["reason"] == report["reason"]):
+            self._strategic_stagnation = {**report, "evidence_id": previous["evidence_id"]}
+            return
+        self._strategic_stagnation = {**report,
+            "evidence_id": str(report["attempted_actions"][0]["action_id"])}
+        self._strategic_reassessment_pending = self._strategic_stagnation["evidence_id"]
+        self._emit_debug_event("gcav4.strategic_stagnation", {
+            "state": "reassessment_requested", **self._strategic_stagnation})
+
+    def _retain_strategic_failure(self, report):
+        from .episode_memory import apply_memory_updates_compacted
+
+        _, stage, behaviour, class_id, _ = report["objective"]
+        reason = report["reason"]
+        key = f"{stage}:{behaviour}:{class_id}:{reason}"
+        entry_id = "failure-" + blake2b(key.encode(), digest_size=8).hexdigest()
+        attempts = report["attempted_actions"]
+        actions = sorted({str(value) for row in attempts
+            for field in ("keys", "buttons") for value in row["action"].get(field, ())})
+        context = " ".join(str(part) for part in (stage, behaviour, class_id) if part)[:100]
+        tactic = ", ".join(actions[:8])[:80] or "native input"
+        if report.get("failure_unit") == "measurement_windows":
+            consequences = report["consequences"]
+            visible = "; ".join(consequences.get("visible_failures", ()))[:140]
+            indicator = consequences.get("unchanged_indicator")
+            observation = visible or f"measured {indicator or 'objective'} stayed unchanged"
+            if consequences.get("scope") == "ambiguous_policy_interval":
+                context = "an interval with uncertain tactic attribution"
+            lesson = (f"During {context or 'the current policy'}, {tactic} coincided with "
+                f"{observation} across {report['failure_count']} measurement windows.")
+        else:
+            outcomes = sorted({row.get("outcome") or "input failure" for row in attempts})
+            observation = ", ".join(outcome.replace("_", " ") for outcome in outcomes)
+            lesson = (f"For {context or 'the current objective'}, {tactic} produced "
+                f"{observation} over {report['failure_count']} attempts.")
+        common = {"category": "FAILURES", "content": lesson}
+        update = ({"op": "UPDATE", "entry_id": entry_id, **common}
+            if any(row["id"] == entry_id for row in self._episode_memory)
+            else {"op": "ADD", "id": entry_id, **common})
+        try:
+            self._episode_memory, _ = apply_memory_updates_compacted(
+                self._episode_memory, [update], strategic_objective=self._gameplay_plan,
+                evidence_entry_ids={entry_id, *self._verified_failure_lessons})
+        except (TypeError, ValueError, KeyError) as error:
+            self._emit_debug_event("gcav4.strategic_failure_memory", {
+                "state": "failed", "entry_id": entry_id, "error": str(error)[:180]})
+            return
+        verified_ids = {row["action_id"] for row in attempts
+            if row.get("input_status") == "completed" and row.get("outcome") in
+            {"movement_away", "blocked_movement", "no_progress"}}
+        if len(verified_ids) >= 2:
+            self._verified_failure_lessons[entry_id] = lesson
+        retained = {row["id"]: row["content"] for row in self._episode_memory}
+        self._verified_failure_lessons = {key: value for key, value in
+            self._verified_failure_lessons.items() if retained.get(key) == value}
+        self._emit_debug_event("gcav4.strategic_failure_memory", {
+            "state": "retained" if entry_id in retained else "omitted",
+            "entry_id": entry_id, "operation": update["op"], "verified_actions": len(verified_ids),
+            "source_observation_id": report["source_observation_id"]})
+
+    def _assess_strategic_execution(self, report):
+        if report["input_status"] not in {"completed", "failed"}:
+            return
+        objective = self._execution_objective(report)
+        if not any(objective[1:]):
+            return
+        progress = {"distance_improved", "reached", "collection_confirmed", "interaction_completed"}
+        if report["objective_achieved"] is True or (
+                report["input_status"] == "completed" and report["navigation_outcome"] in progress):
+            if (self._strategic_stagnation and self._strategic_stagnation["objective"] == objective
+                    and self._strategic_stagnation["reason"] != "sustained_no_objective_progress"):
+                self._clear_strategic_stagnation()
+            return
+        failures = {"blocked_movement", "movement_away", "no_progress"}
+        attempts = {}
+        for row in reversed(self._strategic_executions):
+            if (self._strategic_progress_at_s is not None and
+                    row.get("observed_at_s", 0) <= self._strategic_progress_at_s):
+                break
+            if self._execution_objective(row) != objective:
+                continue
+            if row["objective_achieved"] is True or row["navigation_outcome"] in progress:
+                break
+            if (row["input_status"] == "failed" or row["objective_achieved"] is False or
+                    row["input_status"] == "completed" and row["navigation_outcome"] in failures):
+                attempts.setdefault(row["action_id"], row)
+        away = sum(row["navigation_outcome"] == "movement_away" for row in attempts.values())
+        if len(attempts) >= 2:
+            self._request_strategic_reassessment({
+                "objective": objective, "stage_id": report["stage_id"],
+                "reason": "repeated_movement_away" if away >= 2 else "repeated_unsuccessful_actions",
+                "failure_count": len(attempts),
+                "attempted_actions": [{"action_id": row["action_id"], "action": row["action"],
+                    "input_status": row["input_status"], "outcome": row["navigation_outcome"],
+                    "distance_change_px": row["distance_change_px"]}
+                    for row in list(attempts.values())[:4]],
+                "source_observation_id": report["after"]["observation_id"]})
+
+    def _assess_strategic_measurement(self, measurements, target_feedback, policy_id):
+        if not policy_id:
+            return
+        score_delta = measurements.get("score_delta")
+        scoped = measurements.get("policy_feedback", {})
+        policies = {row["id"] for row in scoped.get("policies", ())}
+        same_policy = policies == {policy_id}
+        if policy_id not in policies:
+            return
+        strategy = self.behaviour.strategy or {}
+        goals = {condition.get("indicator") for stage in strategy.get("behaviour_sequence", ())
+            for condition in stage.get("success_conditions", ())
+            if condition.get("kind") == "objective_progress"}
+        indicators = {}
+        for name, row in measurements.get("indicator_evidence", {}).items():
+            semantics = row.get("reward_semantics") or {}
+            interval_ids = measurements.get("attributed_action_ids_by_indicator", {}).get(name) or ()
+            if (name not in goals or semantics.get("direction") not in {"increase", "decrease"}
+                    or not interval_ids):
+                continue
+            progress = self.explorer._objective_progress(
+                row.get("previous_value"), row.get("current_value"), semantics)
+            if progress is not None:
+                indicators[name] = (progress, row.get("measurement_interval"), interval_ids)
+        if (same_policy and (score_delta is not None and score_delta > 0 or
+                any(item[0] > 0 for item in indicators.values())) or
+                any(row.get("achievement_confirmed") and
+                    (self._action_records.get(row.get("action_id")) or {}).get("policy_id") == policy_id
+                    for row in target_feedback)):
+            observed_at = measurements.get("measurement_source_timestamp_s")
+            if isinstance(observed_at, (int, float)):
+                self._strategic_progress_at_s = max(
+                    self._strategic_progress_at_s or float("-inf"), observed_at)
+            self._clear_strategic_stagnation()
+            return
+        metric = ("score", measurements.get("measurement_interval_s"),
+            measurements.get("attributed_action_ids", ())) if score_delta == 0 else next((
+                (name, interval, ids) for name, (progress, interval, ids) in sorted(indicators.items())
+                if progress == 0 and interval), (None, None, ()))
+        indicator_name, interval, metric_actions = metric
+        action_ids = (*metric_actions, *measurements.get("failure_action_ids", ()))
+        actions = [self._action_records.get(action_id) for action_id in dict.fromkeys(action_ids)]
+        actions = [row for row in actions if row and row.get("policy_id") == policy_id
+            and row.get("status") == "completed" and row.get("dispatch_confirmed")
+            and row.get("action", {}).get("action") != "wait"]
+        source_id = measurements.get("source_observation_id")
+        visible_failures = set(measurements.get("gameplay_failures", ()))
+        if not source_id or not (actions or visible_failures) or any(row["source"] == source_id
+                for row in self._strategic_measurement_windows):
+            return
+        start, end = interval or (None, None)
+        window = {"source": source_id, "policy_id": policy_id, "visible_failures": visible_failures,
+            "interval": (start, end), "indicator": indicator_name,
+            "has_zero_delta": indicator_name is not None and same_policy and any(
+                row["action_id"] in metric_actions for row in actions),
+            "ambiguous_policy": not same_policy,
+            "actions": [{"action_id": row["action_id"],
+                "action": row.get("accepted_action") or row["action"],
+                "stage_id": row.get("stage_id")} for row in actions]}
+        previous = self._strategic_measurement_windows[-1] if self._strategic_measurement_windows else None
+        self._strategic_measurement_windows.append(window)
+        if previous is None or previous["policy_id"] != policy_id:
+            return
+        repeated = sorted(previous["visible_failures"] & visible_failures)
+        first, boundary = previous["interval"]
+        sustained = (window["has_zero_delta"] and previous["has_zero_delta"]
+            and previous["indicator"] == indicator_name
+            and None not in (first, boundary, start, end) and boundary == start and
+            end - first >= self._strategic_interval_s * 2 - 1e-9)
+        if not (repeated or sustained):
+            return
+        attempts = list({row["action_id"]: row for row in previous["actions"] + window["actions"]}.values())
+        if not attempts:
+            return
+        stage_ids = {row["stage_id"] for row in attempts}
+        stage_id = next(iter(stage_ids)) if len(stage_ids) == 1 else None
+        self._request_strategic_reassessment({
+            "objective": (policy_id, stage_id, None, None, None), "stage_id": stage_id,
+            "reason": "repeated_visible_failure" if repeated else "sustained_no_objective_progress",
+            "failure_count": 2, "failure_unit": "measurement_windows",
+            "attempted_actions": attempts[-4:], "source_observation_id": source_id,
+            "consequences": {"score_change": score_delta, "visible_failures": repeated[:2],
+                "unchanged_indicator": indicator_name if sustained else None,
+                "source_observations": [previous["source"], source_id],
+                "scope": ("ambiguous_policy_interval" if any(
+                    entry["ambiguous_policy"] or not entry["actions"] for entry in (previous, window))
+                    else "policy_interval")}})
 
     def _resolve_action_feedback(self, previous, physical, now_s, action_outcome=None):
         if not isinstance(previous, Mapping):
@@ -1001,6 +1331,21 @@ class GcaV4GameplayMixin:
             "names": list(names), "completed_at_s": record.get("completed_at_s"),
             "source_observation_id": record.get("source_observation_id")})
 
+    def _record_strategic_lifecycle(self, lifecycle, stable, observation_id, timestamp_s, physical):
+        if stable:
+            self._strategic_recovery_since_s = None
+        elif (self._strategic_recovery_since_s is None and
+                (self._context_interruption_latched or lifecycle.owns_input or
+                 lifecycle.state in {"start", "restart"})):
+            self._strategic_recovery_since_s = timestamp_s
+        since = self._strategic_recovery_since_s
+        self._strategic_recovery_evidence = None if since is None else {
+            "eligible": timestamp_s - since + 1e-9 >= self._strategic_interval_s,
+            "state": lifecycle.state, "source_observation_id": observation_id,
+            "elapsed_s": round(timestamp_s - since, 3),
+            "controller_reason": str(getattr(lifecycle, "reason", "") or "")[:180],
+            "previous_input_status": physical}
+
     def _stable_strategic_gameplay(self, lifecycle, active, observation_id, timestamp_s):
         active = active and lifecycle.state == "active" and lifecycle.action is None
         if not self._context_interruption_latched:
@@ -1029,6 +1374,9 @@ class GcaV4GameplayMixin:
 
     def _invalidate_gameplay_context(self, observation_id, timestamp_s):
         previous_score = self._last_score
+        self._strategic_executions.clear()
+        self._clear_strategic_stagnation()
+        self._strategic_progress_at_s = None
         self._score_context_generation += 1
         self._last_score = None
         self._last_measurements = None
@@ -1037,7 +1385,7 @@ class GcaV4GameplayMixin:
             self.strategy.frames.clear()
             self.strategy.last_frame_at = float("-inf")
             self.strategy.last_applied_request_id = None
-            self.strategy.invalidate_context(self._score_context_generation)
+            self.strategy.invalidate_context(self._score_context_generation, preserve_deadline=True)
         from .episode_memory import expire_spatial_memory
         self._episode_memory = expire_spatial_memory(
             getattr(self, "_episode_memory", []))
@@ -1137,6 +1485,7 @@ class GcaV4GameplayMixin:
             return []
         return [record for record in self._action_history
             if record.get("status") == "completed" and record.get("action_id") and
+            record.get("score_generation", self._score_context_generation) == self._score_context_generation and
             isinstance(record.get("accepted_action", record.get("action")), Mapping) and
             isinstance(record.get("learning_identity", record.get("arm")), tuple) and
             ("learning_identity" not in record or record.get("dispatch_confirmed")) and
@@ -1348,21 +1697,25 @@ class GcaV4GameplayMixin:
         action_id = ((self._last_native_action.get("attempt_id")
             if isinstance(self._last_native_action, Mapping) else None)
             if canonical_actions else None)
+        lifecycle = note == "lifecycle_recovery"
+        mouse_buttons = ({"left"} if self._allow_lifecycle_clicks else set()) if lifecycle else (
+            getattr(self, "_gameplay_mouse_buttons", ()))
+        allow_mouse = (self._allow_lifecycle_clicks if lifecycle else
+            bool(getattr(self, "_allow_mouse", False)))
         return type("V4Decision", (), {"controller_id": self.backend,
             "decision": Decision(plan=ActionPlan(actions=canonical_actions), note=note,
                 provider_metadata={"agent_version": str(getattr(self, "agent_version",
                     self._config.get("gcav4_agent_version", "unknown"))), "source": note,
                     "gca_action_id": action_id,
-                    "action_purpose": ("lifecycle" if note == "lifecycle_recovery"
-                        else "gameplay"),
+                    "action_purpose": "lifecycle" if lifecycle else "gameplay",
                     "lifecycle_state": self._lifecycle_state,
                     "gcav4_control_permissions": {
                         "gameplay_keys": sorted(getattr(self, "_gameplay_keys", ())),
                         "lifecycle_keys": sorted(set(getattr(self, "_lifecycle_keys", ())) |
                             set(getattr(self, "_start_keys", ())) |
                             set(getattr(self, "_restart_keys", ()))),
-                        "allow_mouse": bool(getattr(self, "_allow_mouse", False)),
-                        "mouse_buttons": sorted(getattr(self, "_gameplay_mouse_buttons", ()))}})})()
+                        "allow_mouse": allow_mouse,
+                        "mouse_buttons": sorted(mouse_buttons)}})})()
 
     def _apply_strategic_measurements(self, parsed, source, observation, *, defer_credit=False):
         request_id = source.get("request_id")
@@ -1400,7 +1753,7 @@ class GcaV4GameplayMixin:
             score = self._last_score
         prior_values = {str(row.get("name", "")).casefold(): row.get("value") for row in
             old_measurements.get("indicator_values", ()) if isinstance(row, Mapping)}
-        semantics = {str(row["name"]).casefold(): row.get("reward_semantics", {}) for row in
+        definitions = {str(row["name"]).casefold(): row for row in
             self._objective_indicators if isinstance(row, Mapping) and row.get("name")}
         indicator_values = {str(row.get("name", "")).casefold():
             {**dict(row), "name": str(row.get("name", "")).casefold()} for row in
@@ -1467,14 +1820,22 @@ class GcaV4GameplayMixin:
             if (not isinstance(row.get("value"), (int, float)) or isinstance(row.get("value"), bool)
                     or not math.isfinite(float(row["value"]))):
                 continue
-            reward_semantics = semantics.get(name) or {"direction": "increase"}
+            definition = definitions.get(name, {})
+            reward_semantics = definition.get("reward_semantics") or {}
+            if getattr(self, "strategic_prompt_variant", "v8") != "v9" and not reward_semantics:
+                reward_semantics = {"direction": "increase"}
+            if definition.get("semantic_status") == "uncertain":
+                reward_semantics = {}
             progress = self.explorer._objective_progress(prior, value, reward_semantics)
             if progress is not None:
                 indicator_rewards[name] = progress
                 reward += progress
                 indicator_evidence[name] = {"indicator_name": name, "previous_value": prior,
                     "current_value": value, "reward_semantics": reward_semantics,
+                    "indicator_kind": definition.get("kind", "resource"),
                     "measurement_interval": indicator_intervals.get(name)}
+                if definition.get("purpose") == "survival_resource" and value < prior:
+                    indicator_evidence[name]["progress_attribution"] = "resource_cost"
             changes[name] = float(value) - float(prior)
         old_failures = set(old_measurements.get("gameplay_failures", ()) or ())
         new_failures = set(parsed.get("gameplay_failures", ()) or ()) - old_failures
@@ -1545,6 +1906,8 @@ class GcaV4GameplayMixin:
                 else old_measurements.get("failure_assessed_at_s")),
             "gameplay_failures": list(parsed.get("gameplay_failures", ()) or ()),
             "policy_feedback": {"policies": policies, "ambiguous_policy": len(policies) > 1,
+                "source_observation_id": source_id,
+                "source_timestamp_s": source.get("source_timestamp_s"),
                 "score_change": score - old_score if reported_score is not None and
                     old_score is not None and score is not None else None,
                 "indicator_changes": changes, "new_failures": sorted(new_failures),
@@ -1578,6 +1941,8 @@ class GcaV4GameplayMixin:
             "failure_action_ids": [item["action_id"] for item in failure_actions],
             "failure_component": failure_reward,
             "indicator_evidence": indicator_evidence}
+        result["uncertain_indicator_semantics"] = sorted(name for name, definition in definitions.items()
+            if definition.get("semantic_status") == "uncertain")
         if not defer_credit:
             self._credit_strategic_measurements(result)
         for start, end in set(attribution_intervals):

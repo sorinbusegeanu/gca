@@ -177,6 +177,77 @@ def test_context_recognizes_lifecycle_controls_originating_in_public_rules():
     assert not controls.allow_clicks
 
 
+@pytest.mark.parametrize("controls", [
+    "Click PLAY to start. Use ArrowRight to move.",
+    "Click the button labelled PLAY. Use ArrowRight to move.",
+    "Click OK to continue. Use ArrowRight to move.",
+    "Click Restart when you lose. Use ArrowRight to move.",
+    "Click Play again after dying. Use ArrowRight to move.",
+    "Click the Play button on the title screen. Use ArrowRight to move.",
+])
+def test_v4_lifecycle_mouse_permission_reaches_dispatch_without_gameplay_mouse(controls):
+    from agents._gcav4.agent import GcaV4Policy
+    from agents.gga_adapter import _validate_v4_action_permissions
+    from harnesses.base import HarnessObservation
+
+    async def exercise():
+        runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+        image = _jpeg()
+        observation = SimpleNamespace(image=image, info={"game_id": "buttons",
+            "controls": controls})
+        context = _build_context(observation, episode_id="buttons", runtime=runtime,
+            tools=runtime.protocol.tools(320, 200), separate_lifecycle_clicks=True)
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        await policy.activate(context)
+        try:
+            policy._tesseract_executable = None
+            def observe(*args, allow_mouse, **kwargs):
+                assert allow_mouse
+                return SimpleNamespace(action={"buttons": ["left"],
+                    "mouse_position": [.5, .5]}, state="start", owns_input=True,
+                    attempt_id="play", reason="start")
+
+            policy._start_restart.observe = observe
+            decision = (await policy.decide(HarnessObservation(1, 1., image_bytes=image,
+                observation_id="start"))).decision
+            _validate_v4_action_permissions(decision.plan.actions, decision.provider_metadata)
+            assert decision.plan.actions
+            assert not policy.strategy_controls()[1]
+            with pytest.raises(ValueError, match="mouse input"):
+                _validate_v4_action_permissions(decision.plan.actions,
+                    policy._decision(None, "ucb_exploration").decision.provider_metadata)
+        finally:
+            await policy.finish_episode()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("controls", ["Click play area to move.",
+    "Click start tile to select your route.", "Click to play a card."])
+def test_v4_click_permission_preserves_gameplay_noun_phrases(controls):
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    observation = SimpleNamespace(image=_jpeg(), info={"game_id": "buttons",
+        "controls": controls})
+    context = _build_context(observation, episode_id="buttons", runtime=runtime,
+        tools=runtime.protocol.tools(320, 200), separate_lifecycle_clicks=True)
+    assert context.game.player.controls.allow_clicks
+    assert context.game.player.controls.allow_lifecycle_clicks is None
+
+
+def test_pending_v4_decision_does_not_replay_lifecycle_click():
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    adapter = GGAAgentAdapter(runtime=runtime, harness=SimpleNamespace())
+    try:
+        adapter._previous_execution = {"mode": "cpu", "action_purpose": "lifecycle",
+            "canonical_action": {"action": "click", "x": 120, "y": 100, "button": "left"},
+            "provider_metadata": {"action_purpose": "lifecycle",
+                "gcav4_control_permissions": {"allow_mouse": True, "mouse_buttons": ["left"]}}}
+        observation = SimpleNamespace(frame=8, info={"width": 320, "height": 200})
+        assert adapter._pending_cpu_fallback(observation, runtime.protocol.tools(320, 200)) is None
+    finally:
+        adapter.close()
+
+
 def test_v4_final_dispatch_rejects_lifecycle_only_key_for_gameplay():
     from types import SimpleNamespace
 

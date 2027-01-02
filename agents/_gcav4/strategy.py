@@ -43,6 +43,8 @@ class Strategy:
             raise ValueError(f"unsupported V4 strategic prompt: {prompt_variant}")
         self.initial_wait_started_at = None
         self._completed_obsolete = deque()
+        self._recovery_advice = None
+        self._last_reassessment_attempt_id = None
         self._schedule_handle = None
         self._publication = None
         self._last_scheduled_observation_id = None
@@ -308,6 +310,8 @@ class Strategy:
                 "repeated_blocked_transitions": repeated_blocked})
         return {
             "behaviour_outcomes": outcomes,
+            "execution_attempts": list(getattr(policy, "_strategic_executions", ()))[-12:],
+            "stagnation": getattr(policy, "_strategic_stagnation", None),
             "policy_feedback": (policy._last_measurements or {}).get("policy_feedback"),
             "policy_stages": [{"id": row["id"], "state": row["state"],
                 "attempts": row["attempts"], "outcome": policy.behaviour.action_outcomes.get(
@@ -315,6 +319,7 @@ class Strategy:
                 for row in getattr(policy.behaviour, "behaviour_sequence_state", ())],
             "current_matches": matches,
             "player_located": player is not None,
+            "player_localization_rejection": getattr(policy.behaviour, "localization_rejection", None),
             "player_location_source": policy.behaviour.localization_source,
             "player_localization_confidence": (player.confidence if player else 0.0),
             "player_position_normalized": [round(value / size, 3) for value, size in
@@ -421,7 +426,7 @@ class Strategy:
 
     @staticmethod
     def _fit_text_budget(system_prompt, prompt, *, tokenizer=None, model="gca-v8",
-                         context_messages=()):
+                         context_messages=(), diagnostics=None):
         """Fit every textual request message to the 3,000-token budget."""
         count_input = Strategy._input_token_counter(model, tokenizer)
 
@@ -430,12 +435,34 @@ class Strategy:
 
         fitted = str(prompt)
         total = count(fitted)
+        is_v9 = fitted.startswith(prompt_v9.USER.partition("{current_strategy}")[0])
+        if is_v9:
+            before = total
+            if total > TEXT_INPUT_TOKEN_BUDGET:
+                if count("") > TEXT_INPUT_TOKEN_BUDGET:
+                    raise ValueError("stable system and context text exceed the 3000-token budget")
+                fitted, total = Strategy._fit_v9_text_budget(fitted, count)
+            if diagnostics is not None:
+                diagnostics.update(tokens_before=before, tokens_after=total, sections={})
+                for name, original, retained in zip(
+                        ("strategy", "measurements", "execution_feedback", "memory"),
+                        prompt.split("\n\n", 4), fitted.split("\n\n", 4)):
+                    original_tokens, retained_tokens = (
+                        count_input("", json.dumps(json.loads(section.split("\n", 1)[1]),
+                            ensure_ascii=False, separators=(",", ":")), ())
+                        for section in (original, retained))
+                    diagnostics["sections"][name] = {
+                        "tokens_before": original_tokens, "tokens_after": retained_tokens,
+                        "tokens_removed": max(0, original_tokens - retained_tokens)}
+                    if name == "memory":
+                        diagnostics["sections"][name].update(
+                            notes_before=len(json.loads(original.split("\n", 1)[1])),
+                            notes_after=len(json.loads(retained.split("\n", 1)[1])))
+            return fitted, total
         if total <= TEXT_INPUT_TOKEN_BUDGET:
             return fitted, total
         if count("") > TEXT_INPUT_TOKEN_BUDGET:
             raise ValueError("stable system and context text exceed the 3000-token budget")
-        if fitted.startswith(prompt_v9.USER.partition("{current_strategy}")[0]):
-            return Strategy._fit_v9_text_budget(fitted, count)
 
         def section_bounds(value, heading):
             start = value.find(heading)
@@ -580,6 +607,8 @@ class Strategy:
 
         stage_classes = stage_dependencies(sequence)
         selected_class = feedback.get("selected_target", {}).get("class_id")
+        required_classes = stage_classes | ({selected_class} if any(
+            row["id"] == selected_class for row in objects) else set())
         class_feedback = feedback.get("object_classes", [])
         actionable_classes = {row["class_id"] for row in class_feedback if row["actionable_count"]}
         recent_classes = {row.get("class_id") for row in feedback.get("behaviour_outcomes", ())
@@ -622,13 +651,22 @@ class Strategy:
 
         current_feedback = {key: feedback[key] for key in (
             "player", "selected_target", "policy_stages", "navigation_failures",
-            "localization_failures") if key in feedback}
+            "localization_failures", "stagnation") if key in feedback}
+        if feedback.get("execution_attempts"):
+            current_feedback["execution_attempts"] = feedback["execution_attempts"][:1]
+        if feedback.get("object_update_rejections"):
+            current_feedback["object_update_rejections"] = feedback["object_update_rejections"][-1:]
+        policy_summary = {key: policy_feedback[key] for key in
+            ("score_change", "indicator_changes", "source_observation_id", "source_timestamp_s",
+             "objective_outcomes") if key in policy_feedback}
         # Keep the stable messages, measurements, and policy verbatim in
         # substance while reducing older or lower-priority evidence in passes.
         for classes, history, notes, positions in (
-                (32, 16, 16, 3), (20, 10, 8, 1), (12, 6, 4, 0),
-                (8, 4, 2, 0), (4, 3, 0, 0), (1, 1, 0, 0), (0, 0, 0, 0)):
-            retained_ids = {row["id"] for row in ranked_objects[:max(classes, len(stage_classes))]}
+                (32, 16, 48, 3), (20, 10, 48, 1), (12, 6, 48, 0),
+                (8, 4, 48, 0), (4, 3, 48, 0), (1, 1, 48, 0), (0, 1, 48, 0),
+                (0, 0, 48, 0), (0, 0, 16, 0), (0, 0, 8, 0), (0, 0, 3, 0)):
+            retained_ids = required_classes | {
+                row["id"] for row in ranked_objects[:max(classes, len(stage_classes))]}
             compact_strategy = {**strategy, "objects": [
                 row for row in objects if row["id"] in retained_ids]}
             compact_feedback = dict(current_feedback)
@@ -636,43 +674,100 @@ class Strategy:
                 compact_feedback["object_classes"] = [
                     {**row, "actionable_positions": row["actionable_positions"][:positions]}
                     for row in class_feedback if row["class_id"] in retained_ids]
+            if outcomes:
+                compact_feedback["behaviour_outcomes"] = outcomes[:max(1, history)]
             if history:
-                compact_feedback["behaviour_outcomes"] = outcomes[:history]
                 for field in ("incomplete_object_definitions", "object_update_rejections"):
                     if feedback.get(field):
                         compact_feedback[field] = feedback[field][-history:]
-                policy_summary = {key: policy_feedback[key] for key in
-                    ("score_change", "indicator_changes") if key in policy_feedback}
-                if policy_feedback.get("new_failures"):
-                    policy_summary["new_failures"] = policy_feedback["new_failures"][-history:]
-                if policy_summary:
-                    compact_feedback["policy_feedback"] = policy_summary
+            if policy_feedback.get("new_failures"):
+                policy_summary["new_failures"] = policy_feedback["new_failures"][-max(1, history):]
+            if policy_summary:
+                compact_feedback["policy_feedback"] = policy_summary
             fitted = render(compact_strategy, compact_feedback, memory[-notes:] if notes else [])
             total = count(fitted)
             if total <= TEXT_INPUT_TOKEN_BUDGET:
                 return fitted, total
 
-        fitted = render(compact_strategy, {}, [])
-        total = count(fitted)
-        if total <= TEXT_INPUT_TOKEN_BUDGET:
-            return fitted, total
-
-        # A schema-valid sequence can exceed the entire dynamic budget. Show
-        # the current stage first and keep as many whole stages as will fit.
+        # Reserve space for evidence alongside the current stage and its classes.
         stage_status = {row["id"]: row["state"] for row in feedback.get("policy_stages", ())}
         current = next((index for index, stage in enumerate(sequence)
             if stage_status.get(stage["id"]) in {"pending", "running", "awaiting_verification"}), 0)
-        for size in range(len(sequence) - 1, -1, -1):
-            start = min(current, len(sequence) - size)
-            visible_stages = sequence[start:start + size]
-            dependencies = stage_dependencies(visible_stages)
-            fitted = render({**strategy, "behaviour_sequence": visible_stages,
-                "omitted_stage_count": len(sequence) - size,
-                "objects": [row for row in objects if row["id"] in dependencies]},
-                {}, [])
+        active_id = sequence[current]["id"] if sequence else None
+        essential_feedback = {key: value for key, value in current_feedback.items()
+            if key != "policy_stages"}
+        if active_id in stage_status:
+            essential_feedback["policy_stages"] = [row for row in feedback["policy_stages"]
+                if row["id"] == active_id]
+        if outcomes:
+            essential_feedback["behaviour_outcomes"] = outcomes[:1]
+        if policy_feedback.get("new_failures"):
+            essential_feedback["policy_feedback"] = {"new_failures": policy_feedback["new_failures"][-1:]}
+        elif policy_summary:
+            essential_feedback["policy_feedback"] = policy_summary
+        memory_excerpt = memory[-1:]
+        if memory_excerpt and len(memory_excerpt[0]) > 160:
+            memory_excerpt = [memory_excerpt[0][:157].rsplit(" ", 1)[0] + "..."]
+
+        def render_excerpt(stages, dependencies, stage_summary, evidence, notes):
+            excerpt = {**strategy,
+                "objects": [row for row in objects if row["id"] in dependencies]}
+            if sequence:
+                excerpt.update(behaviour_sequence=stages,
+                    omitted_stage_count=len(sequence) - len(stages))
+            if stage_summary:
+                excerpt["stage_conditions_omitted"] = True
+            fitted = render(excerpt, evidence, notes)
             total = count(fitted)
+            action_registry = (excerpt.get("controls") or {}).get("actions") or []
+            if total > TEXT_INPUT_TOKEN_BUDGET and action_registry:
+                required = {stage.get("action_name") or stage["behaviour"] for stage in stages}
+                required.update(row.get("action_name") for row in excerpt["objects"])
+                bindings = [row for row in action_registry if row["name"] in required]
+                if len(bindings) != len(action_registry):
+                    excerpt["controls"] = {**excerpt["controls"], "actions": bindings}
+                    excerpt["omitted_action_count"] = len(action_registry) - len(bindings)
+                    fitted = render(excerpt, evidence, notes)
+                    total = count(fitted)
+            return fitted, total
+
+        for size in range(len(sequence), 0, -1):
+            start = min(current, len(sequence) - size)
+            stages = sequence[start:start + size]
+            fitted, total = render_excerpt(stages, stage_dependencies(stages), False,
+                essential_feedback, memory_excerpt)
             if total <= TEXT_INPUT_TOKEN_BUDGET:
                 return fitted, total
+
+        # A single valid stage can contain 24 conditions. In tight budgets
+        # retain its identity, action and class definitions as an excerpt.
+        stages = sequence[current:current + 1]
+        dependencies = stage_dependencies(stages)
+        reduced_stages = [{key: value for key, value in stage.items()
+            if key not in {"start_conditions", "success_conditions", "interrupt_conditions"}}
+            for stage in stages]
+        stage_options = [(False, stages, dependencies)]
+        if reduced_stages != stages:
+            stage_options.append((True, reduced_stages, dependencies))
+            direct_dependencies = stage_dependencies(reduced_stages)
+            if direct_dependencies != dependencies:
+                stage_options.append((True, reduced_stages, direct_dependencies))
+        single_signals = [{key: essential_feedback[key]} for key in (
+            "object_update_rejections", "stagnation", "execution_attempts", "behaviour_outcomes", "policy_stages",
+            "policy_feedback", "selected_target",
+            "navigation_failures", "localization_failures", "player") if key in essential_feedback]
+        evidence_options = [essential_feedback, *single_signals]
+        for notes in (memory_excerpt, []):
+            for evidence in evidence_options:
+                for stage_summary, visible, required in stage_options:
+                    fitted, total = render_excerpt(visible, required, stage_summary, evidence, notes)
+                    if total <= TEXT_INPUT_TOKEN_BUDGET:
+                        return fitted, total
+        for notes in (memory_excerpt, []):
+            for stage_summary, visible, required in stage_options:
+                fitted, total = render_excerpt(visible, required, stage_summary, {}, notes)
+                if total <= TEXT_INPUT_TOKEN_BUDGET:
+                    return fitted, total
         raise ValueError("dynamic V9 request text exceeds the 3000-token budget after compaction")
 
     @staticmethod
@@ -739,11 +834,16 @@ class Strategy:
         guidance = copy.deepcopy(policy.behaviour.strategy or {})
         player = policy.behaviour.player
         feedback_started_at = time.perf_counter()
-        feedback = Strategy._gameplay_feedback(policy, outcome_cursor=outcome_cursor,
+        feedback_policy = getattr(policy, "_sampled_feedback_policy", policy)
+        feedback = Strategy._gameplay_feedback(feedback_policy, outcome_cursor=outcome_cursor,
             source_observation_id=(source_observation_id or
                 str(getattr(observation, "observation_id", "") or "") or None),
             source_timestamp_s=(source_timestamp_s if source_timestamp_s is not None
                 else float(observation.t)))
+        feedback["object_update_rejections"] = copy.deepcopy(getattr(policy, "_v9_rejections", ()))
+        if (guidance.get("behaviour_sequence") !=
+                (feedback_policy.behaviour.strategy or {}).get("behaviour_sequence")):
+            feedback.pop("policy_stages", None)
         feedback_assembly_ms = (time.perf_counter() - feedback_started_at) * 1000.0
         outcome_cursor_end = feedback.pop("outcome_cursor_end", outcome_cursor or 0)
         measurements = copy.deepcopy(policy._last_measurements or {})
@@ -753,6 +853,13 @@ class Strategy:
             "persistent_guidance": guidance.get("guidance", []),
             "persistent_semantic": getattr(policy, "_persistent_memory", ""),
             "episode": copy.deepcopy(getattr(policy, "_episode_memory", []))}
+        memory["retrieval_context"] = " ".join((str(notes or ""),
+            str(guidance.get("gameplay_policy") or ""), str(policy._gameplay_plan or "")))
+        from .episode_memory import confirmed_lesson_entry_ids
+        memory["verified_ids"] = confirmed_lesson_entry_ids(memory["episode"],
+            getattr(policy, "_confirmed_lesson_provenance", ())) | {
+                row["id"] for row in memory["episode"] if row["category"] == "FAILURES"
+                and row["content"] == getattr(policy, "_verified_failure_lessons", {}).get(row["id"])}
         snapshot = {
             "game_name": (getattr(game, "game_name", None) or getattr(game, "name", None) or
                 getattr(game, "game_id", None) or "unknown"),
@@ -786,6 +893,7 @@ class Strategy:
             player=getattr(behavior, "player", None),
             viewport=tuple(getattr(behavior, "viewport", (0, 0))),
             localization_source=getattr(behavior, "localization_source", None),
+            localization_rejection=getattr(behavior, "localization_rejection", None),
             perception_counts=copy.deepcopy(getattr(behavior, "perception_counts", {})),
             selected_target=copy.deepcopy(getattr(behavior, "selected_target", None)),
             navigation_plan=copy.deepcopy(getattr(behavior, "navigation_plan", {})),
@@ -815,12 +923,18 @@ class Strategy:
         frozen = SimpleNamespace(
             _context=SimpleNamespace(game=frozen_game), behaviour=frozen_behavior,
             _last_measurements=copy.deepcopy(getattr(policy, "_last_measurements", None)),
+            _strategic_executions=copy.deepcopy(list(getattr(policy, "_strategic_executions", ()))[-12:]),
+            _strategic_stagnation=copy.deepcopy(getattr(policy, "_strategic_stagnation", None)),
             _gameplay_plan=str(getattr(policy, "_gameplay_plan", "") or ""),
             _objective_indicators=copy.deepcopy(getattr(policy, "_objective_indicators", [])),
             _persistent_memory=copy.deepcopy(getattr(policy, "_persistent_memory", "")),
             _episode_memory=([] if getattr(policy, "_learning_ablation", None) in {"E04", "E05"}
                 else copy.deepcopy(getattr(policy, "_episode_memory", []))),
             _v9_objects=copy.deepcopy(getattr(policy, "_v9_objects", {})),
+            _v9_rejections=copy.deepcopy(getattr(policy, "_v9_rejections", ())),
+            _confirmed_lesson_provenance=copy.deepcopy(
+                getattr(policy, "_confirmed_lesson_provenance", ())),
+            _verified_failure_lessons=dict(getattr(policy, "_verified_failure_lessons", {})),
             _game_info={key: getattr(policy, "_game_info", {}).get(key)
                 for key in ("controls", "description")},
             _initial_discrete_movement=getattr(policy, "_initial_discrete_movement", False),
@@ -861,11 +975,14 @@ class Strategy:
             objects = list(snapshot.get("v9_objects", {}).values())
             current_strategy = prompt_v9.serialize_strategy(
                 guidance.get("player"), snapshot.get("v9_objects", {}))
+            if snapshot.get("lifecycle_recovery"):
+                current_strategy["lifecycle_recovery"] = snapshot["lifecycle_recovery"]
             current_strategy.update({key: guidance[key] for key in
                 ("controls", "gameplay_policy", "behaviour_sequence") if guidance.get(key)})
             if snapshot.get("objective_indicators"):
                 current_strategy["objective_indicators"] = [
-                    {"name": row["name"], **row.get("reward_semantics", {})}
+                    {"name": row["name"], **row.get("reward_semantics", {}),
+                        **{key: row[key] for key in ("purpose", "semantic_status") if key in row}}
                     for row in snapshot["objective_indicators"] if isinstance(row, dict)]
             measurements = prompt_v9.serialize_measurements(
                 snapshot.get("measurements"), snapshot.get("objective_indicators", ()))
@@ -910,23 +1027,7 @@ class Strategy:
         named = {row["name"]: row for row in controls.get("actions", ())}
         for field in ("attack", "interact", "shoot"):
             named.setdefault(field, controls[field])
-        valid_sequence = []
         rejections = list(response.get("_object_rejections", ()))
-        for stage in sequence:
-            action_name = stage.get("action_name")
-            if action_name is None and stage.get("target") is None and not stage.get("class_id"):
-                action_name = stage["behaviour"]
-            if action_name and action_name != "wait":
-                binding = named.get(action_name, {})
-                valid = ((binding.get("key") in keys or
-                    binding.get("mouse_button") in buttons) and
-                    (not binding.get("mouse_button") or stage.get("target") is not None or
-                        stage.get("class_id")))
-                if not valid:
-                    rejections.append({"field": "behaviour_sequence", "stage_id": stage["id"],
-                        "reason": f"unavailable stage action {action_name}"})
-                    continue
-            valid_sequence.append(stage)
         player = copy.deepcopy(current.get("player") or
             {"mode": "unknown", "identity": None, "anchor": None})
         if response.get("player"):
@@ -979,9 +1080,22 @@ class Strategy:
                 rejections.append({"class_id": row["id"], "attributes": ["priority"],
                     "reason": "merged class priority is invalid"})
                 continue
+            resource = str(update.get("resource_indicator") or "").strip().casefold()
+            if resource:
+                update["resource_indicator"] = resource
+            elif "critical_threshold" in update or "resource_indicator" in update:
+                rejections.append({"field": "objects", "class_id": identifier,
+                    "attributes": ["resource_indicator", "critical_threshold"],
+                    "reason": "resource threshold requires a named indicator"})
+                for field in ("resource_indicator", "critical_threshold"):
+                    if previous and field in previous:
+                        update[field] = previous[field]
+                    else:
+                        update.pop(field, None)
             objects[identifier] = update
 
-        if player.get("mode") in {"unknown", "visual"}:
+        if (player.get("mode") in {"unknown", "visual"} and
+                not (player.get("identity") or {}).get("colour")):
             def semantic_name(value):
                 return " ".join(re.findall(r"[a-z0-9]+", str(value).casefold()))
 
@@ -1008,7 +1122,49 @@ class Strategy:
                 if all(identity.values()) and identity != {
                         key: current_identity.get(key) for key in identity}:
                     player = {"mode": "visual", "identity": identity, "anchor": None}
-        for stage in tuple(valid_sequence):
+        prior_actions = {row["name"]: row
+            for row in (current.get("controls") or {}).get("actions", ())}
+        prior_stages = {row["id"]: row for row in current.get("behaviour_sequence", ())}
+        required_actions = {row.get("action_name") for row in
+            (*sequence, *prior_stages.values(), *objects.values())}
+
+        def binding_is_available(binding):
+            key, button = binding.get("key"), binding.get("mouse_button")
+            return bool((key or button) and (key is None or key in keys)
+                and (button is None or button in buttons))
+
+        explicit_actions = controls.get("actions", [])
+        present = {row["name"] for row in explicit_actions}
+        # Keep omitted bindings referenced by a retained or replacement stage.
+        # An explicit empty sequence and empty actions list can clear both.
+        if "behaviour_sequence" in response and not sequence:
+            required_actions = {row.get("action_name") for row in objects.values()}
+        explicit_actions.extend(copy.deepcopy(row) for name, row in prior_actions.items()
+            if name in required_actions and name not in present and binding_is_available(row))
+        if len(explicit_actions) > 12:
+            stage_actions = {row.get("action_name") or row["behaviour"]
+                for row in (*sequence, *prior_stages.values())}
+            retained_names = {row["name"] for row in sorted(explicit_actions, key=lambda row: (
+                row["name"] not in stage_actions, row["name"] not in required_actions))[:12]}
+            for row in explicit_actions:
+                if row["name"] not in retained_names:
+                    rejections.append({"field": "controls.actions", "action_name": row["name"],
+                        "reason": "action registry capacity exceeded"})
+            explicit_actions = [row for row in explicit_actions if row["name"] in retained_names]
+        controls["actions"] = explicit_actions
+        named.update((row["name"], row) for row in explicit_actions)
+        available_actions = sorted(name for name, row in named.items() if binding_is_available(row))
+        available_classes = sorted(name for name, row in objects.items() if row.get("colour"))
+        for rejection in rejections:
+            field = rejection.get("field", "")
+            if field.startswith("controls"):
+                rejection.update(available_keys=sorted(keys), available_mouse_buttons=sorted(buttons),
+                    available_actions=available_actions)
+            elif field == "behaviour_sequence":
+                rejection.update(available_actions=available_actions, available_classes=available_classes)
+
+        def resolve_stage(stage):
+            stage = copy.deepcopy(stage)
             references = [stage, *(condition for field in ("start_conditions",
                 "success_conditions", "interrupt_conditions") for condition in stage.get(field, ()))]
             for reference in references:
@@ -1017,16 +1173,52 @@ class Strategy:
                     continue
                 definition = objects.get(class_id)
                 if definition is None or not definition.get("colour"):
-                    rejections.append({"field": "behaviour_sequence", "stage_id": stage["id"],
-                        "reason": f"unknown stage class {class_id}"})
-                    valid_sequence.remove(stage)
-                    break
+                    return None, f"unknown stage class {class_id}"
                 reference["target"] = {field: definition.get(field)
                     for field in ("colour", "shape", "size")}
+            action_name = stage.get("action_name")
+            if action_name is None and not stage.get("target") and stage["behaviour"] != "wait":
+                action_name = stage["behaviour"]
+            if action_name:
+                binding = named.get(action_name, {})
+                if not binding_is_available(binding):
+                    return None, f"unavailable stage action {action_name}"
+                if binding.get("mouse_button") and not (stage.get("target") or {}).get("colour"):
+                    return None, f"mouse stage action {action_name} requires a visual target"
+            if stage.get("target") and not stage["target"].get("colour"):
+                return None, "stage target requires a detectable colour"
+            return stage, None
+
+        valid_sequence = []
+        for proposed in sequence:
+            stage, reason = resolve_stage(proposed)
+            if reason:
+                rejections.append({"field": "behaviour_sequence", "stage_id": proposed["id"],
+                    "reason": reason, "available_actions": available_actions,
+                    "available_classes": available_classes})
+                if proposed["id"] in prior_stages:
+                    stage, _ = resolve_stage(prior_stages[proposed["id"]])
+            if stage is not None:
+                valid_sequence.append(stage)
+        for identifier, definition in objects.items():
+            action = definition.get("action_name")
+            if action and action not in available_actions:
+                rejections.append({"field": "objects", "class_id": identifier,
+                    "attributes": ["action_name"], "reason": f"unavailable object action {action}",
+                    "available_actions": available_actions})
+                previous_action = getattr(policy, "_v9_objects", {}).get(identifier, {}).get("action_name")
+                if previous_action in available_actions:
+                    definition["action_name"] = previous_action
+                else:
+                    definition.pop("action_name", None)
         guidance = []
         outcome_associations = []
         resource_associations = []
         measurements = response.get("measurements", {})
+        indicators = _v9_indicator_definitions(response.get("objective_indicators", ()),
+            control_rules, rejections)
+        registered = {row["name"].casefold(): row for row in merge_objective_indicators(
+            getattr(policy, "_objective_indicators", []) or [], indicators)}
         for row in objects.values():
             if row.get("behaviour") in {"approach", "collect", "avoid", "attack", "interact"}:
                 target = {key: row.get(key) for key in ("colour", "shape", "size")}
@@ -1041,6 +1233,14 @@ class Strategy:
                             "critical_threshold": row.get("critical_threshold")})
                     effects = row.get("effect", {})
                     for indicator, expected_change in effects.items():
+                        definition = registered.get(indicator.strip().casefold(), {})
+                        if (definition.get("semantic_status") == "uncertain" or
+                                definition.get("purpose") == "survival_resource"
+                                and expected_change == "decrease"):
+                            rejections.append({"field": "objects.effect", "class_id": row["id"],
+                                "attributes": [indicator],
+                                "reason": "indicator change cannot verify achievement with current semantics"})
+                            continue
                         outcome_associations.append({"behaviour": row["behaviour"],
                             "target": target, "class_id": row["id"], "indicators": [indicator],
                             "expected_change": expected_change})
@@ -1064,7 +1264,7 @@ class Strategy:
             "gameplay_policy": response.get("gameplay_policy", current.get("gameplay_policy", "")),
             "gameplay_plan": str(getattr(policy, "_gameplay_plan", "") or ""),
             "strategic_findings": "", "score": score,
-            "objective_indicators": copy.deepcopy(response.get("objective_indicators", [])),
+            "objective_indicators": indicators,
             "indicator_values": indicator_values, "gameplay_failures": [
                 row["description"] for row in response.get("gameplay_failures", ())
                 if row.get("observed") is True],
@@ -1139,8 +1339,14 @@ class Strategy:
                 Strategy._build_bootstrap_message(snapshot), model=snapshot["model"])
             context_messages = ({"role": "user", "content": bootstrap},)
         prompt = Strategy._build_prompt(snapshot)
+        diagnostics = {}
         prompt, input_tokens = Strategy._fit_text_budget(system_prompt, prompt,
-            model=snapshot["model"], context_messages=context_messages)
+            model=snapshot["model"], context_messages=context_messages, diagnostics=diagnostics)
+        if diagnostics:
+            snapshot["_prompt_compaction"] = diagnostics
+            feedback = json.loads(prompt.split("\n\n", 4)[2].split("\n", 1)[1])
+            snapshot["_prepared_stagnation_id"] = (feedback.get("stagnation") or {}).get("evidence_id")
+            snapshot["_prepared_policy_rejections"] = len(feedback.get("object_update_rejections", ()))
         timings["prompt_construction_ms"] = (time.perf_counter() -
             prompt_started_at) * 1000.0
         frame_timings = {}
@@ -1161,6 +1367,13 @@ class Strategy:
             source_observation_id=source_observation_id,
             source_timestamp_s=source["source_timestamp_s"])
         snapshot["prompt_variant"] = self.prompt_variant
+        if source.get("request_phase") == "recovery":
+            snapshot["lifecycle_recovery"] = source["lifecycle_recovery"]
+            if self._recovery_advice:
+                snapshot["lifecycle_recovery"] = {**snapshot["lifecycle_recovery"],
+                    "previous_model_observation": self._recovery_advice}
+            snapshot["feedback"] = {"behaviour_outcomes": []}
+            snapshot["measurements"] = {}
         feedback_count = len(snapshot["feedback"]["behaviour_outcomes"])
         source["feedback_count"] = feedback_count
         source["outcome_cursor_end"] = snapshot.get("_outcome_cursor_end", outcome_cursor)
@@ -1175,11 +1388,25 @@ class Strategy:
                 snapshot_started_at) * 1000.0, 3),
             **{key: round(float(value), 3) for key, value in snapshot_timings.items()}})
         def request_sending(metadata):
-            if not self._context_is_active(source["score_generation"], policy):
-                raise _StrategicRequestDeferred()
+            phase = source.get("request_phase", "gameplay")
+            if not self._request_context_valid(source["score_generation"], policy, phase):
+                lifecycle = self.latest_lifecycle_snapshot
+                reason = ("no_readable_observation" if lifecycle is None else
+                    "lifecycle_context_changed" if source["score_generation"] != policy._score_context_generation
+                    else "lifecycle_phase_changed")
+                raise _StrategicRequestDeferred(reason + "_before_submission")
+            evidence_id = source.get("reassessment_evidence_id")
+            if evidence_id:
+                if evidence_id != policy._strategic_reassessment_pending:
+                    raise _StrategicRequestDeferred("stagnation_evidence_superseded_before_submission")
+                if evidence_id == metadata.get("prepared_stagnation_id"):
+                    policy._strategic_reassessment_pending = None
+                else:
+                    metadata.pop("reassessment_evidence_id", None)
+                    metadata["reassessment_deferred_reason"] = "stagnation_omitted_by_prompt_budget"
             metadata["request_sent"] = True
             measurement_started = getattr(policy.behaviour, "strategic_measurement_started", None)
-            if callable(measurement_started):
+            if phase == "gameplay" and callable(measurement_started):
                 measurement_started(request_id, source["source_timestamp_s"],
                     policy._strategic_inference_timeout_s)
             policy._emit_debug_event("model.request.created", {**metadata, "state": "started"})
@@ -1194,7 +1421,8 @@ class Strategy:
                     "source_observation_id": source_observation_id}))
 
         (reply, latency), *metadata = prepared
-        if isinstance(reply, Mapping) and "parsed" in reply:
+        if (source.get("request_phase") != "recovery" and
+                isinstance(reply, Mapping) and "parsed" in reply):
             try:
                 def prepare_update():
                     validated = self._validate_response(frozen_policy, reply["parsed"])
@@ -1234,7 +1462,55 @@ class Strategy:
             try:
                 validated = self.prompt_module.validate(candidate, *controls, **options)
             except ValueError as error:
+                value = parsed[field]
+                partial = None
+                if field == "controls" and isinstance(value, dict):
+                    partial = {}
+                    for key, setting in value.items():
+                        if key == "actions" and isinstance(setting, list):
+                            actions = []
+                            for action in setting[:12]:
+                                try:
+                                    self.prompt_module.validate({**retained, "controls": {
+                                        **partial, "actions": [*actions, action]}}, *controls, **options)
+                                except ValueError as action_error:
+                                    rejections.append({"field": "controls.actions",
+                                        "action_name": action.get("name") if isinstance(action, dict) else None,
+                                        "reason": str(action_error)})
+                                else:
+                                    actions.append(action)
+                            if actions or not setting:
+                                partial["actions"] = actions
+                        else:
+                            try:
+                                self.prompt_module.validate({**retained,
+                                    "controls": {**partial, key: setting}}, *controls, **options)
+                            except ValueError as control_error:
+                                rejections.append({"field": f"controls.{key}", "reason": str(control_error)})
+                            else:
+                                partial[key] = setting
+                elif field == "behaviour_sequence" and isinstance(value, list):
+                    partial = []
+                    for stage in value[:12]:
+                        try:
+                            self.prompt_module.validate({**retained,
+                                field: [*partial, stage]}, *controls, **options)
+                        except ValueError as stage_error:
+                            rejections.append({"field": field,
+                                "stage_id": stage.get("id") if isinstance(stage, dict) else None,
+                                "reason": str(stage_error)})
+                            previous = None if stale or not isinstance(stage, dict) else next((
+                                row for row in (policy.behaviour.strategy or {}).get("behaviour_sequence", ())
+                                if row["id"] == stage.get("id")
+                                and not any(accepted["id"] == row["id"] for accepted in partial)), None)
+                            if previous is not None:
+                                partial.append(previous)
+                        else:
+                            partial.append(stage)
                 rejections.append({"field": field, "reason": str(error)})
+                if partial:
+                    retained[field] = partial
+                    validated = self.prompt_module.validate(retained, *controls, **options)
             else:
                 retained = candidate
         validated.setdefault("_object_rejections", []).extend(rejections)
@@ -1301,6 +1577,12 @@ class Strategy:
                 for row in prepared_images]
             request_metadata["screenshot_observation_ids"] = prepared_observation_ids
             request_metadata["prepared_prompt_text_tokens"] = input_tokens
+            if "_prompt_compaction" in snapshot:
+                request_metadata["prompt_compaction"] = snapshot["_prompt_compaction"]
+            if snapshot.get("_prepared_stagnation_id"):
+                request_metadata["prepared_stagnation_id"] = snapshot["_prepared_stagnation_id"]
+            if snapshot.get("_prepared_policy_rejections"):
+                request_metadata["prepared_policy_rejections"] = snapshot["_prepared_policy_rejections"]
         if on_timing is not None:
             on_timing({"stage": "asynchronous_screenshot_prompt_preparation",
                 **{key: round(float(value), 3) for key, value in
@@ -1437,20 +1719,21 @@ class Strategy:
                     bytes(frame)).decode("ascii")}} for frame in frames]}
         return paths, prompt_record
 
-    def _capture_observation(self, policy, observation, *, active):
+    def _capture_observation(self, policy, observation, *, active, recovery=None):
         generation = policy._score_context_generation
         if self.context_generation is not None and self.context_generation != generation:
             self.invalidate_context(generation)
         else:
             self.context_generation = generation
         observation_id = str(getattr(observation, "observation_id", "") or "")
+        previous = self.latest_lifecycle_snapshot or {}
         self.latest_lifecycle_snapshot = {
             "observation_id": observation_id,
             "timestamp_s": float(observation.t),
             "active": bool(active),
             "lifecycle_state": getattr(policy, "_lifecycle_state",
                 "active" if active else "inactive"),
-            "score_generation": generation}
+            "score_generation": generation, "recovery": recovery}
         now = float(observation.t)
         frame = observation.image_bytes
         if frame is None and observation.screenshot_path:
@@ -1459,10 +1742,11 @@ class Strategy:
             return
         observation_id = str(observation.observation_id or
             f"observation:{now:.9f}")
-        sampled_now = now - self.last_frame_at >= policy._strategic_screenshot_frequency_s
+        sampled_now = (now - self.last_frame_at >= policy._strategic_screenshot_frequency_s
+            or (active and previous.get("recovery") is not None))
         if not active:
             self._last_frame_active = False
-        if active and self.initial_wait_started_at is None:
+        if (active or recovery is not None) and self.initial_wait_started_at is None:
             self.initial_wait_started_at = now
         if sampled_now:
             self.frames.append((now, observation_id, frame, generation, bool(active)))
@@ -1473,10 +1757,13 @@ class Strategy:
                 self._context_refill_pending = False
         return now, generation, sampled_now
 
-    def publish(self, policy, observation, *, active):
+    def publish(self, policy, observation, *, active, recovery=None):
         """Publish source-bound state and schedule a separate strategic callback."""
-        captured = self._capture_observation(policy, observation, active=active)
-        if not captured or not active or policy.client is None:
+        captured = self._capture_observation(policy, observation, active=active, recovery=recovery)
+        recovering = bool(recovery and recovery.get("eligible"))
+        if active:
+            self._recovery_advice = None
+        if not captured or not (active or recovering) or policy.client is None:
             self._publication = None
             self._cancel_schedule()
             return
@@ -1486,24 +1773,38 @@ class Strategy:
             self._publication = None
             self._cancel_schedule()
             return
-        if (not sampled_now or self.inflight is not None or
-                self.frames[-1][1] == self._last_scheduled_observation_id):
-            return
-        frozen, feedback_ms, other_ms = self._freeze_snapshot_policy(policy)
-        self._publication = (policy, frozen, feedback_ms, other_ms, now, generation, self.frames[-1][1])
-        self._arm_schedule()
+        if sampled_now and self.frames[-1][1] != self._last_scheduled_observation_id:
+            frozen, feedback_ms, other_ms = self._freeze_snapshot_policy(policy)
+            self._publication = (policy, frozen, feedback_ms, other_ms, now, generation,
+                self.frames[-1][1], recovery if recovering else None)
+            self._cancel_schedule()
+        if self._schedule_handle is None:
+            self._arm_schedule(now)
+
+    def suspend_publication(self, *, require_next_sample=False):
+        """Suspend unsent requests until another valid active observation."""
+        self.latest_lifecycle_snapshot = None
+        self._last_frame_active = False
+        self._publication = None
+        self._cancel_schedule()
+        if require_next_sample:
+            self.last_frame_at = float("-inf")
 
     def _cancel_schedule(self):
         if self._schedule_handle is not None:
             self._schedule_handle.cancel()
             self._schedule_handle = None
 
-    def _arm_schedule(self):
-        self._cancel_schedule()
+    def _arm_schedule(self, now):
         if self._publication is None or self.inflight is not None:
             return
-        policy, _, _, _, now, _, _ = self._publication
-        due = max(self.next_at, self.initial_wait_started_at + policy._strategic_initial_wait_s)
+        policy, frozen, _, _, _, _, _, recovery = self._publication
+        evidence = (frozen._strategic_stagnation or {}).get("evidence_id")
+        reassessment = (recovery is None and evidence and
+            evidence == policy._strategic_reassessment_pending and
+            evidence != self._last_reassessment_attempt_id)
+        due = max(now if reassessment else self.next_at,
+            self.initial_wait_started_at + policy._strategic_initial_wait_s)
         self._schedule_handle = asyncio.get_running_loop().call_later(
             max(0., due - now), self._run_scheduled_request, max(now, due))
 
@@ -1511,11 +1812,34 @@ class Strategy:
         self._schedule_handle = None
         if self._publication is None:
             return
-        policy, frozen, feedback_ms, other_ms, _, generation, _ = self._publication
+        policy, frozen, feedback_ms, other_ms, sampled_at, generation, source_id, recovery = self._publication
         self._publication = None
-        if generation == self.context_generation:
-            self._schedule_request(policy, now, generation, active=True,
-                publication=(frozen, feedback_ms, other_ms))
+        phase = "recovery" if recovery is not None else "gameplay"
+        if not self._request_context_valid(generation, policy, phase):
+            return
+        # A prior response may have changed the strategy since the frame was
+        # sampled. Keep visual evidence at the sampled boundary and refresh
+        # policy inputs so the next response merges into the current policy.
+        live_strategy = policy.behaviour.strategy or {}
+        sampled_policy = copy.copy(frozen)
+        sampled_policy.behaviour = copy.copy(frozen.behaviour)
+        sampled_evidence = (sampled_policy._strategic_stagnation or {}).get("evidence_id")
+        live_evidence = (policy._strategic_stagnation or {}).get("evidence_id")
+        if sampled_evidence != live_evidence:
+            sampled_policy._strategic_stagnation = None
+            frozen._strategic_stagnation = None
+        frozen._sampled_feedback_policy = sampled_policy
+        frozen.behaviour.strategy = copy.deepcopy(live_strategy)
+        for field in ("_v9_objects", "_v9_rejections", "_objective_indicators",
+                "_last_measurements", "_gameplay_plan"):
+            setattr(frozen, field, copy.deepcopy(getattr(policy, field)))
+        if getattr(policy, "_learning_ablation", None) not in {"E04", "E05"}:
+            frozen._episode_memory = copy.deepcopy(policy._episode_memory)
+            frozen._confirmed_lesson_provenance = copy.deepcopy(policy._confirmed_lesson_provenance)
+            frozen._verified_failure_lessons = dict(policy._verified_failure_lessons)
+        self._schedule_request(policy, now, generation, active=recovery is None, recovery=recovery,
+            publication=(frozen, feedback_ms, other_ms),
+            sampled_source=(sampled_at, source_id))
 
     def submit(self, policy, observation, *, active):
         """Direct scheduling compatibility for isolated harness callers."""
@@ -1530,13 +1854,27 @@ class Strategy:
             lifecycle["lifecycle_state"] == "active" and
             generation == lifecycle["score_generation"] == policy._score_context_generation)
 
-    def _schedule_request(self, policy, now, generation, *, active, publication=None):
-        if (not active or policy.client is None or not self._last_frame_active or
-                not self._context_is_active(generation, policy)):
+    def _request_context_valid(self, generation, policy, phase):
+        if phase == "gameplay":
+            return self._context_is_active(generation, policy)
+        lifecycle = self.latest_lifecycle_snapshot or {}
+        recovery = lifecycle.get("recovery") or {}
+        return (not lifecycle.get("active") and recovery.get("eligible") is True and
+            generation == lifecycle.get("score_generation") == policy._score_context_generation)
+
+    def _schedule_request(self, policy, now, generation, *, active, publication=None,
+            sampled_source=None, recovery=None):
+        phase = "recovery" if recovery is not None else "gameplay"
+        evidence_id = ((publication[0]._strategic_stagnation or {}).get("evidence_id")
+            if publication is not None and active else None)
+        reassessment = evidence_id and evidence_id == policy._strategic_reassessment_pending
+        early_reassessment = reassessment and evidence_id != self._last_reassessment_attempt_id
+        if (not (active or recovery) or policy.client is None or
+                not self._request_context_valid(generation, policy, phase)):
             return
         scheduling_eligible = (now >= self.initial_wait_started_at + max(
             0.0, float(policy._strategic_initial_wait_s)) and
-            self.inflight is None and now >= self.next_at)
+            self.inflight is None and (now >= self.next_at or early_reassessment))
         if not scheduling_eligible:
             return
         interval = max(0.0, float(policy._strategic_interval_s))
@@ -1544,14 +1882,19 @@ class Strategy:
         entries_by_id = {}
         for row in self.frames:
             context_id = row[3] if len(row) > 3 else generation
-            if float(row[0]) >= cutoff and context_id == generation and (len(row) < 5 or row[4]):
+            if (float(row[0]) >= cutoff and context_id == generation and
+                    (len(row) < 5 or row[4] == active) and
+                    (sampled_source is None or row[0] <= sampled_source[0])):
                 entries_by_id[row[1]] = (*row[:3], context_id,
                     self._prepared_frame_cache.get(str(row[1])))
         entries = list(entries_by_id.values())
-        if not entries and publication is not None and self.frames:
-            row = self.frames[-1]
-            if row[3] == generation:
-                entries = [(*row[:4], self._prepared_frame_cache.get(str(row[1])))]
+        if sampled_source is not None:
+            row = next((row for row in reversed(self.frames)
+                if row[:2] == sampled_source and row[3] == generation and row[4] == active), None)
+            if row is None:
+                return
+            entries = [entry for entry in entries if entry[0] < row[0]]
+            entries.append((*row[:4], self._prepared_frame_cache.get(str(row[1]))))
         if not entries:
             return
         entries.sort(key=lambda row: float(row[0]))
@@ -1586,7 +1929,14 @@ class Strategy:
             "source_viewport": frozen_policy.behaviour.viewport,
             "score_generation": source_generation, "context_id": source_generation,
             "lifecycle_state": self.latest_lifecycle_snapshot["lifecycle_state"],
+            "request_phase": phase,
+            "deadline_before_request_s": self.next_at,
             "active_gameplay": bool(active)}
+        if recovery is not None:
+            source["lifecycle_recovery"] = recovery
+        if reassessment:
+            source["reassessment_evidence_id"] = evidence_id
+            self._last_reassessment_attempt_id = evidence_id
         self.source = source
         self.source_frame = source_frame
         if interval > 0:
@@ -1626,20 +1976,22 @@ class Strategy:
         except Exception:
             return False
 
-    def invalidate_context(self, generation):
+    def invalidate_context(self, generation, *, preserve_deadline=False):
         """Invalidate frame history while allowing the single in-flight request to finish."""
         self._publication = None
         self._last_scheduled_observation_id = None
         self._cancel_schedule()
         if isinstance(self.source, dict):
             self.source["obsolete"] = True
+            self.source["obsolete_reason"] = "lifecycle_context_changed"
         self.context_generation = generation
         self.frames.clear()
         self._prepared_frame_cache.clear()
         self.last_frame_at = float("-inf")
         self._last_frame_active = False
-        self._context_refill_pending = True
+        self._context_refill_pending = not (preserve_deadline and self.prompt_variant == "v9")
         self.latest_lifecycle_snapshot = None
+        self._recovery_advice = None
 
     def harvest(self, policy, observation):
         task = self.inflight
@@ -1680,6 +2032,22 @@ class Strategy:
                 raise ValueError("strategic response source screenshots do not match request context")
             if source["request_id"] == self.last_applied_request_id:
                 raise ValueError("duplicate V9 measurement response")
+            if source.get("request_phase") == "recovery":
+                parsed = reply.get("parsed")
+                failures = parsed.get("gameplay_failures") if isinstance(parsed, Mapping) else None
+                descriptions = [row["description"][:180] for row in failures[:4]
+                    if isinstance(row, Mapping) and row.get("observed") is True
+                    and isinstance(row.get("description"), str)] if isinstance(failures, list) else []
+                if descriptions and self._request_context_valid(
+                        source["score_generation"], policy, "recovery"):
+                    self._recovery_advice = {"source_observation_id": source["source_observation_id"],
+                        "visible_failures": descriptions}
+                event = {**source, **result, "state": "observed_recovery",
+                    "reason": "recovery_screen_cannot_update_gameplay_policy",
+                    "response_observed_at_s": float(observation.t)}
+                policy._emit_debug_event("model.response", event)
+                policy._emit_debug_event("gca_v4.strategy", event)
+                return
             stale_context = (source.get("obsolete") is True or
                 source["score_generation"] != policy._score_context_generation)
             current_strategy = policy.behaviour.strategy or {}
@@ -1780,6 +2148,14 @@ class Strategy:
                 "gameplay_policy", "controls", "behaviour_sequence", "guidance")}
             accepted["policy_id"] = blake2b(json.dumps(policy_definition, sort_keys=True,
                 separators=(",", ":")).encode(), digest_size=8).hexdigest()
+            tactic_definition = {**policy_definition}
+            for key in ("behaviour_sequence", "guidance"):
+                tactic_definition[key] = [{field: value for field, value in row.items()
+                    if field != "priority"} for row in (tactic_definition[key] or ())]
+            if tactic_definition["behaviour_sequence"] or tactic_definition["guidance"]:
+                tactic_definition.pop("gameplay_policy")
+            accepted["tactic_id"] = blake2b(json.dumps(tactic_definition, sort_keys=True,
+                separators=(",", ":")).encode(), digest_size=8).hexdigest()
             staged.behaviour.install(accepted)
             outputs = (accepted["guidance"], accepted.get("behaviour_sequence"),
                 accepted["controls"].get("actions"))
@@ -1788,7 +2164,7 @@ class Strategy:
                 (current_strategy.get("controls") or {}).get("actions"))
             result.update(state="completed", guidance_count=len(accepted["guidance"]),
                 named_action_count=len(accepted["controls"].get("actions", ())),
-                policy_output_applied=any(output and output != prior
+                policy_output_applied=any((output or ()) != (prior or ())
                     for output, prior in zip(outputs, prior_outputs)), **accepted)
             if self.prompt_variant == "v9":
                 result.update(accepted_object_registry=copy.deepcopy(diagnostic_v9_objects),
@@ -1823,6 +2199,13 @@ class Strategy:
             measurements["source_observation_id"] = source["source_observation_id"]
             target_feedback = ([] if stale_context else
                 staged.behaviour.apply_measurement_feedback(measurements))
+            if not stale_context and target_feedback:
+                policy_feedback = staged._last_measurements.get("policy_feedback", {})
+                policy_feedback["objective_outcomes"] = [{key: row.get(key) for key in (
+                    "action_id", "class_id", "target_id", "outcome",
+                    "achievement_confirmed", "gameplay_failure_confirmed",
+                    "attributed_indicator_changes", "attributed_resource_indicator_changes")}
+                    for row in target_feedback[-3:]]
             if not stale_context:
                 staged._credit_strategic_measurements(measurements, target_feedback)
             action_records = getattr(staged, "_action_records", {})
@@ -1837,7 +2220,7 @@ class Strategy:
                             and any(objective_evidence.values())):
                         verified_target_feedback.append((row, action_record,
                             objective_evidence))
-            from .episode_memory import (apply_memory_updates,
+            from .episode_memory import (_apply_memory_updates,
                 confirmed_lesson_entry_ids,
                 apply_memory_updates_compacted)
             external_memory_updates = list(accepted.get("memory_updates", ()))
@@ -1851,20 +2234,22 @@ class Strategy:
                 [objective_entry] if next_plan else [])
             for row, action_record, objective_evidence in verified_target_feedback:
                 entry_id = f"verified-{source['request_id'][:16]}-{row['action_id'][:12]}"
+                action = action_record.get("accepted_action") or action_record.get("action") or {}
+                inputs = ", ".join([*action.get("keys", ()), *action.get("buttons", ())])
+                lesson = (f"Verified {row['behaviour']} of {row['descriptor']}: {row['outcome']} "
+                    f"using {inputs or 'native input'}; objective changes {objective_evidence}.")
+                if action_record.get("start_conditions"):
+                    lesson += " Stage preconditions: " + json.dumps(
+                        action_record["start_conditions"], ensure_ascii=False,
+                        separators=(",", ":"))
+                lesson = " ".join(lesson[:1200].split())
                 internal_memory_updates.append({"op": "ADD", "id": entry_id,
-                    "category": "TECHNIQUES", "content":
-                    f"Verified {row['behaviour']} of {row['descriptor']}: "
-                    f"{row['outcome']} with action {row['action_id']} and objective "
-                    f"evidence from measurement {source['request_id']}."})
+                    "category": "TECHNIQUES", "content": lesson})
                 staged._confirmed_lesson_provenance.append({
                     "entry_id": entry_id, "action_id": row["action_id"],
                     "measurement_request_id": source["request_id"],
                     "execution_status": action_record.get("status"),
-                    "verified_content": (
-                        f"Verified {row['behaviour']} of {row['descriptor']}: "
-                        f"{row['outcome']} with action {row['action_id']} and objective "
-                        f"evidence from measurement {source['request_id']}."
-                    ),
+                    "verified_content": lesson,
                     "objective_evidence": objective_evidence})
             # Include generated objective/achievement entries in the same 32-op
             # limit as model proposals. Retain the newest verified outcomes.
@@ -1875,49 +2260,33 @@ class Strategy:
             memory_updates = [*internal_memory_updates, *external_memory_updates]
             memory_rejections = 0
             valid_updates = []
-            validation_memory = copy.deepcopy(staged._episode_memory)
+            previous_memory = staged._episode_memory
+            validation_memory = previous_memory
+            reconciled_provenance = staged._confirmed_lesson_provenance
             for memory_update in memory_updates:
                 try:
-                    validation_memory = apply_memory_updates(validation_memory,
-                        [memory_update])
+                    candidate = _apply_memory_updates(previous_memory,
+                        [*valid_updates, memory_update], enforce_budget=False)
+                    reconciled_provenance = self._reconcile_lesson_provenance(
+                        reconciled_provenance, validation_memory, candidate, memory_update)
+                    validation_memory = candidate
                     valid_updates.append(memory_update)
                 except (TypeError, ValueError, KeyError):
                     memory_rejections += 1
             if valid_updates:
-                previous_memory = staged._episode_memory
                 try:
-                    reconciliation_memory = copy.deepcopy(previous_memory)
-                    reconciled_provenance = copy.deepcopy(
-                        staged._confirmed_lesson_provenance)
-                    for memory_update in valid_updates:
-                        next_reconciliation_memory = apply_memory_updates(
-                            reconciliation_memory, [memory_update])
-                        reconciled_provenance = self._reconcile_lesson_provenance(
-                            reconciled_provenance, reconciliation_memory,
-                            next_reconciliation_memory, memory_update)
-                        reconciliation_memory = next_reconciliation_memory
                     staged._episode_memory, _memory_info = apply_memory_updates_compacted(
-                        staged._episode_memory, valid_updates,
+                        previous_memory, valid_updates,
                         strategic_objective=next_plan,
                         evidence_entry_ids=confirmed_lesson_entry_ids(
-                            validation_memory, staged._confirmed_lesson_provenance))
+                            validation_memory, reconciled_provenance, enforce_budget=False) | {
+                                row["id"] for row in validation_memory if row["category"] == "FAILURES"
+                                and row["content"] == policy._verified_failure_lessons.get(row["id"])})
                     staged._confirmed_lesson_provenance = self._reconcile_lesson_provenance(
-                        reconciled_provenance, reconciliation_memory,
+                        reconciled_provenance, validation_memory,
                         staged._episode_memory, {"op": "COMPACTION"})
                 except (TypeError, ValueError, KeyError):
-                    # The validated sequence can still be rejected by aggregate
-                    # limits; retain isolated valid operations as a safe fallback.
-                    staged._episode_memory = previous_memory
-                    for memory_update in valid_updates:
-                        try:
-                            before = staged._episode_memory
-                            staged._episode_memory, _ = apply_memory_updates_compacted(
-                                before, [memory_update], strategic_objective=next_plan,
-                                evidence_entry_ids=confirmed_lesson_entry_ids(
-                                    validation_memory,
-                                    staged._confirmed_lesson_provenance))
-                        except (TypeError, ValueError, KeyError):
-                            memory_rejections += 1
+                    memory_rejections += len(valid_updates)
             result["memory_update_rejections"] = memory_rejections
             staged._last_measurement_source_timestamp_s = measurements.get(
                 "score_observed_at_s", policy._last_measurement_source_timestamp_s)
@@ -1926,6 +2295,9 @@ class Strategy:
             policy._gameplay_plan = staged._gameplay_plan
             policy._objective_indicators = next_indicators
             policy._episode_memory = staged._episode_memory
+            policy._verified_failure_lessons = {row["id"]: row["content"] for row in policy._episode_memory
+                if row["category"] == "FAILURES" and
+                row["content"] == policy._verified_failure_lessons.get(row["id"])}
             policy._confirmed_lesson_provenance = staged._confirmed_lesson_provenance
             policy._last_score = staged._last_score
             policy._last_measurements = staged._last_measurements
@@ -1937,7 +2309,14 @@ class Strategy:
             if next_v9_objects is not None:
                 policy._v9_objects = next_v9_objects
                 policy._v9_object_aliases = next_v9_aliases or {}
-                policy._v9_rejections = next_v9_rejections or []
+                policy._v9_rejections = prompt_v9.consolidate_policy_rejections(
+                    next_v9_rejections or (), getattr(policy, "_v9_rejections", ()))
+            if not stale_context and self.prompt_variant == "v9":
+                policy._assess_strategic_measurement(
+                    measurements, target_feedback, current_strategy.get("policy_id"))
+                if current_strategy.get("tactic_id") != accepted.get("tactic_id"):
+                    policy._clear_strategic_stagnation()
+                    policy._strategic_progress_at_s = float(observation.t)
             cursor_end = source.get("outcome_cursor_end")
             if type(cursor_end) is int:
                 self.outcome_cursor = max(self.outcome_cursor, cursor_end)
@@ -1947,9 +2326,10 @@ class Strategy:
                 **measurements, "source_observation_id": source["source_observation_id"],
                 "source_timestamp_s": source["source_timestamp_s"],
                 "target_feedback": target_feedback})
-        except _StrategicRequestDeferred:
+        except _StrategicRequestDeferred as error:
+            self.next_at = source.get("deadline_before_request_s", self.next_at)
             policy._emit_debug_event("gca_v4.strategy", {**source, "state": "deferred",
-                "reason": "lifecycle_unstable_before_submission",
+                "reason": str(error),
                 "response_observed_at_s": float(observation.t)})
             return
         except (Exception, asyncio.CancelledError) as error:
@@ -1959,6 +2339,8 @@ class Strategy:
                 raw_text=getattr(error, "raw_text", None),
                 finish_reason=getattr(error, "finish_reason", None),
                 error=f"{type(error).__name__}: {error}"[:350])
+            if isinstance(error, asyncio.CancelledError):
+                result.update(state="cancelled", reason="strategic_request_cancelled")
         measurement_finished = getattr(policy.behaviour,
             "strategic_measurement_finished", None)
         if source is not None and callable(measurement_finished):
@@ -1971,6 +2353,7 @@ class Strategy:
             "named_action_count": result.get("named_action_count", 0),
             "policy_stage_count": len(result.get("behaviour_sequence", ())),
             "policy_output_applied": result.get("policy_output_applied", False),
+            "reason": result.get("reason") or source.get("obsolete_reason"),
             "error": result.get("error"), "response_observed_at_s": float(observation.t),
             "accepted_object_registry": copy.deepcopy(
                 result.get("accepted_object_registry", {})),
@@ -2065,7 +2448,10 @@ class Strategy:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
             policy._emit_debug_event("model.response", {
-                **source, "state": "cancelled", "model_response_received": False})
+                **source, "state": "cancelled", "reason": "episode_finished",
+                "model_response_received": False})
+            policy._emit_debug_event("gca_v4.strategy", {
+                **source, "state": "cancelled", "reason": "episode_finished"})
         self._completed_obsolete.clear()
 
 
@@ -2077,6 +2463,48 @@ from typing import Any, Mapping
 MAX_GAMEPLAY_PLAN_WORDS = 50
 _NON_SCORE_INDICATOR_NAME = re.compile(
     r"\b(?:hp|health|lives?|energy|mana|shield|armou?r|ammo|fuel)\b", re.I)
+
+
+def _v9_indicator_definitions(indicators, public_instructions, rejections):
+    """Resolve direction from public rules when available, leaving unknown goals uncertain."""
+    sentences = re.split(r"[.!?;\n]+", public_instructions.casefold())
+    definitions = []
+    for row in indicators:
+        name = row["name"].casefold()
+        label = rf"(?<!\w){re.escape(name)}(?!\w)"
+        relevant = [sentence for sentence in sentences if re.search(label, sentence)]
+        survival = any(re.search(r"\b(?:before|ends?|loses?|loss|dies|game over)\b", sentence)
+            and re.search(label + r"\s+(?:runs? out|reaches?\s+(?:0|zero)\b|"
+                r"is (?:depleted|exhausted)|deplet(?:es|ed))", sentence) for sentence in relevant)
+        increase = any(re.search(r"\b(?:increase|maximize|maximise|raise|restore)\s+"
+            r"(?:the |your )?" + label, sentence) for sentence in relevant)
+        decrease = any(re.search(r"\b(?:decrease|reduce|minimize|minimise|lower)\s+"
+            r"(?:the |your )?" + label, sentence) for sentence in relevant)
+        if row["kind"] == "score":
+            purpose, direction = "score", "increase"
+        elif survival:
+            purpose, direction = "survival_resource", "increase"
+        else:
+            purpose = ("health" if re.search(r"\b(?:health|hp|lives?|shield)\b", name)
+                else "resource" if _NON_SCORE_INDICATOR_NAME.search(name) or
+                    re.search(r"\b(?:battery|power|currency)\b", name)
+                else "progress" if re.search(r"\b(?:progress|floor|level|wave|stage)\b", name)
+                else "unknown")
+            direction = ("increase" if increase else "decrease") if increase != decrease else None
+        semantics = dict(row["reward_semantics"])
+        status = "rule_grounded" if direction else "uncertain"
+        if direction and semantics["direction"] != direction:
+            rejections.append({"field": "objective_indicators", "class_id": name,
+                "attributes": ["direction"], "reason": "proposed direction contradicts the public objective",
+                "validated_direction": direction})
+            semantics = {key: value for key, value in semantics.items() if key != "target_range"}
+            semantics["direction"] = direction
+        elif not direction and (purpose == "progress" or purpose in {"health", "resource"}
+                and semantics["direction"] != "decrease"):
+            status = "declared"
+        definitions.append({**row, "reward_semantics": semantics,
+            "purpose": purpose, "semantic_status": status})
+    return definitions
 
 
 def _is_number(value: Any) -> bool:
@@ -2099,7 +2527,8 @@ def validate_objective_indicators(value: Any, *, allow_unlocated=False) -> list[
     for index, region in enumerate(value):
         if (not isinstance(region, Mapping) or
                 not {"name", "kind"}.issubset(region) or
-                set(region) - {"name", "kind", "bbox_normalized", "reward_semantics"}):
+                set(region) - {"name", "kind", "bbox_normalized", "reward_semantics",
+                    "purpose", "semantic_status"}):
             raise ValueError(f"objective indicator {index} has an invalid shape")
         name = region["name"].strip() if isinstance(region["name"], str) else ""
         kind, box = region["kind"], region.get("bbox_normalized")
@@ -2134,7 +2563,15 @@ def validate_objective_indicators(value: Any, *, allow_unlocated=False) -> list[
             normalized_semantics["target_range"] = [float(target[0]), float(target[1])]
         if group is not None:
             normalized_semantics["group"] = group.strip()
-        normalized[name.casefold()] = {"name": name, "kind": kind,
+        metadata = {}
+        for key, options in (("purpose", {"score", "survival_resource", "health",
+                "resource", "progress", "unknown"}),
+                ("semantic_status", {"rule_grounded", "declared", "uncertain"})):
+            if key in region:
+                if not isinstance(region[key], str) or region[key] not in options:
+                    raise ValueError(f"objective indicator {index} has invalid {key}")
+                metadata[key] = region[key]
+        normalized[name.casefold()] = {"name": name, "kind": kind, **metadata,
             **location, "reward_semantics": normalized_semantics}
     return list(normalized.values())
 

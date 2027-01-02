@@ -1002,6 +1002,19 @@ _LIFECYCLE_KEY_PATTERN = re.compile(
     r"(?:\s+key)?\s+(?:to\s+(?:start|begin|restart|resume|continue|play(?:\s+again)?)|"
     r"again\s+after\s+(?:dying|death|failure|game\s+over))\b", re.I)
 
+_LIFECYCLE_CLICK_BOUNDARY = r"(?=\s*(?:[.!?,;:\n]|$)|\s+and\b)"
+_LIFECYCLE_CLICK_PATTERN = re.compile(
+    r"\b(?:click|tap|select|choose)\s+(?:(?:on|the)\s+)*"
+    r"(?:button\s+(?:labelled|labeled|named)\s+)?['\"]?"
+    r"(?:play again|try again|start|begin|restart|continue|play|ok)\b"
+    r"['\"]?(?:\s+button\b)?"
+    r"(?:\s+to\s+(?:start|begin|restart|resume|continue|play)\b|"
+    r"(?=\s+(?:when|after)\b|\s+on\s+(?:the\s+)?(?:title|start|restart|game over)\s+screen\b)|"
+    rf"{_LIFECYCLE_CLICK_BOUNDARY})"
+    r"|\b(?:click|tap)\s+to\s+(?:start|begin|restart|resume|continue|play(?:\s+again)?)\b"
+    rf"(?:\s+the\s+game)?{_LIFECYCLE_CLICK_BOUNDARY}",
+    re.I)
+
 
 def _public_control_profile(controls_text: str, tools: Any) -> tuple[set[str], bool, dict[str, str]]:
     """Derive ordinary key, lifecycle-key and mouse permissions from public controls."""
@@ -1026,7 +1039,7 @@ def _public_control_profile(controls_text: str, tools: Any) -> tuple[set[str], b
 
 
 def _build_context(observation: Any, *, episode_id: str, runtime: OfficialGGARuntime,
-                   tools: Any) -> HarnessContext:
+                   tools: Any, separate_lifecycle_clicks: bool = False) -> HarnessContext:
     info = dict(getattr(observation, "info", {}) or {})
     image_width, image_height = _frame_image(bytes(observation.image))
     width, height = int(info.get("width") or image_width), int(info.get("height") or image_height)
@@ -1034,13 +1047,20 @@ def _build_context(observation: Any, *, episode_id: str, runtime: OfficialGGARun
     description = str(info.get("description") or "")
     controls_text = str(info.get("controls") or "")
     text = f"{description}\n{controls_text}"
-    lifecycle_keys, allow_mouse, input_semantics = _public_control_profile(controls_text, tools)
+    gameplay_controls = (_LIFECYCLE_CLICK_PATTERN.sub("", controls_text)
+        if separate_lifecycle_clicks else controls_text)
+    lifecycle_keys, allow_mouse, input_semantics = _public_control_profile(gameplay_controls, tools)
+    lifecycle_clicks = (any(getattr(tool, "name", None) in {"click", "sequence"}
+        for tool in tools or ()) if separate_lifecycle_clicks and
+        _LIFECYCLE_CLICK_PATTERN.search(text) else None)
     lifecycle_keys.update(key for match in _LIFECYCLE_KEY_PATTERN.findall(description)
         if (key := normalize_key(match)))
     # Parse gameplay permissions after removing lifecycle-only clauses. If the
     # same key is separately documented for gameplay, it remains in allowed_keys
     # alongside lifecycle_keys and the V4 controller can enforce lifecycle ownership.
     gameplay_text = _LIFECYCLE_KEY_PATTERN.sub('', text)
+    if separate_lifecycle_clicks:
+        gameplay_text = _LIFECYCLE_CLICK_PATTERN.sub("", gameplay_text)
     control_profile = RoleControls(allow_clicks=allow_mouse,
                                    input_semantics=input_semantics)
     parsed = AdaptiveExplorer.build_action_space(control_profile, gameplay_text,
@@ -1049,7 +1069,7 @@ def _build_context(observation: Any, *, episode_id: str, runtime: OfficialGGARun
                     for key in (*item.get("keys", ()), item.get("key")) if key}
     controls = RoleControls(allowed_keys=allowed_keys, allow_clicks=allow_mouse,
                            hold_duration=0.2, input_semantics=input_semantics,
-                           lifecycle_keys=lifecycle_keys)
+                           lifecycle_keys=lifecycle_keys, allow_lifecycle_clicks=lifecycle_clicks)
     definition = GameDefinition(
         game_name=str(info.get("title") or game_id),
         game_rules=description,
@@ -1420,7 +1440,9 @@ class GGAAgentAdapter:
         self._gamescaling_history_frame = None
         self._last_lumine_action = None
         self._pending_lumine_state = None
+        from agents._gcav4.agent import GcaV4Policy
         context = _build_context(obs, episode_id=self.episode_id, runtime=self.runtime,
+                                 separate_lifecycle_clicks=isinstance(self.harness, GcaV4Policy),
                                  tools=self.runtime.protocol.tools(
                                      int(obs.info.get("width") or _frame_image(bytes(obs.image))[0]),
                                      int(obs.info.get("height") or _frame_image(bytes(obs.image))[1])))
@@ -2238,6 +2260,9 @@ class GGAAgentAdapter:
             action["duration"] = min(.2, max(.05, float(action["duration"])))
         provider_metadata = previous.get("provider_metadata")
         if isinstance(provider_metadata, Mapping):
+            if (provider_metadata.get("action_purpose") == "lifecycle" and
+                    "gcav4_control_permissions" in provider_metadata and _action_buttons(action)):
+                return None
             _validate_v4_action_permissions([action], provider_metadata)
         info = dict(getattr(obs, "info", None) or getattr(obs, "public_info", None) or {})
         if info.get("width") and info.get("height"):

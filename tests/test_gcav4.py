@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import cv2
 import numpy as np
 import pytest
@@ -1206,7 +1208,8 @@ def test_player_component_identity_survives_descriptor_update():
     assert behavior._player([candidate], ()) is candidate
 
 
-def test_player_identity_does_not_switch_to_unrelated_single_candidate():
+@pytest.mark.parametrize("previous_visible", [True, False])
+def test_player_identity_does_not_switch_to_unrelated_single_candidate(previous_visible):
     from agents._gcav4.perception import Object
 
     behavior = BehaviourController()
@@ -1217,14 +1220,47 @@ def test_player_identity_does_not_switch_to_unrelated_single_candidate():
     behavior.observation_id = "player-id-retained"
     behavior.now = 1.0
     behavior.detector.component_memory[7007] = {
-        "component_id": 7007, "physical_observation_id": "player-id-retained",
-        "physical_observation_timestamp": 1.0}
+        "component_id": 7007, "physical_observation_id":
+            "player-id-retained" if previous_visible else "older-frame",
+        "physical_observation_timestamp": 1.0 if previous_visible else .8}
     unrelated = Object(8, (250, 120), 12, .95, None,
         bbox=(244, 114, 12, 12), component_id=7008)
 
     assert behavior._player([unrelated], ()) is None
     assert behavior.track_component_id == 7007
     assert behavior.track_id == 7
+
+
+def test_player_motion_evidence_must_overlap_the_dispatched_action():
+    controller = BehaviourController()
+    controller.install(_strategy())
+    controller.tracking_confidence = .9
+    controller.action_intervals["right-now"] = (1.8, 2.0)
+    player = Object(17, (150, 95), 14, .9, (10, 0),
+        bbox=(143, 88, 14, 14), displacement_start_at=1.0,
+        displacement_end_at=1.1, component_id=17)
+    controller.detector.detect = lambda *_args, **_kwargs: [player]
+    controller._motion_player = lambda *_args, **_kwargs: None
+    controller.observe(_frame(), 2.0, previous_step=_step("ArrowRight"),
+        previous_action_id="right-now", physical="completed")
+
+    assert controller.player.id == 17
+    assert controller.localization_source == "visual_descriptor"
+    assert controller.tracking_confidence == pytest.approx(.9)
+
+
+def test_stale_player_and_faint_target_cannot_satisfy_spatial_preconditions():
+    controller = BehaviourController()
+    controller.install(_strategy())
+    controller.observation_id = "current"
+    descriptor = {"colour": "orange", "shape": None, "size": "small"}
+    target = Object(8, (50, 50), 12, .1, None, observation_id="current")
+    controller.player = Object(7, (40, 50), 14, .95, None, observation_id="previous")
+    condition = {"kind": "distance", "operator": "lt", "value": 30, "target": descriptor}
+    assert not controller._condition_met(condition, candidate=target)
+    controller.player = replace(controller.player, observation_id="current")
+    assert not controller._condition_met(condition, candidate=target)
+    assert controller._condition_met(condition, candidate=replace(target, confidence=.95))
 
 
 def test_player_does_not_localize_an_untracked_singleton_without_action_evidence():
@@ -9669,6 +9705,30 @@ def test_v9_named_target_action_executes_without_player_localization():
     assert targets[0][2].id == 6
 
 
+def test_v9_spatial_precondition_applies_to_the_selected_instance():
+    from agents._gcav4.behaviour import BehaviourController
+    from agents._gcav4.perception import Object
+
+    controller = BehaviourController()
+    controller.viewport = (300, 200)
+    strategy = _strategy()
+    descriptor = {"colour": "gray", "shape": None, "size": "small"}
+    strategy["guidance"] = [{"behaviour": "collect", "target": descriptor, "priority": .8}]
+    strategy["behaviour_sequence"] = [{"id": "collect-nearby", "behaviour": "collect",
+        "target": descriptor, "max_attempts": 2, "success_conditions": [],
+        "interrupt_conditions": [], "start_conditions": [{
+            "kind": "distance", "target": descriptor, "operator": "lt", "value": 30}]}]
+    controller.install(strategy)
+    controller.player = Object(1, (50, 50), 8, .95, None)
+    near = Object(2, (60, 50), 6, .90, None)
+    far = Object(3, (180, 50), 6, .95, None)
+    controller.visible = [("collect", ("gray", None, "small"), [far], .8)]
+    assert not controller.targets()
+    assert controller.behaviour_sequence_state[0]["state"] == "pending"
+    controller.visible = [("collect", ("gray", None, "small"), [far, near], .8)]
+    assert [row[2].id for row in controller.targets()] == [near.id]
+
+
 def test_v9_player_is_available_as_a_semantic_screenshot_candidate():
     from agents._gcav4.behaviour import BehaviourController
 
@@ -11363,14 +11423,14 @@ def test_selected_target_identity_persists_when_another_target_becomes_nearer():
     first = np.zeros((200, 300, 3), np.uint8)
     cv2.circle(first, (150, 100), 7, (0, 255, 255), -1)
     cv2.circle(first, (120, 100), 7, (0, 133, 255), -1)
-    cv2.circle(first, (235, 100), 7, (0, 133, 255), -1)
+    cv2.circle(first, (186, 100), 7, (0, 133, 255), -1)
     cpu.observe(cv2.imencode(".png", first)[1].tobytes(), 1.0)
     selected_id = cpu.targets()[0][2].id
 
     second = np.zeros((200, 300, 3), np.uint8)
-    cv2.circle(second, (200, 100), 7, (0, 255, 255), -1)
+    cv2.circle(second, (160, 100), 7, (0, 255, 255), -1)
     cv2.circle(second, (120, 100), 7, (0, 133, 255), -1)
-    cv2.circle(second, (235, 100), 7, (0, 133, 255), -1)
+    cv2.circle(second, (186, 100), 7, (0, 133, 255), -1)
     cpu.observe(cv2.imencode(".png", second)[1].tobytes(), 1.1)
     assert cpu.targets()[0][2].id == selected_id
 
@@ -12381,9 +12441,11 @@ def test_action_correlated_motion_disambiguates_player_descriptor_candidates():
     cpu = BehaviourController()
     cpu.install(_strategy())
     cpu.track_id = 1
-    wrong = Object(1, (145, 100), 14, .95, (-5, 0))
-    correct = Object(2, (155, 100), 14, .65, (5, 0))
-    assert cpu._player([wrong, correct], ("ArrowRight",)).id == correct.id
+    wrong = Object(1, (145, 100), 14, .95, (-5, 0),
+        displacement_start_at=1.0, displacement_end_at=1.1)
+    correct = Object(2, (155, 100), 14, .65, (5, 0),
+        displacement_start_at=1.0, displacement_end_at=1.1)
+    assert cpu._player([wrong, correct], ("ArrowRight",), (1.0, 1.1)).id == correct.id
 
 
 def test_unexpected_movement_preserves_independently_tracked_identity():
@@ -12474,7 +12536,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.144-GCA-Starter"
+    assert label == "V4.5.149-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -13368,7 +13430,11 @@ def test_inactive_lifecycle_state_is_published_before_lifecycle_action_return():
 
     policy, result = asyncio.run(exercise())
     assert result.decision.plan.actions
-    assert policy.strategy.latest_lifecycle_snapshot == {
+    lifecycle = dict(policy.strategy.latest_lifecycle_snapshot)
+    assert lifecycle.pop("recovery") == {
+        "eligible": False, "state": "start", "source_observation_id": "lifecycle-frame",
+        "elapsed_s": 0.0, "controller_reason": "", "previous_input_status": "unavailable"}
+    assert lifecycle == {
         "observation_id": "lifecycle-frame", "timestamp_s": 1.0, "active": False,
         "lifecycle_state": "start", "score_generation": policy._score_context_generation}
 
@@ -13926,6 +13992,8 @@ def test_indicator_only_measurement_credits_its_own_action_interval():
     from agents._gcav4.agent import GcaV4Policy
 
     policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    policy._objective_indicators = [{"name": "Battery", "kind": "resource",
+        "reward_semantics": {"direction": "increase"}}]
     arm = policy.explorer.arms[1]
     policy._last_measurements = {"score": None, "indicator_values": [
         {"name": "Battery", "value": 4.0, "observed_at_s": 1.0,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hashlib import blake2b
 import os
 from pathlib import Path
 import tempfile
@@ -13,6 +14,14 @@ from filelock import FileLock
 
 DEFAULT_MEMORY_PATH = Path(__file__).with_name("memory.md")
 MAX_MEMORY_WORDS = 1200
+_GAME_SCOPE = re.compile(r"^\s*(?:[-*+]\s+)?\[game:([a-f0-9]{16})\]\s+")
+
+
+def game_memory_scope(context):
+    game = getattr(context, "game", None)
+    identity = getattr(context, "game_id", None) or getattr(game, "game_id", None)
+    return (blake2b(str(identity).casefold().encode(), digest_size=8).hexdigest()
+        if identity else "")
 
 _SEMANTIC_ALIASES = {
     "scoring": "score", "scored": "score", "scores": "score",
@@ -100,12 +109,21 @@ def _bounded_markdown_memory(content: str, max_words: int) -> str:
 
 
 def load_memory(path: Path = DEFAULT_MEMORY_PATH, *,
-                max_words: int | None = MAX_MEMORY_WORDS) -> str:
+                max_words: int | None = MAX_MEMORY_WORDS, game_scope: str | None = None) -> str:
     """Read transferable advice, bounded without truncating individual lessons."""
     if max_words is not None and max_words < 0:
         raise ValueError("memory word limit must be non-negative")
     try:
         content = Path(path).read_text(encoding="utf-8").strip()
+        if game_scope is not None:
+            shared, matching = [], []
+            for line in content.splitlines():
+                scope = _GAME_SCOPE.match(line)
+                if scope is None:
+                    shared.append(line)
+                elif scope.group(1) == game_scope:
+                    matching.append("- " + line[scope.end():])
+            content = "\n".join([*matching, "", *shared])
         return content if max_words is None else _bounded_markdown_memory(content, max_words)
     except FileNotFoundError:
         return ""
@@ -199,7 +217,10 @@ def _semantically_duplicate(candidate: str, references: Iterable[str]) -> bool:
     def exact_key(value: str) -> str:
         return " ".join(re.findall(r"[a-z0-9]+", str(value or "").casefold()))
 
-    references = tuple(references)
+    candidate_scope = _GAME_SCOPE.match(candidate)
+    scope_id = candidate_scope.group(1) if candidate_scope else None
+    references = tuple(reference for reference in references
+        if ((match := _GAME_SCOPE.match(reference)) and match.group(1) or None) == scope_id)
     candidate_exact = exact_key(candidate)
     if not candidate_exact:
         return False

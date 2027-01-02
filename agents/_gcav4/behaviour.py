@@ -189,6 +189,7 @@ class BehaviourController:
         self.inconsistent_actions = 0
         self.reacquisition_pending = False
         self.selected_target = None
+        self.selected_target_resource_urgent = False
         self.selected_target_point = None
         self.selected_target_size = 0.0
         self.target_misses = {}
@@ -660,6 +661,7 @@ class BehaviourController:
         self.inconsistent_actions = 0
         self.reacquisition_pending = False
         self.selected_target = None
+        self.selected_target_resource_urgent = False
         self.selected_target_point = None
         self.selected_target_size = 0.0
         self.target_misses.clear()
@@ -858,6 +860,8 @@ class BehaviourController:
         if self.track_component_id is not None:
             self.track_component_id = self.detector._resolve_component_alias(
                 self.track_component_id)
+        retained_identity = (self.track_component_id if self.track_component_id is not None
+            else self.track_id)
         # Keep evidence across brief occlusion, but let absent components lose
         # influence at the same per-observation rate as present tracks.
         vote_token = (self.observation_id if self.observation_id is not None
@@ -937,6 +941,10 @@ class BehaviourController:
                 if (not self._displacement_matches_interval(item, action_interval) or
                         item.displacement is None or hypot(*item.displacement) < 2):
                     continue
+                if retained_identity is not None and _component_id(item) != retained_identity:
+                    minimum, maximum = self._motion_displacement_bounds(item, frame_shape)
+                    if action_interval is None or not minimum <= hypot(*item.displacement) <= maximum:
+                        continue
                 delta = np.asarray(item.displacement, dtype=float)
                 item_direction = direction
                 if item_direction is None:
@@ -970,9 +978,6 @@ class BehaviourController:
         if len(objects) == 1:
             identity = (objects[0].component_id if objects[0].component_id is not None
                 else objects[0].id)
-            retained_identity = self.track_component_id
-            if retained_identity is None and self.track_id is not None:
-                retained_identity = self.track_id
             frame_height = (int(frame_shape[0]) if frame_shape is not None else 0)
             top_edge_hud_candidate = (frame_height > 0 and
                 objects[0].bbox is not None and
@@ -984,22 +989,11 @@ class BehaviourController:
                 # not sufficient to establish the player identity. The
                 # action-correlated path above can still localize a real player
                 # that occupies the same region.
+                self._localization_rejection_reason = "unverified_status_band_candidate"
                 return None
             if retained_identity is not None and identity != retained_identity:
-                # A single surviving descriptor candidate is not proof that it
-                # is the previously localized player. Keep identity stable
-                # through neutral observations; action evidence must establish
-                # reacquisition after the selected component disappears.
-                retained_record = self.detector.component_memory.get(
-                    retained_identity, {})
-                retained_observable = (retained_record.get(
-                    "physical_observation_id") == str(self.observation_id)
-                    if self.observation_id is not None else
-                    retained_record.get("physical_observation_timestamp") is not None
-                    and float(retained_record["physical_observation_timestamp"]) ==
-                        float(self.now))
-                if retained_observable and not eligible_observation:
-                    return None
+                self._localization_rejection_reason = "unverified_player_identity_change"
+                return None
             continuity_limit = max(36.0, 2.0 * max(18.0, objects[0].size))
             self.last_descriptor_continuity_confirmed = bool(
                 previous_player_point is not None and
@@ -2017,11 +2011,10 @@ class BehaviourController:
                 pipeline_profile["p04"]["motion_changed_localization"] = bool(
                     motion_selected and (descriptor_candidate is None or not motion_agrees))
             movement_validated = False
-            if candidate is not None and motion_action_confirmed and (keys or mouse_target):
+            if (candidate is not None and motion_action_confirmed and (keys or mouse_target)
+                    and action_interval is not None
+                    and self._displacement_matches_interval(candidate, action_interval)):
                 measured = candidate.displacement
-                if measured is None and last_player is not None:
-                    measured = tuple(now_value - old_value for now_value, old_value in
-                                     zip(candidate.point, last_player))
                 measured_distance = hypot(*measured) if measured is not None else 0.0
                 if measured_distance < 2:
                     # A stable player with no displacement indicates a blocked
@@ -2088,8 +2081,7 @@ class BehaviourController:
                     self.player = motion_player
                     self.localization_source = "action_correlated"
                     self._selected_localization_source = "motion"
-            if (self._localization_diagnostics_enabled and self.player is None and
-                    self._localization_rejection_reason is None):
+            if self.player is None and self._localization_rejection_reason is None:
                 candidate_sources = {row.get("candidate_source")
                     for row in self._localization_candidate_details.values()}
                 self._localization_rejection_reason = (
@@ -2098,7 +2090,7 @@ class BehaviourController:
                         if self.tracking_identity_reset_reason ==
                             "repeated_inconsistent_action_displacement" else
                     "descriptor_candidates_not_disambiguated"
-                        if "descriptor" in candidate_sources else
+                        if detections.get(player_descriptor) or "descriptor" in candidate_sources else
                     "motion_candidates_below_confidence_threshold"
                         if "motion" in candidate_sources else "no_visual_candidates")
             if pipeline_profile is not None:
@@ -2117,9 +2109,9 @@ class BehaviourController:
                 self.player = Object(0, (anchor[0] * width, anchor[1] * height), 0, .95, None)
                 self.localization_source = player["mode"]
                 self._selected_localization_source = player["mode"]
-            elif self._localization_diagnostics_enabled:
+            else:
                 self._localization_rejection_reason = "missing_localization_anchor"
-        elif self._localization_diagnostics_enabled:
+        else:
             self._localization_rejection_reason = "lifecycle_not_active"
         if p04_profile is not None and p04_profile.get("motion_detection_reason") is None:
             p04_profile["motion_detection_ran"] = False
@@ -2809,9 +2801,29 @@ class BehaviourController:
     def _spatial_stage(stage):
         return stage["behaviour"] in {"approach", "collect", "avoid"}
 
+    @staticmethod
+    def _candidate_condition_applies(stage, condition):
+        if condition["kind"] not in {"distance", "relative_position"} or not stage.get("target"):
+            return False
+        if condition.get("class_id"):
+            return condition["class_id"] == stage.get("class_id")
+        return _descriptor(condition.get("target")) == _descriptor(stage["target"])
+
+    def _current_localization(self, item):
+        return (item is not None and item.confidence >= DESCRIPTOR_CONFIDENCE_MIN and
+            (self.observation_id is None or item.observation_id is None or
+                item.observation_id == self.observation_id))
+
+    @property
+    def localization_rejection(self):
+        if self.player is None:
+            return self._localization_rejection_reason
+        if not self._current_localization(self.player):
+            return "location_below_execution_confidence"
+        return None
+
     def targets(self):
-        player = self.player if (self.player is not None and
-            self.player.confidence >= DESCRIPTOR_CONFIDENCE_MIN) else None
+        player = self.player if self._current_localization(self.player) else None
         if not self.visible:
             return ()
         stage = self._active_behaviour_stage()
@@ -2834,21 +2846,28 @@ class BehaviourController:
                 self.behaviour_sequence_index]["state"] == "pending":
             if not all(self._condition_met(condition,
                     action_id=self.last_stage_action_id)
-                    for condition in stage["start_conditions"]):
+                    for condition in stage["start_conditions"]
+                    if not self._candidate_condition_applies(stage, condition)):
                 return ()
-            self.behaviour_sequence_state[self.behaviour_sequence_index]["state"] = "running"
         candidates = []
         for kind, identity, detected, priority in self.visible:
             for target in detected:
                 class_id = target.semantic_class_id
-                if (target.confidence < DESCRIPTOR_CONFIDENCE_MIN or
-                        (target.semantic_behaviour is not None and target.semantic_behaviour != kind) or
-                        (stage is not None and not self._guidance_matches(stage, kind, identity, class_id)) or
+                stage_matches = stage is not None and self._guidance_matches(
+                    stage, kind, identity, class_id)
+                if (not self._current_localization(target) or
+                        (not stage_matches and target.semantic_behaviour is not None
+                            and target.semantic_behaviour != kind) or
+                        (stage is not None and not stage_matches) or
                         self._stage_suppresses_target(kind, identity, class_id)):
                     continue
                 target_identity = _target_identity(kind, identity, target)
                 if target_identity in self.resolved_targets or not self._target_retry_eligible(
                         kind, identity, target):
+                    continue
+                if stage is not None and any(not self._condition_met(condition, candidate=target)
+                        for condition in stage.get("start_conditions", ())
+                        if self._candidate_condition_applies(stage, condition)):
                     continue
                 if player is None:
                     guidance = self._target_guidance(kind, identity, target)
@@ -2857,34 +2876,47 @@ class BehaviourController:
                     if not (binding.get("key") or binding.get("mouse_button")):
                         continue
                 failures = self.target_failures.get(target_identity, 0)
-                target_priority = (target.semantic_priority if
-                    target.semantic_priority is not None else priority)
+                target_priority = (stage.get("priority", 1.0) if stage_matches else
+                    target.semantic_priority if target.semantic_priority is not None else priority)
                 candidates.append((kind, identity, target, target_priority, failures))
         eligible = candidates
         if not eligible:
             self.selected_target = None
+            self.selected_target_resource_urgent = False
             self.selected_target_point = None
             self.selected_target_size = 0.0
             return ()
+        if stage is not None:
+            state = self.behaviour_sequence_state[self.behaviour_sequence_index]
+            if state["state"] == "pending":
+                state["state"] = "running"
         selected = next((row for row in eligible if self.selected_target ==
             _target_identity(row[0], row[1], row[2])), None)
         target_distances = {id(row[2]):
             (self._geometry_distance_for_observation(player.point, row[2],
                 player.size * .5) if player is not None else 0.0) for row in eligible}
-        best = max(eligible, key=lambda row: (row[3], self._critical_resource(row[1], row[2].semantic_class_id),
-            -row[4], -target_distances[id(row[2])]))
-        if selected is None:
+        def precedence(row):
+            class_id = row[2].semantic_class_id
+            critical = self._critical_resource(row[1], class_id)
+            return (stage is None and bool(class_id) and critical, row[3], critical)
+
+        def rank(row):
+            return (*precedence(row), -row[4], -target_distances[id(row[2])],
+                -_component_id(row[2]))
+
+        best = max(eligible, key=rank)
+        best_urgent = precedence(best)[0]
+        selected_urgent = selected is not None and precedence(selected)[0]
+        urgency_ended = self.selected_target_resource_urgent and not selected_urgent
+        if selected is None or best_urgent > selected_urgent or urgency_ended:
             selected = best
             self.selected_target = _target_identity(selected[0], selected[1], selected[2])
-            self.selected_target_point = selected[2].point
-            self.selected_target_size = selected[2].size
-        else:
-            self.selected_target_point = selected[2].point
-            self.selected_target_size = selected[2].size
+        self.selected_target_resource_urgent = precedence(selected)[0]
+        self.selected_target_point = selected[2].point
+        self.selected_target_size = selected[2].size
         ordered = [selected]
         ordered.extend(sorted((row for row in eligible if row is not selected),
-            key=lambda row: (row[3], self._critical_resource(row[1], row[2].semantic_class_id),
-                -row[4], -target_distances[id(row[2])]), reverse=True))
+            key=rank, reverse=True))
         return tuple(row[:4] for row in ordered)
 
     def _action_binding(self, name):
@@ -2905,7 +2937,8 @@ class BehaviourController:
                 state["state"] != "awaiting_verification" and
                 state["attempts"] < stage["max_attempts"] and
                 all(self._condition_met(condition, action_id=self.last_stage_action_id)
-                    for condition in stage.get("start_conditions", ())))
+                    for condition in stage.get("start_conditions", ())
+                    if not self._candidate_condition_applies(stage, condition)))
         if stage is not None and available:
             kind = stage["behaviour"]
             identity = _descriptor(stage.get("target"))
@@ -2919,10 +2952,13 @@ class BehaviourController:
                     kind in {"attack", "interact", "shoot"}):
                 objects = [obj for _, descriptor, rows, _ in self.visible
                     if descriptor == identity for obj in rows
-                    if obj.confidence >= DESCRIPTOR_CONFIDENCE_MIN and
+                    if self._current_localization(obj) and
                         (not stage.get("class_id") or obj.semantic_class_id == stage["class_id"]) and
                         _target_identity(kind, descriptor, obj) not in self.resolved_targets and
-                        self._target_retry_eligible(kind, descriptor, obj)]
+                        self._target_retry_eligible(kind, descriptor, obj) and
+                        all(self._condition_met(condition, candidate=obj)
+                            for condition in stage.get("start_conditions", ())
+                            if self._candidate_condition_applies(stage, condition))]
                 target = max(objects, key=lambda obj: obj.confidence, default=None)
                 if identity is None or target is not None:
                     changed = self._direct_step(step, binding, target)
@@ -2931,7 +2967,9 @@ class BehaviourController:
                             if target is not None else ()
                         return {**changed, "stage_id": stage["id"],
                             "duration_ms": stage.get("duration_ms", 200)}, (kind,), targets
-        if self.player is not None and self.player.confidence >= DESCRIPTOR_CONFIDENCE_MIN:
+        if (self._current_localization(self.player) or stage is not None and
+                self.behaviour_sequence_state[self.behaviour_sequence_index]["state"]
+                in {"running", "awaiting_verification"}):
             return step, (), ()
         candidates = []
         for kind, identity, objects, priority in self.visible:
@@ -2942,7 +2980,7 @@ class BehaviourController:
                     continue
                 row = self._target_guidance(kind, identity, obj)
                 name = obj.semantic_action or row.get("action_name") or kind
-                if (obj.confidence < DESCRIPTOR_CONFIDENCE_MIN or
+                if (not self._current_localization(obj) or
                         _target_identity(kind, identity, obj) in self.resolved_targets or
                         self._stage_action_exhausted(kind, identity, name, class_id) or
                         not self._target_retry_eligible(kind, identity, obj)):
@@ -3085,7 +3123,7 @@ class BehaviourController:
             (state.get("state") not in {"succeeded", "skipped"} and
              state.get("attempts", 0) >= stage["max_attempts"]))
 
-    def _condition_met(self, condition, *, action_id=None):
+    def _condition_met(self, condition, *, action_id=None, candidate=None):
         kind, operator, expected = condition["kind"], condition["operator"], condition["value"]
         def compare(actual, wanted):
             if actual is None or wanted is None:
@@ -3137,12 +3175,14 @@ class BehaviourController:
                 else False)
         descriptor = (_descriptor(condition["target"])
             if condition.get("target") else None)
-        objects = self._visible_objects_by_descriptor.get(descriptor, ())
+        objects = ((candidate,) if candidate is not None else
+            self._visible_objects_by_descriptor.get(descriptor, ()))
         if condition.get("class_id"):
             objects = [obj for obj in objects if obj.semantic_class_id == condition["class_id"]]
+        objects = [obj for obj in objects if self._current_localization(obj)]
         if kind == "threat":
             return compare(1 if objects else 0, expected)
-        if self.player is None or not objects:
+        if not self._current_localization(self.player) or not objects:
             return False
         target = min(objects, key=lambda obj: self._geometry_distance_for_observation(
             self.player.point, obj, self.player.size * .5))
@@ -3184,11 +3224,11 @@ class BehaviourController:
                     else association.get("target") != descriptor_map):
                 continue
             threshold = association.get("critical_threshold")
-            indicator = str(association.get("resource_indicator", "")).casefold()
+            indicator = str(association.get("resource_indicator", "")).strip().casefold()
             measured = next((value for name, value in self.resource_measurement_values.items()
                 if str(name).casefold() == indicator), None)
-            if (isinstance(threshold, (int, float)) and not isinstance(threshold, bool) and
-                    isinstance(measured, (int, float)) and measured <= threshold):
+            if (type(threshold) in (int, float) and type(measured) in (int, float)
+                    and isfinite(threshold) and isfinite(measured) and measured <= threshold):
                 return True
         return False
 
@@ -4020,6 +4060,10 @@ class BehaviourController:
                 self.resource_measurement_values[_canonical_indicator_identifier(
                     row["name"])] = float(row["value"])
         indicator_changes = dict(measurements.get("indicator_changes") or {})
+        uncertain = set(measurements.get("uncertain_indicator_semantics") or ())
+        if uncertain:
+            indicator_changes = {name: value for name, value in indicator_changes.items()
+                if _canonical_indicator_identifier(name) not in uncertain}
         score_delta = measurements.get("score_delta")
         if score_delta is not None:
             indicator_changes = {name: value for name, value in indicator_changes.items()
@@ -4421,14 +4465,11 @@ class BehaviourController:
                 changed["keys"] = list(dict.fromkeys([*step.get("keys", ()), shoot]))
                 return changed, .5, .8, ("shoot",)
             return step, 0.0, 0.0, ()
-        if self.player.confidence < DESCRIPTOR_CONFIDENCE_MIN:
+        if not self._current_localization(self.player):
             self.last_evaluated_targets = ()
             return step, 0.0, 0.0, ()
         origin = self.player.point
         controls = self.strategy["controls"]
-        action_bindings = {}
-        for action_row in controls.get("actions", ()):
-            action_bindings.setdefault(action_row["name"], action_row)
         width, height = self.viewport
         duration_s = max(.03, float(step.get("duration_ms", 200)) / 1000.0)
         base_step = {**step, "keys": list(step.get("keys", ())),
@@ -4438,7 +4479,7 @@ class BehaviourController:
         evaluated = []
         for row in targets:
             kind, identity, target = row[:3]
-            if target.confidence < DESCRIPTOR_CONFIDENCE_MIN:
+            if not self._current_localization(target):
                 continue
             priority = row[3] if len(row) > 3 else 1.0
             target = self._predict_target_for_observation(target, prediction_horizon)
@@ -4521,8 +4562,8 @@ class BehaviourController:
                 action_name = None
             if action_name and priority > 0 and before <= max(24,
                     (target.size + self.player.size) * .8):
-                binding = action_bindings.get(action_name)
-                if binding is not None:
+                binding = self._action_binding(action_name)
+                if binding:
                     applied = apply(binding,
                         target.point if binding["mouse_button"] else None,
                         target_specific=True)

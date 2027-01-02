@@ -12,6 +12,11 @@ _V4_CONSOLE_METRIC_ROWS = (
     ("raw_score", "Raw gameplay score", "number"),
     ("normalized_score", "Normalized score", "normalized"),
     ("p00_cpu_pipeline_latency_mean_ms", "P00 CPU pipeline latency mean (ms)", "number"),
+    ("p00_cpu_pipeline_latency_p50_ms", "P00 CPU pipeline latency p50 (ms)", "number"),
+    ("p00_cpu_pipeline_latency_p95_ms", "P00 CPU pipeline latency p95 (ms)", "number"),
+    ("llm_response_latency_mean_s", "LLM response latency mean (s)", "number"),
+    ("llm_response_latency_p50_s", "LLM response latency p50 (s)", "number"),
+    ("llm_response_latency_p95_s", "LLM response latency p95 (s)", "number"),
     ("player_localization_rate", "Player localization rate (%)", "percent"),
     ("obsolete_strategic_responses", "Obsolete strategic responses (%)", "percent"),
     ("applied_numerical_score_measurements", "Applied numerical score measurements", "count"),
@@ -516,6 +521,10 @@ def v4_trace_metrics(trace_path: Path) -> dict[str, float | int | None] | None:
         "p00_cpu_pipeline_latency_mean_ms": (
             round(sum(p00_latencies_ms) / len(p00_latencies_ms), 6)
             if p00_latencies_ms else None),
+        "p00_cpu_pipeline_latency_p50_ms": (
+            round(_percentile(p00_latencies_ms, .50), 6) if p00_latencies_ms else None),
+        "p00_cpu_pipeline_latency_p95_ms": (
+            round(_percentile(p00_latencies_ms, .95), 6) if p00_latencies_ms else None),
         "player_localization_rate": (round(100.0 * sum(localization_samples) /
             len(localization_samples), 6) if localization_samples else None),
         "obsolete_strategic_responses": (round(100.0 * sum(
@@ -553,8 +562,21 @@ def format_v4_console_table(runs: list[Mapping[str, Any]], game_ids: list[str]) 
     for game_id in game_ids:
         episodes = [row for run in runs for row in run.get("games", ())
             if isinstance(row, Mapping) and row.get("game_id") == game_id]
-        metrics: dict[str, float | None] = {}
+        model_latencies = sorted(float(value) for episode in episodes
+            for value in episode.get("model_response_latency_s", ())
+            if isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value >= 0)
+        metrics = {
+            "llm_response_latency_mean_s": _average_available(model_latencies),
+            "llm_response_latency_p50_s": (
+                _percentile(model_latencies, .50) if model_latencies else None),
+            "llm_response_latency_p95_s": (
+                model_latencies[math.ceil(.95 * len(model_latencies)) - 1]
+                if model_latencies else None),
+        }
         for key, _label, _kind in _V4_CONSOLE_METRIC_ROWS:
+            if key in metrics:
+                continue
             values = []
             for episode in episodes:
                 if key in {"raw_score", "normalized_score"}:

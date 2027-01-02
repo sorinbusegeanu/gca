@@ -35,6 +35,7 @@ class RoleControls:
     # are absent from allowed_keys and reserved for recovery.
     input_semantics: dict[str, str] = field(default_factory=dict)
     lifecycle_keys: set[str] = field(default_factory=set)
+    allow_lifecycle_clicks: bool | None = None
 
     @classmethod
     def from_mapping(cls, data: Mapping[str, Any] | None) -> RoleControls:
@@ -46,6 +47,8 @@ class RoleControls:
             allow_clicks=as_bool(raw.get("allow_clicks"), default=True),
             input_semantics={str(k): str(v) for k, v in (raw.get("input_semantics") or {}).items()},
             lifecycle_keys=as_string_set(raw.get("lifecycle_keys")),
+            allow_lifecycle_clicks=(as_bool(raw["allow_lifecycle_clicks"], default=False)
+                if raw.get("allow_lifecycle_clicks") is not None else None),
         )
 
     def copy(self) -> RoleControls:
@@ -56,6 +59,7 @@ class RoleControls:
             allow_clicks=self.allow_clicks,
             input_semantics=dict(self.input_semantics),
             lifecycle_keys=set(self.lifecycle_keys),
+            allow_lifecycle_clicks=self.allow_lifecycle_clicks,
         )
 
 
