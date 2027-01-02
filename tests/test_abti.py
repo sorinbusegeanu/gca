@@ -2522,6 +2522,34 @@ def test_v4_strategy_requests_activate_model_and_guidance_capabilities():
         assert row["status"] == "PASS"
 
 
+@pytest.mark.parametrize(("payload", "successes", "errors"), [
+    ({"state": "completed", "policy_stage_count": 1}, 1, 0),
+    ({"state": "completed", "named_action_count": 1}, 1, 0),
+    ({"state": "completed", "named_action_count": 1, "policy_output_applied": False}, 0, 0),
+    ({"state": "completed", "policy_stage_count": 1, "policy_output_applied": True}, 1, 0),
+    ({"state": "completed"}, 0, 0),
+    ({"state": "failed"}, 0, 1),
+    ({"state": "invalid"}, 0, 1),
+    ({"state": "incomplete"}, 0, 1),
+    ({"state": "deferred"}, 0, 0),
+])
+def test_v4_strategy_health_counts_policy_outputs_and_terminal_errors(payload, successes, errors):
+    from tools.abti.capability_health import build_capability_health
+
+    config = {"agent": "gcastarter", "games": ["test"],
+        "gcastarter_architecture": "target_v4", "gcastarter_backend": "gamescaling",
+        "capabilities": {"slow_llm": True}}
+    trace = [
+        {"event_type": "model.request.created", "payload": {"request_type": "strategic_v9"}},
+        {"event_type": "gca_v4.strategy", "payload": payload},
+    ]
+
+    row = next(row for row in build_capability_health({"test": trace}, config)["aggregate"]
+        if row["capability_id"] == "strategic_llm_scheduling_guidance")
+    assert row["successful_outputs"] == successes
+    assert row["runtime_errors"] == errors
+
+
 def test_inference_event_without_state_is_not_counted_as_pending():
     config = standard_config() | {"agent":"lumine2", "duration_s_per_game":60}
     trace = events(("lumine.inference_attempt", {"observation_id":"obs-unknown"}))

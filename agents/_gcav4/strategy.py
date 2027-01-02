@@ -562,14 +562,23 @@ class Strategy:
                     "measurements": measurements, "gameplay_feedback": execution_feedback,
                     "memory": retained_memory}.items()})
 
-        references = [reference for stage in strategy.get("behaviour_sequence", ())
-            for reference in (stage, *(condition for field in
-                ("start_conditions", "success_conditions", "interrupt_conditions")
-                for condition in stage.get(field, ())))]
-        stage_classes = {reference["class_id"] for reference in references
-            if reference.get("class_id")}
-        stage_targets = [reference["target"] for reference in references
-            if not reference.get("class_id") and reference.get("target")]
+        objects = strategy["objects"]
+        sequence = strategy.get("behaviour_sequence", ())
+
+        def stage_dependencies(stages):
+            references = [reference for stage in stages
+                for reference in (stage, *(condition for field in
+                    ("start_conditions", "success_conditions", "interrupt_conditions")
+                    for condition in stage.get(field, ())))]
+            identifiers = {reference["class_id"] for reference in references
+                if reference.get("class_id")}
+            targets = [reference["target"] for reference in references
+                if not reference.get("class_id") and reference.get("target")]
+            return {row["id"] for row in objects if row["id"] in identifiers or
+                any(all(row.get(field) == value for field, value in target.items())
+                    for target in targets)}
+
+        stage_classes = stage_dependencies(sequence)
         selected_class = feedback.get("selected_target", {}).get("class_id")
         class_feedback = feedback.get("object_classes", [])
         actionable_classes = {row["class_id"] for row in class_feedback if row["actionable_count"]}
@@ -579,14 +588,10 @@ class Strategy:
         def class_rank(row):
             class_id = row["id"]
             return (class_id in stage_classes, class_id == selected_class,
-                any(all(row.get(field) == value for field, value in target.items())
-                    for target in stage_targets),
                 class_id in recent_classes, class_id in actionable_classes,
                 row.get("priority") or 0)
 
-        objects = strategy["objects"]
         ranked_objects = sorted(objects, key=class_rank, reverse=True)
-        required_classes = sum(row["id"] in stage_classes for row in objects)
 
         # The serializer omits instance IDs. Merge identical visible outcome
         # categories across instances while keeping distinct failure reasons.
@@ -623,7 +628,7 @@ class Strategy:
         for classes, history, notes, positions in (
                 (32, 16, 16, 3), (20, 10, 8, 1), (12, 6, 4, 0),
                 (8, 4, 2, 0), (4, 3, 0, 0), (1, 1, 0, 0), (0, 0, 0, 0)):
-            retained_ids = {row["id"] for row in ranked_objects[:max(classes, required_classes)]}
+            retained_ids = {row["id"] for row in ranked_objects[:max(classes, len(stage_classes))]}
             compact_strategy = {**strategy, "objects": [
                 row for row in objects if row["id"] in retained_ids]}
             compact_feedback = dict(current_feedback)
@@ -649,9 +654,26 @@ class Strategy:
 
         fitted = render(compact_strategy, {}, [])
         total = count(fitted)
-        if total > TEXT_INPUT_TOKEN_BUDGET:
-            raise ValueError("dynamic V9 request text exceeds the 3000-token budget after compaction")
-        return fitted, total
+        if total <= TEXT_INPUT_TOKEN_BUDGET:
+            return fitted, total
+
+        # A schema-valid sequence can exceed the entire dynamic budget. Show
+        # the current stage first and keep as many whole stages as will fit.
+        stage_status = {row["id"]: row["state"] for row in feedback.get("policy_stages", ())}
+        current = next((index for index, stage in enumerate(sequence)
+            if stage_status.get(stage["id"]) in {"pending", "running", "awaiting_verification"}), 0)
+        for size in range(len(sequence) - 1, -1, -1):
+            start = min(current, len(sequence) - size)
+            visible_stages = sequence[start:start + size]
+            dependencies = stage_dependencies(visible_stages)
+            fitted = render({**strategy, "behaviour_sequence": visible_stages,
+                "omitted_stage_count": len(sequence) - size,
+                "objects": [row for row in objects if row["id"] in dependencies]},
+                {}, [])
+            total = count(fitted)
+            if total <= TEXT_INPUT_TOKEN_BUDGET:
+                return fitted, total
+        raise ValueError("dynamic V9 request text exceeds the 3000-token budget after compaction")
 
     @staticmethod
     def _build_bootstrap_message(snapshot):
@@ -1449,7 +1471,7 @@ class Strategy:
             if self._context_refill_pending:
                 self.next_at = max(self.next_at, now + policy._strategic_interval_s)
                 self._context_refill_pending = False
-        return now, generation
+        return now, generation, sampled_now
 
     def publish(self, policy, observation, *, active):
         """Publish source-bound state and schedule a separate strategic callback."""
@@ -1458,19 +1480,14 @@ class Strategy:
             self._publication = None
             self._cancel_schedule()
             return
-        now, generation = captured
+        now, generation, sampled_now = captured
         if (getattr(policy, "_learning_ablation", None) == "E04" and
                 self.last_applied_request_id is not None):
             self._publication = None
             self._cancel_schedule()
             return
-        if not self._last_frame_active or self.frames[-1][1] == self._last_scheduled_observation_id:
-            return
-        if (self._publication is not None and self._schedule_handle is not None and
-                self._publication[6] == self.frames[-1][1]):
-            return
-        if (self.inflight is not None and self._publication is not None and
-                self._publication[6] == self.frames[-1][1]):
+        if (not sampled_now or self.inflight is not None or
+                self.frames[-1][1] == self._last_scheduled_observation_id):
             return
         frozen, feedback_ms, other_ms = self._freeze_snapshot_policy(policy)
         self._publication = (policy, frozen, feedback_ms, other_ms, now, generation, self.frames[-1][1])
@@ -1495,6 +1512,7 @@ class Strategy:
         if self._publication is None:
             return
         policy, frozen, feedback_ms, other_ms, _, generation, _ = self._publication
+        self._publication = None
         if generation == self.context_generation:
             self._schedule_request(policy, now, generation, active=True,
                 publication=(frozen, feedback_ms, other_ms))
@@ -1503,7 +1521,8 @@ class Strategy:
         """Direct scheduling compatibility for isolated harness callers."""
         captured = self._capture_observation(policy, observation, active=active)
         if captured:
-            self._schedule_request(policy, *captured, active=active)
+            now, generation, _ = captured
+            self._schedule_request(policy, now, generation, active=active)
 
     def _context_is_active(self, generation, policy):
         lifecycle = self.latest_lifecycle_snapshot
@@ -1564,7 +1583,7 @@ class Strategy:
             "outcome_cursor_end": self.outcome_cursor,
             "image_index": [{"observation_id": row[1], "context_id": row[3]}
                 for row in entries],
-            "source_viewport": tuple(policy.behaviour.viewport),
+            "source_viewport": frozen_policy.behaviour.viewport,
             "score_generation": source_generation, "context_id": source_generation,
             "lifecycle_state": self.latest_lifecycle_snapshot["lifecycle_state"],
             "active_gameplay": bool(active)}
@@ -1762,8 +1781,15 @@ class Strategy:
             accepted["policy_id"] = blake2b(json.dumps(policy_definition, sort_keys=True,
                 separators=(",", ":")).encode(), digest_size=8).hexdigest()
             staged.behaviour.install(accepted)
+            outputs = (accepted["guidance"], accepted.get("behaviour_sequence"),
+                accepted["controls"].get("actions"))
+            prior_outputs = (current_strategy.get("guidance"),
+                current_strategy.get("behaviour_sequence"),
+                (current_strategy.get("controls") or {}).get("actions"))
             result.update(state="completed", guidance_count=len(accepted["guidance"]),
-                named_action_count=len(accepted["controls"].get("actions", ())), **accepted)
+                named_action_count=len(accepted["controls"].get("actions", ())),
+                policy_output_applied=any(output and output != prior
+                    for output, prior in zip(outputs, prior_outputs)), **accepted)
             if self.prompt_variant == "v9":
                 result.update(accepted_object_registry=copy.deepcopy(diagnostic_v9_objects),
                     accepted_object_aliases=copy.deepcopy(diagnostic_v9_aliases),
@@ -1943,6 +1969,8 @@ class Strategy:
         policy._emit_debug_event("gca_v4.strategy", {
             **source, "state": result["state"], "guidance_count": result.get("guidance_count", 0),
             "named_action_count": result.get("named_action_count", 0),
+            "policy_stage_count": len(result.get("behaviour_sequence", ())),
+            "policy_output_applied": result.get("policy_output_applied", False),
             "error": result.get("error"), "response_observed_at_s": float(observation.t),
             "accepted_object_registry": copy.deepcopy(
                 result.get("accepted_object_registry", {})),

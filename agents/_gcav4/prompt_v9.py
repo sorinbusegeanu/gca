@@ -119,6 +119,10 @@ Report values for registered and newly declared indicators from the newest
 screenshot. Use null when a value is unreadable.
 Report visible gameplay failures as structured observations.
 
+If Current strategy has omitted_stage_count, its behaviour_sequence is an
+excerpt. Omit behaviour_sequence to keep the active policy, or supply a
+complete replacement when deliberately revising it.
+
 Return complete definitions for new classes and changed
 attributes for existing classes. Preserve omitted attributes
 and unchanged definitions. `remove: true` deletes a strategic
@@ -176,8 +180,11 @@ def serialize_strategy(player, objects):
     for class_id, definition in source:
         if not isinstance(definition, dict):
             continue
-        definitions.append({key: (class_id if key == "id" and definition.get(key) is None
-            else definition.get(key, {} if key == "effect" else None)) for key in fields})
+        row = {key: (class_id if key == "id" and definition.get(key) is None
+            else definition.get(key, {} if key == "effect" else None)) for key in fields}
+        row.update({key: definition[key] for key in (
+            "action_name", "resource_indicator", "critical_threshold") if key in definition})
+        definitions.append(row)
     return {"player": player_descriptor, "objects": definitions}
 
 

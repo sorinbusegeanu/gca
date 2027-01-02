@@ -428,8 +428,11 @@ def _successful(event: Mapping[str, Any], capability_id: str) -> bool:
         return kind == "gcav4.lifecycle_ocr" and payload.get("state") == "completed" and payload.get(
             "recognized_state") in {"start", "restart", "active"}
     if capability_id == "strategic_llm_scheduling_guidance" and kind == "gca_v4.strategy":
-        return (payload.get("state") == "completed" and
-            _integer(payload.get("guidance_count")) > 0)
+        applied = payload.get("policy_output_applied")
+        if applied is None:  # Historical traces report the installed policy size.
+            applied = any(_integer(payload.get(field)) > 0 for field in
+                ("guidance_count", "named_action_count", "policy_stage_count"))
+        return payload.get("state") == "completed" and applied is True
     state = _state(event)
     if capability_id == "lifecycle_recognition_recovery" and kind == "gca_v4.lifecycle_recovery":
         return state == "completed"
@@ -1191,6 +1194,7 @@ def _is_error(event: Mapping[str, Any], capability_id: str) -> bool:
                 kind.startswith(("lifecycle.error", "lifecycle.recognition_failed")))
     if capability_id == "strategic_llm_scheduling_guidance":
         return (kind in {"model.request_failed", "model.inference_error", "strategic.request_failed"} or
+                kind == "gca_v4.strategy" and state in {"failed", "invalid", "incomplete"} or
                 kind == "capability.validation_failed" and "strategic" in str(payload.get("component", "")) or
                 kind == "capability.request_outcome" and state == "failed")
     if capability_id == "entity_discovery":

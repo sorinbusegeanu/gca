@@ -187,6 +187,9 @@ def DetectScreenStability(request: ScreenStabilityInput) -> ToolResult[None]:
     if not supplied_ids and known_embedded and len(known_embedded) != len(frames):
         return ToolResult("uncertain", {}, source,
             ("Screenshot observation identifiers are incomplete",))
+    if len(set(source_ids)) != len(source_ids):
+        return ToolResult("uncertain", {}, source,
+            ("Screen stability requires distinct source observations",))
     source_unavailable = bool(frames and not source_ids)
     decoded = []
     try:

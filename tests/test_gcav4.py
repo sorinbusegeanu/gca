@@ -6560,6 +6560,18 @@ def test_lifecycle_stability_supplies_observation_ids_and_requires_measured_stat
     assert requests[0].observation_ids == ("obs-1", "obs-2", "obs-3")
 
 
+def test_lifecycle_stability_requires_distinct_source_observations():
+    from PIL import Image
+
+    from agents._gcav4.start_restart import StartRestart
+
+    controller = StartRestart(sample_interval_s=0)
+    frame = Image.new("RGB", (8, 8))
+    assert not controller._stable(frame, 0., "obs-1")
+    assert not controller._stable(frame, .1, "obs-1")
+    assert not controller._stable(frame, .2, "obs-1")
+
+
 def test_cached_visual_reference_metrics_match_historical_tile_metrics():
     import numpy as np
     from PIL import Image
@@ -6719,7 +6731,7 @@ def test_v4_decision_carries_distinct_gameplay_and_lifecycle_permissions():
 
     assert decision.provider_metadata["gcav4_control_permissions"] == {
         "gameplay_keys": ["ArrowRight"], "lifecycle_keys": ["Space"],
-        "allow_mouse": False}
+        "allow_mouse": False, "mouse_buttons": []}
 
 
 def test_behaviour_outcome_payload_keeps_action_and_source_observation_ids():
@@ -12462,7 +12474,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.143-GCA-Starter"
+    assert label == "V4.5.144-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"

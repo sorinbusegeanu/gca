@@ -160,6 +160,23 @@ def test_context_metadata_keeps_controls_used_for_gameplay_and_lifecycle():
     assert "Space" not in controls.allowed_keys
 
 
+def test_context_recognizes_lifecycle_controls_originating_in_public_rules():
+    runtime = discover_official_gga_runtime(project_root=ROOT).activate()
+    observation = SimpleNamespace(image=_jpeg(), info={
+        "game_id": "public-rules",
+        "description": "Press Space to begin.",
+        "controls": "Use ArrowRight to move.",
+        "width": 320, "height": 200,
+    })
+    context = _build_context(observation, episode_id="public-rules",
+        runtime=runtime, tools=runtime.protocol.tools(320, 200))
+
+    controls = context.game.player.controls
+    assert controls.lifecycle_keys == {"Space"}
+    assert controls.allowed_keys == {"ArrowRight"}
+    assert not controls.allow_clicks
+
+
 def test_v4_final_dispatch_rejects_lifecycle_only_key_for_gameplay():
     from types import SimpleNamespace
 
@@ -179,6 +196,26 @@ def test_v4_final_dispatch_rejects_lifecycle_only_key_for_gameplay():
             observation=observation, proposal=proposal, mode="gamescaling",
             macro_proposal=None, tools=runtime.protocol.tools(320, 200))
     adapter.close()
+
+
+def test_v4_dispatch_enforces_configured_mouse_buttons():
+    from agents._gcav4.agent import GcaV4Policy
+    from agents.gga_adapter import _validate_v4_action_permissions
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        controls = SimpleNamespace(allow_clicks=True, mouse_buttons={"left"})
+        await policy.activate(SimpleNamespace(game=SimpleNamespace(
+            player=SimpleNamespace(controls=controls))))
+        try:
+            metadata = policy._decision(None, "ucb_exploration").decision.provider_metadata
+            _validate_v4_action_permissions([{"action": "click", "button": "left"}], metadata)
+            with pytest.raises(ValueError, match="mouse controls"):
+                _validate_v4_action_permissions([{"action": "click", "button": "right"}], metadata)
+        finally:
+            await policy.finish_episode()
+
+    asyncio.run(exercise())
 
 
 def test_v4_final_dispatch_allows_lifecycle_key_and_rejects_unpermitted_mouse():

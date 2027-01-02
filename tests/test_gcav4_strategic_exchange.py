@@ -2,6 +2,84 @@
 from agents._gcav4.prompt_v9 import validate
 
 
+def test_v9_followup_prompt_preserves_class_action_and_resource_bindings():
+    from agents._gcav4.prompt_v9 import serialize_strategy
+
+    definition = {"id": "pickup", "colour": "red", "shape": "round",
+        "size": "small", "behaviour": "collect", "priority": 1,
+        "action_name": "consume", "resource_indicator": "health", "critical_threshold": 0}
+    accepted = validate({"objects": [definition], "measurements": {}})
+
+    serialized = serialize_strategy(None, accepted["objects"])
+
+    assert serialized["objects"] == [{**definition, "effect": {}}]
+
+
+def test_v9_large_valid_sequence_fits_without_changing_live_policy():
+    import json
+
+    from agents._gcav4 import prompt_v9
+    from agents._gcav4.strategy import Strategy, TEXT_INPUT_TOKEN_BUDGET
+
+    target = {"colour": "red", "shape": "round", "size": "small"}
+    condition = {"kind": "threat", "target": target, "operator": "gt", "value": 0,
+        "indicator": None, "relation": None, "outcome": None}
+    sequence = [{"id": f"stage-{index}", "behaviour": "collect", "target": target,
+        **{key: [condition] for key in (
+            "start_conditions", "success_conditions", "interrupt_conditions")}}
+        for index in range(12)]
+    accepted = validate({"behaviour_sequence": sequence, "measurements": {"score": 3}})
+    strategy = {"objects": [{"id": "pickup", **target, "priority": 1}],
+        "behaviour_sequence": accepted["behaviour_sequence"]}
+    feedback = {"policy_stages": [
+        {"id": f"stage-{i}", "state": "succeeded" if i < 7 else "pending"}
+        for i in range(12)]}
+    prompt = prompt_v9.USER.format(current_strategy=json.dumps(strategy),
+        measurements='{"score":3}', gameplay_feedback=json.dumps(feedback), memory="[]")
+    fitted, tokens = Strategy._fit_text_budget("system", prompt, tokenizer=len)
+    current = json.loads(fitted.split("\n\n")[0].split("\n", 1)[1])
+
+    assert tokens <= TEXT_INPUT_TOKEN_BUDGET
+    assert "stage-7" in {stage["id"] for stage in current["behaviour_sequence"]}
+    assert current["objects"] == strategy["objects"]
+    assert len(strategy["behaviour_sequence"]) == 12
+    assert '"score":3' in fitted
+
+
+def test_scheduler_publishes_feedback_only_with_its_sampled_frame():
+    import asyncio
+    from types import SimpleNamespace
+
+    from agents._gcav4.agent import GcaV4Policy
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu",
+            "gcav4_screenshot_frequency_s": 1, "gcav4_initial_wait_s": 20})
+        await policy.activate(SimpleNamespace(game=SimpleNamespace(player=None)))
+        policy.client = object()
+        policy._lifecycle_state = "active"
+        strategy = policy.strategy
+        task = asyncio.create_task(asyncio.sleep(0))
+        strategy.inflight = task
+
+        def publish(t, name):
+            strategy.publish(policy, SimpleNamespace(t=t, observation_id=name,
+                image_bytes=b"frame", screenshot_path=None), active=True)
+
+        publish(1, "sampled-during-inference")
+        await task
+        strategy.inflight = None
+        policy.behaviour.viewport = (800, 600)
+        publish(1.1, "unsampled-after-response")
+        assert strategy._publication is None
+        publish(2, "fresh-sample")
+        assert strategy._publication[6] == "fresh-sample"
+        assert strategy._publication[1].behaviour.viewport == (800, 600)
+        await strategy.close(policy)
+
+    asyncio.run(exercise())
+
+
 def test_new_indicator_can_be_measured_in_its_discovery_response():
     accepted = validate({"objective_indicators": [
         {"name": "health", "direction": "maintain"},
@@ -131,8 +209,11 @@ def test_discovered_indicator_keeps_last_valid_value_after_unreadable_reading():
 
     policy = GcaV4Policy({"gcav4_backend": "cpu"})
     asyncio.run(policy.activate(SimpleNamespace(game=SimpleNamespace(player=None))))
+    trace = []
+    policy._emit_debug_event = lambda kind, payload: trace.append((kind, payload))
     for time_s, parsed in [
         (1., {"objective_indicators": [{"name": "health", "direction": "maintain"}],
+            "behaviour_sequence": [{"id": "observe", "behaviour": "wait"}],
             "measurements": {"health": 80}}),
         (2., {"measurements": {"health": None}}),
     ]:
@@ -143,6 +224,9 @@ def test_discovered_indicator_keeps_last_valid_value_after_unreadable_reading():
     assert policy._objective_indicators[0]["reward_semantics"] == {"direction": "maintain"}
     reading, = policy._last_measurements["indicator_values"]
     assert reading["value"] == 80 and reading["observed_at_s"] == 1.
+    responses = [payload for kind, payload in trace if kind == "gca_v4.strategy"]
+    assert [row["policy_stage_count"] for row in responses] == [1, 1]
+    assert [row["policy_output_applied"] for row in responses] == [True, False]
 
 
 def test_discovery_capability_needs_an_applied_indicator_definition():

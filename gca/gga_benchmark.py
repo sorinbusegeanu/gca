@@ -10580,4 +10580,10 @@ _VERSION_EXECUTION_PROFILES["V4.5.143-GCA-Starter"] = {
     "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.142-GCA-Starter"]["profile_description"]
         + "; preserve gameplay context through recovery and defer strategy until stable play",
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.143"}
+_VERSION_EXECUTION_PROFILES["V4.5.144-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.143-GCA-Starter"],
+    "starter_version": "V4.5.144",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.143-GCA-Starter"]["profile_description"]
+        + "; preserve V9 class bindings and compact oversized policies, enforce runtime controls and trace evidence",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.144"}

@@ -388,7 +388,7 @@ class GcaV4GameplayMixin:
             allowed_keys=tuple(self._allowed_keys),
             lifecycle_keys=tuple(self._lifecycle_keys),
             start_keys=tuple(self._start_keys), restart_keys=tuple(self._restart_keys),
-            allow_mouse=self._allow_mouse,
+            allow_mouse="left" in self._gameplay_mouse_buttons,
             previous_execution_status=physical,
             previous_execution_attempt_id=(previous.get("attempt_id")
                 if isinstance(previous, Mapping) else None),
@@ -1361,7 +1361,8 @@ class GcaV4GameplayMixin:
                         "lifecycle_keys": sorted(set(getattr(self, "_lifecycle_keys", ())) |
                             set(getattr(self, "_start_keys", ())) |
                             set(getattr(self, "_restart_keys", ()))),
-                        "allow_mouse": bool(getattr(self, "_allow_mouse", False))}})})()
+                        "allow_mouse": bool(getattr(self, "_allow_mouse", False)),
+                        "mouse_buttons": sorted(getattr(self, "_gameplay_mouse_buttons", ()))}})})()
 
     def _apply_strategic_measurements(self, parsed, source, observation, *, defer_credit=False):
         request_id = source.get("request_id")

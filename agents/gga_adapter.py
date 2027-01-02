@@ -631,7 +631,8 @@ def _validate_v4_action_permissions(actions: Sequence[Mapping[str, Any]],
             raise ValueError(
                 f"V4 keyboard controls {invalid_keys!r} are not permitted for {purpose}")
         kind = str(action.get("action") or "")
-        uses_mouse = bool(_action_buttons(action) or _action_has_pointer_motion(action) or
+        buttons = _action_buttons(action)
+        uses_mouse = bool(buttons or _action_has_pointer_motion(action) or
             kind in {"click", "click_hold", "drag", "mouse_move", "move", "scroll"} or
             int(action.get("wheel", 0) or 0))
         if kind in {"lumine_chunk", "gamescaling_chunk"}:
@@ -640,6 +641,9 @@ def _validate_v4_action_permissions(actions: Sequence[Mapping[str, Any]],
                 for step in action.get("steps", ()))
         if uses_mouse and not bool(permissions.get("allow_mouse", False)):
             raise ValueError("V4 mouse input is not permitted by runtime controls")
+        allowed_buttons = permissions.get("mouse_buttons")
+        if allowed_buttons is not None and set(buttons).difference(allowed_buttons):
+            raise ValueError("V4 mouse controls are not permitted by runtime controls")
 
 
 def _dispatch_provenance(event: dict[str, Any], action: Mapping[str, Any],
@@ -1031,6 +1035,8 @@ def _build_context(observation: Any, *, episode_id: str, runtime: OfficialGGARun
     controls_text = str(info.get("controls") or "")
     text = f"{description}\n{controls_text}"
     lifecycle_keys, allow_mouse, input_semantics = _public_control_profile(controls_text, tools)
+    lifecycle_keys.update(key for match in _LIFECYCLE_KEY_PATTERN.findall(description)
+        if (key := normalize_key(match)))
     # Parse gameplay permissions after removing lifecycle-only clauses. If the
     # same key is separately documented for gameplay, it remains in allowed_keys
     # alongside lifecycle_keys and the V4 controller can enforce lifecycle ownership.
