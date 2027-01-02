@@ -4,6 +4,19 @@ import pytest
 from agents._gcav4.prompt_v9 import validate
 
 
+def test_execution_aggregation_keeps_originating_policies_distinct():
+    from agents._gcav4.prompt_v9 import serialize_execution_feedback
+
+    base = {"stage_id": "move", "class_id": "goal", "target_id": 1,
+        "input_status": "completed", "navigation_outcome": None,
+        "objective_achieved": None, "action": {"keys": ["ArrowRight"], "buttons": []},
+        "failure_reason": None}
+    feedback = serialize_execution_feedback({"execution_attempts": [
+        {**base, "action_id": "a", "policy_id": "old"},
+        {**base, "action_id": "b", "policy_id": "new"}]})
+    assert {row["policy_id"] for row in feedback["execution_attempts"]} == {"old", "new"}
+
+
 @pytest.mark.parametrize("unreadable", [None, b"", b"corrupt image"])
 def test_unreadable_frame_suspends_queued_strategy(unreadable):
     import asyncio
@@ -527,6 +540,54 @@ def test_recovery_scheduler_preserves_initial_wait_and_single_flight(monkeypatch
     asyncio.run(exercise())
 
 
+def test_confirmed_active_handoff_immediately_ends_strategic_recovery():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu", "gcav4_strategy_interval_s": 10})
+    policy._context_interruption_latched = True
+    policy._strategic_recovery_since_s = 0.0
+    policy._start_restart = SimpleNamespace(raw_recognition_for=lambda _id: None)
+    lifecycle = SimpleNamespace(state="active", action=None, owns_input=False,
+        active_evidence_current=True, transition_confirmed=True)
+    assert policy._stable_strategic_gameplay(lifecycle, True, "active-frame", 12.0)
+    policy._record_strategic_lifecycle(lifecycle, True, "active-frame", 12.0, "completed")
+    assert policy._strategic_recovery_evidence is None
+    assert not policy._context_interruption_latched
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_recovery_response_uses_originating_context_and_discards_obsolete_advice(active):
+    import asyncio
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    async def exercise():
+        policy = GcaV4Policy({"gcav4_backend": "cpu"})
+        await policy.activate(SimpleNamespace(game=SimpleNamespace(player=None)))
+        events = []
+        policy._emit_debug_event = lambda kind, payload: events.append((kind, payload))
+        strategy = policy.strategy
+        strategy.latest_lifecycle_snapshot = {"active": active, "lifecycle_state":
+            "active" if active else "restart", "score_generation": policy._score_context_generation,
+            "recovery": None if active else {"eligible": True}}
+        future = asyncio.get_running_loop().create_future()
+        future.set_result((({"parsed": {"measurements": {}, "gameplay_failures": [
+            {"description": "Start screen remains visible", "observed": True}]}}, .1), 1, ()))
+        strategy.inflight = future
+        strategy.source = {"request_id": "recovery", "request_phase": "recovery",
+            "score_generation": policy._score_context_generation,
+            "source_observation_id": "recovery-frame", "image_index": []}
+        strategy.harvest(policy, SimpleNamespace(t=2.0))
+        result = next(payload for kind, payload in events if kind == "model.response")
+        assert result["state"] == ("obsolete" if active else "observed_recovery")
+        assert bool(strategy._recovery_advice) is not active
+        assert policy.behaviour.strategy is None
+        await policy.finish_episode()
+
+    asyncio.run(exercise())
+
+
 def test_memory_keeps_mechanics_that_mention_object_descriptors():
     from agents._gcav4.prompt_v9 import serialize_memory
 
@@ -555,6 +616,26 @@ def test_prompt_budget_records_sections_and_keeps_established_mechanics():
     assert telemetry["tokens_before"] > tokens == telemetry["tokens_after"]
     assert telemetry["sections"]["execution_feedback"]["tokens_removed"] > 0
     assert telemetry["sections"]["memory"]["tokens_removed"] == 0
+
+
+def test_compacted_prompt_retains_execution_and_rejection_together():
+    import json
+    from agents._gcav4 import prompt_v9
+    from agents._gcav4.strategy import Strategy
+
+    feedback = {"execution_attempts": [{"action_id": "attempt-1", "policy_id": "policy-1",
+        "stage_id": "move", "input_status": "failed", "failure_reason": "blocked"}],
+        "object_update_rejections": [{"field": "controls", "reason": "unknown action"}],
+        "object_classes": [{"class_id": str(i), "actionable_count": 1, "actionable_positions": [[.1, .2]]}
+            for i in range(40)]}
+    prompt = prompt_v9.USER.format(current_strategy=json.dumps({"objects": []}),
+        measurements='{"score":3}', gameplay_feedback=json.dumps(feedback),
+        memory=json.dumps(["earlier finding " * 300]))
+    fitted, tokens = Strategy._fit_text_budget("system", prompt, tokenizer=len)
+    result = json.loads(fitted.split("\n\n")[2].split("\n", 1)[1])
+    assert tokens <= 3000
+    assert result["execution_attempts"][0]["action_id"] == "attempt-1"
+    assert result["object_update_rejections"][0]["field"] == "controls"
 
 
 def test_source_bound_execution_feedback_separates_input_and_selected_target():

@@ -1210,6 +1210,8 @@ class GcaV4GameplayMixin:
                 if accepted_signature is not None and _dispatch_matches(
                         dispatches, accepted_signature):
                     actual = accepted_signature
+            if actual is not None:
+                record["actual_action_signature"] = actual
             if identity and not record.get("learning_checked") and (
                     not signature or signature[0] != "click" or len(signature[2]) <= 1 or
                     execution_status in {"completed", "failed"}):
@@ -1354,20 +1356,15 @@ class GcaV4GameplayMixin:
         if not active or lifecycle.active_evidence_current is not True:
             self._recovery_active_since_s = None
             return False
-        if self._recovery_active_since_s is None or lifecycle.transition_confirmed:
-            self._recovery_active_since_s = timestamp_s
         recognition = self._start_restart.raw_recognition_for(observation_id)
         active_ocr = recognition is not None and recognition.state == "active"
-        # A changed screen can release CPU input before OCR confirms gameplay.
-        # For games without a readable HUD, wait for sustained active evidence.
-        if (not active_ocr and timestamp_s - self._recovery_active_since_s + 1e-9
-                < self._strategic_interval_s):
-            return False
+        confirmed_handoff = bool(lifecycle.transition_confirmed)
         self._context_interruption_latched = False
         self._recovery_active_since_s = None
         self._pending_lifecycle_evidence.clear()
         self._emit_debug_event("gca_v4.lifecycle_recovery", {"state": "completed",
-            "active_confirmation": "ocr" if active_ocr else "sustained_active",
+            "active_confirmation": ("ocr" if active_ocr else "cpu_transition"
+                if confirmed_handoff else "current_active_evidence"),
             "observation_id": observation_id, "source_timestamp_s": timestamp_s,
             "score_context_generation": self._score_context_generation})
         return True
@@ -1908,6 +1905,7 @@ class GcaV4GameplayMixin:
             "policy_feedback": {"policies": policies, "ambiguous_policy": len(policies) > 1,
                 "source_observation_id": source_id,
                 "source_timestamp_s": source.get("source_timestamp_s"),
+                "score_causality": "unknown",
                 "score_change": score - old_score if reported_score is not None and
                     old_score is not None and score is not None else None,
                 "indicator_changes": changes, "new_failures": sorted(new_failures),

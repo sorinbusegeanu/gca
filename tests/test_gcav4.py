@@ -12536,7 +12536,7 @@ def test_v4_registry_constructs_independent_policy():
     )
 
     label = latest_registered_version("gcastarter")
-    assert label == "V4.5.149-GCA-Starter"
+    assert label == "V4.5.151-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.0") == "V4.0.0-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.1") == "V4.0.1-GCA-Starter"
     assert resolve_registered_version("gcastarter", "V4.0.2") == "V4.0.2-GCA-Starter"
@@ -14478,7 +14478,7 @@ def test_lifecycle_context_invalidates_only_on_confirmed_transition():
 
 
 @pytest.mark.parametrize("has_active_ocr", [False, True])
-def test_repeated_lifecycle_handoffs_keep_one_context_until_stable_gameplay(has_active_ocr):
+def test_repeated_lifecycle_handoffs_resume_confirmed_gameplay(has_active_ocr):
     import asyncio
     from types import SimpleNamespace
     from agents._gcav4.agent import GcaV4Policy
@@ -14523,16 +14523,14 @@ def test_repeated_lifecycle_handoffs_keep_one_context_until_stable_gameplay(has_
         policy._last_measurements = {"score": 7}
         for t in (2, 3, 4, 5, 6):
             await observe(t)
-            assert policy._context_interruption_latched
-            assert policy._score_context_generation == 1
-            assert policy._last_score == 7
-            assert policy._last_measurements == {"score": 7}
+            assert not policy._context_interruption_latched
+            assert policy._score_context_generation == (2 if t >= 5 else 1)
         await observe(stable_at)
         assert not policy._context_interruption_latched
         await observe(11)
-        assert policy._score_context_generation == 2
+        assert policy._score_context_generation == 3
         assert policy._last_score is None
-        assert [t for t, active in published if active] == [stable_at]
+        assert [t for t, active in published if active] == [1, 2, 5, 6, stable_at]
         await policy.finish_episode()
 
     asyncio.run(exercise())
@@ -14861,6 +14859,31 @@ def test_action_feedback_uses_latest_matching_terminal_event():
     assert policy._resolve_action_feedback({"attempt_id": "latest-terminal"},
         "pending", 1.5, outcome) == "completed"
     assert record["execution_event"]["sequence"] == 2
+
+
+def test_dispatched_action_signature_survives_later_terminal_event_without_learning_identity():
+    from types import SimpleNamespace
+    from agents._gcav4.agent import GcaV4Policy
+
+    policy = GcaV4Policy({"gcav4_backend": "cpu"})
+    action = {"action": "click", "buttons": ["left"], "x": 200, "y": 180,
+        "duration_ms": 200}
+    record = policy._register_action("gca-1", action, None, None, 1.0,
+        source_observation_id="frame-1")
+    dispatch = {"gca_action_id": "gca-1", "pre_action_observation_id": "frame-1",
+        "physical_dispatch_id": "adapter:0", "action": {"action": "click",
+            "buttons": ["left"], "x": 200, "y": 180, "duration": .2}}
+    policy._resolve_action_feedback({"attempt_id": "gca-1"}, "pending", 1.1,
+        SimpleNamespace(actions=(dispatch["action"],), input_events=(dispatch,),
+            execution_events=({"gca_action_id": "gca-1", "pre_action_observation_id": "frame-1",
+                "execution_id": "adapter", "state": "running", "actual_input": True},)))
+    assert record["dispatch_confirmed"] is True
+    assert record["actual_action_signature"] is not None
+    policy._resolve_action_feedback({"attempt_id": "gca-1"}, "completed", 1.2,
+        SimpleNamespace(actions=(), input_events=(), execution_events=({
+            "gca_action_id": "gca-1", "pre_action_observation_id": "frame-1",
+            "execution_id": "adapter", "state": "completed", "actual_input": True},)))
+    assert record["actual_action_signature"] is not None
 
 
 def test_cancelled_lifecycle_dispatch_is_not_a_physical_recovery_failure():

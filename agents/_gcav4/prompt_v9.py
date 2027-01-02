@@ -121,6 +121,9 @@ semantic status and purpose for review.
 Report values for registered and newly declared indicators from the newest
 screenshot. Use null when a value is unreadable.
 Report visible gameplay failures as structured observations.
+Distinguish observed score and indicator changes from verified action outcomes.
+Treat a causal explanation as a hypothesis unless execution and observation
+evidence support it. An increase in score alone does not establish its cause.
 
 If Current strategy has omitted_stage_count or stage_conditions_omitted,
 its behaviour_sequence is an excerpt. Omit behaviour_sequence to keep the active policy, or supply a
@@ -131,8 +134,9 @@ Correct individual rejected fields using the valid references in execution
 feedback. A mouse action requires a target on its stage.
 
 If Current strategy includes lifecycle_recovery, describe visible recovery
-obstacles in gameplay_failures. The CPU owns recovery. Leave gameplay policy
-fields unchanged and report null for unreadable measurements.
+obstacles in gameplay_failures using observed=true. Return measurements as an
+empty object and omit all other fields. The CPU owns start and restart actions.
+Available keys describe gameplay inputs and exclude lifecycle-only controls.
 
 If execution feedback contains stagnation, reassess the affected tactic using
 the attempted actions and measured consequences. A completed input only
@@ -274,7 +278,7 @@ def serialize_execution_feedback(feedback):
     attempts = {}
     for row in feedback.get("execution_attempts", ()):
         action = row["action"]
-        key = (row["stage_id"], row["class_id"], row["target_id"], row["input_status"],
+        key = (row.get("policy_id"), row.get("tactic_id"), row["stage_id"], row["class_id"], row["target_id"], row["input_status"],
             row["navigation_outcome"], row["objective_achieved"], tuple(action.get("keys", ())),
             tuple(action.get("buttons", ())), row["failure_reason"])
         previous = attempts.pop(key, None)
@@ -343,7 +347,7 @@ def consolidate_policy_rejections(rows, previous=()):
         count = rejections.pop(key, {}).get("count", earlier.get(key, 0))
         compact = {name: row[name] for name in (
             "stage_id", "class_id", "action_name", "attributes", "reason",
-            "validated_direction") if name in row}
+            "validated_direction", "response_request_id") if name in row}
         for name in ("available_actions", "available_classes", "available_keys", "available_mouse_buttons"):
             if name in row:
                 compact[name] = row[name][:12]

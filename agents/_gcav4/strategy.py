@@ -657,7 +657,7 @@ class Strategy:
         if feedback.get("object_update_rejections"):
             current_feedback["object_update_rejections"] = feedback["object_update_rejections"][-1:]
         policy_summary = {key: policy_feedback[key] for key in
-            ("score_change", "indicator_changes", "source_observation_id", "source_timestamp_s",
+            ("score_change", "score_causality", "indicator_changes", "source_observation_id", "source_timestamp_s",
              "objective_outcomes") if key in policy_feedback}
         # Keep the stable messages, measurements, and policy verbatim in
         # substance while reducing older or lower-priority evidence in passes.
@@ -752,11 +752,13 @@ class Strategy:
             direct_dependencies = stage_dependencies(reduced_stages)
             if direct_dependencies != dependencies:
                 stage_options.append((True, reduced_stages, direct_dependencies))
+        paired = {key: essential_feedback[key] for key in
+            ("execution_attempts", "object_update_rejections") if key in essential_feedback}
         single_signals = [{key: essential_feedback[key]} for key in (
             "object_update_rejections", "stagnation", "execution_attempts", "behaviour_outcomes", "policy_stages",
             "policy_feedback", "selected_target",
             "navigation_failures", "localization_failures", "player") if key in essential_feedback]
-        evidence_options = [essential_feedback, *single_signals]
+        evidence_options = [essential_feedback, paired, *single_signals]
         for notes in (memory_excerpt, []):
             for evidence in evidence_options:
                 for stage_summary, visible, required in stage_options:
@@ -2042,8 +2044,10 @@ class Strategy:
                         source["score_generation"], policy, "recovery"):
                     self._recovery_advice = {"source_observation_id": source["source_observation_id"],
                         "visible_failures": descriptions}
-                event = {**source, **result, "state": "observed_recovery",
-                    "reason": "recovery_screen_cannot_update_gameplay_policy",
+                current = self._request_context_valid(source["score_generation"], policy, "recovery")
+                event = {**source, **result, "state": "observed_recovery" if current else "obsolete",
+                    "reason": ("recovery_screen_cannot_update_gameplay_policy" if current else
+                        "recovery_context_changed_before_response"),
                     "response_observed_at_s": float(observation.t)}
                 policy._emit_debug_event("model.response", event)
                 policy._emit_debug_event("gca_v4.strategy", event)
@@ -2310,7 +2314,8 @@ class Strategy:
                 policy._v9_objects = next_v9_objects
                 policy._v9_object_aliases = next_v9_aliases or {}
                 policy._v9_rejections = prompt_v9.consolidate_policy_rejections(
-                    next_v9_rejections or (), getattr(policy, "_v9_rejections", ()))
+                    [{**row, "response_request_id": source["request_id"]}
+                        for row in next_v9_rejections or ()], getattr(policy, "_v9_rejections", ()))
             if not stale_context and self.prompt_variant == "v9":
                 policy._assess_strategic_measurement(
                     measurements, target_feedback, current_strategy.get("policy_id"))

@@ -10616,4 +10616,16 @@ _VERSION_EXECUTION_PROFILES["V4.5.149-GCA-Starter"] = {
     "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.148-GCA-Starter"]["profile_description"]
         + "; validate policy patches and indicator semantics, and require fresh visual grounding",
 }
-_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.149"}
+_VERSION_EXECUTION_PROFILES["V4.5.150-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.149-GCA-Starter"],
+    "starter_version": "V4.5.150",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.149-GCA-Starter"]["profile_description"]
+        + "; resume strategic gameplay on current lifecycle confirmation",
+}
+_VERSION_EXECUTION_PROFILES["V4.5.151-GCA-Starter"] = {
+    **_VERSION_EXECUTION_PROFILES["V4.5.150-GCA-Starter"],
+    "starter_version": "V4.5.151",
+    "profile_description": _VERSION_EXECUTION_PROFILES["V4.5.150-GCA-Starter"]["profile_description"]
+        + "; preserve execution provenance and validation feedback in strategic requests",
+}
+_ACTIVE_STARTER_VERSION = {"gcastarter": "V4.5.151"}
